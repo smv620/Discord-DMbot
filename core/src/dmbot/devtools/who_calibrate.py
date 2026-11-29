@@ -4,10 +4,11 @@
     ANTHROPIC_API_KEY=... python -m dmbot.devtools.who_calibrate --yes    # the paid run
 
 The check (`memory/who_ask.py`: one scoring call and five sample picks per passage, blended, then
-the rule in `who_is_it`) only goes on in lore reads once this run meets the bar (Supervisor's ruling
-on #2790): answers accepted at 80% or more ("sure") right at least 90% of the time, and answers
-accepted in the signal-to-noise band ("likely") right at least 80%. Without `--yes` it calls nothing
-and prints how many calls the run makes and what they would cost at the list prices on file.
+the rule in `who_is_it`) only goes on in lore reads once this run meets the bar (Supervisor's
+rulings on #2790): answers accepted at 80% or more ("sure") right at least 90% of the time, and no
+passage the text leaves open accepted. Everything below "sure" is asked: there is no "likely" band.
+Without `--yes` it calls nothing and prints how many calls the run makes and what they would cost
+at the list prices on file.
 
 The set is `tests/fixtures/who_is_it_calibration.json`: invented passages only. The output is counts
 and percentages, never a passage, a name or the AI's words, so dev1 can post it on #2790 as it is.
@@ -102,7 +103,13 @@ def render(report: Report, left: int, metered: Metered | None = None, model: str
     for name, (total, right) in report.counts().items():
         out.append(f"  {name}: {right} of {total}")
     out.append(f"  ai_failed: {report.ai_failed}")
-    out.extend(bar.line() for bar in who_calibration.bars(report))
+    out.append("where each kind landed:")
+    out.extend(who_calibration.kind_lines(report))
+    out.append(who_calibration.sure_bar(report).line())
+    out.append(who_calibration.LIKELY_LINE)
+    out.append(who_calibration.open_line(report))
+    ready = "yes" if who_calibration.ready(report) else "no"
+    out.append(f"the check can go on in lore reads: {ready}")
     if report.ai_failed:
         # A refused key or an empty account fails every call; such a run must not read as a result.
         out.append(
