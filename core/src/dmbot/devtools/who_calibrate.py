@@ -108,6 +108,8 @@ def render(report: Report, left: int, metered: Metered | None = None, model: str
     out.append(who_calibration.sure_bar(report).line())
     out.append(who_calibration.LIKELY_LINE)
     out.append(who_calibration.open_line(report))
+    ready = "yes" if who_calibration.ready(report) else "no"
+    out.append(f"the check can go on in lore reads: {ready}")
     if report.ai_failed:
         # A refused key or an empty account fails every call; such a run must not read as a result.
         out.append(

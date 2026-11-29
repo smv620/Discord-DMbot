@@ -599,10 +599,10 @@
  },
  {
   "id": "c55",
-  "text": "Hollis and Petra waited at the gate. Her hands were shaking.",
+  "text": "Ysra and Petra waited at the gate. Her hands were shaking.",
   "phrase": "Her",
   "known": [
-   "Hollis",
+   "Ysra",
    "Petra"
   ],
   "answer": "ask",
@@ -621,7 +621,7 @@
  },
  {
   "id": "c57",
-  "text": "Ysolde wrote to Marra every winter. She kept every letter in a cedar box.",
+  "text": "Ysolde and Marra sat by the window. She had not slept in days.",
   "phrase": "She",
   "known": [
    "Ysolde",
@@ -643,7 +643,7 @@
  },
  {
   "id": "c59",
-  "text": "Kael found Corwin asleep by the fire. He had not eaten in two days.",
+  "text": "Kael and Corwin sat by the fire. He kept his sword across his knees.",
   "phrase": "He",
   "known": [
    "Kael",
@@ -654,7 +654,7 @@
  },
  {
   "id": "c60",
-  "text": "Fenna and Bree each had a cousin in the guard. Her cousin brought news of the duke.",
+  "text": "Fenna's cousin Liss and Bree's cousin Tamsin both served in the guard. Her cousin brought news of the duke.",
   "phrase": "Her cousin",
   "known": [
    "Fenna",
@@ -667,7 +667,7 @@
  },
  {
   "id": "c61",
-  "text": "Old Matthis sold the mill to Doran. He regretted it before the ink was dry.",
+  "text": "Old Matthis and Doran walked to the mill. He carried the deed under his arm.",
   "phrase": "He",
   "known": [
    "Old Matthis",

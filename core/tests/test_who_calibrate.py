@@ -182,6 +182,13 @@ class TheBars(unittest.TestCase):
             ["  pronoun: sure 1, asked 1, unnamed 0", "  unnamed: sure 0, asked 0, unnamed 1"],
         )
 
+    def test_an_open_passage_kept_unnamed_is_not_an_accept(self) -> None:
+        open_ = Passage("o1", "A met B. He left.", "He", ("A", "B"), ASK, "ambiguous")
+        r = self.report((10, 10))
+        tally(r, open_, Decision(Verdict.UNNAMED, None, 30.0))
+        self.assertEqual((r.open_accepted, r.ambiguous.total, r.ambiguous.right), (0, 1, 0))
+        self.assertTrue(ready(r))
+
     def test_a_failed_call_is_never_ready(self) -> None:
         r = self.report((10, 10))
         r.ai_failed = 1
@@ -198,6 +205,7 @@ class TheOutput(unittest.TestCase):
         self.assertIn("likely: not used", text)
         self.assertIn("open passages accepted: 0 of 17", text)
         self.assertIn("  ambiguous: sure 0, asked 17, unnamed 0", text)
+        self.assertIn("the check can go on in lore reads: yes", text)
         self.assertIn("ai_failed: 0", text)
         self.assertIn(f"calls {len(passages) * (who_ask.SAMPLES + 1)}", text)
         for p in passages:

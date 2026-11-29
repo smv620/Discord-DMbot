@@ -84,7 +84,8 @@ def tally(report: Report, passage: Passage, decision: Decision | None) -> None:
     left_open = passage.answer == ASK
     if left_open:
         report.ambiguous.add(decision.verdict is Verdict.ASK)
-        report.open_accepted += decision.verdict is Verdict.ACCEPT
+        if decision.verdict is Verdict.ACCEPT:
+            report.open_accepted += 1
     match decision.verdict:
         case Verdict.ACCEPT:
             report.accepted_high.add(decision.name == passage.answer)
@@ -111,15 +112,6 @@ def kind_lines(report: Report) -> list[str]:
             parts = ", ".join(f"{word} {landed[word]}" for word in LANDED.values())
             out.append(f"  {kind}: {parts}")
     return out
-
-
-def open_accepted(report: Report) -> int:
-    """How many passages the text leaves open were accepted as sure: must be 0 (#2790)."""
-    return (
-        report.ambiguous.total
-        - report.ambiguous.right
-        - report.kinds.get("ambiguous", Counter())["unnamed"]
-    )
 
 
 def score(passages: list[Passage], predict: Callable[[Passage], list[Candidate]]) -> Report:
@@ -172,7 +164,7 @@ def sure_bar(report: Report) -> Bar:
 
 
 def open_line(report: Report) -> str:
-    """ "open passages accepted: 0 of 17, bar 0: met" (counts only)."""
+    """One line, counts only, e.g. "open passages accepted: 0 of 17, bar 0: met"."""
     verdict = "met" if report.open_accepted == 0 else "NOT met"
     return (
         f"open passages accepted: {report.open_accepted} of {report.ambiguous.total}, "
@@ -182,5 +174,7 @@ def open_line(report: Report) -> str:
 
 def ready(report: Report) -> bool:
     """Whether this run clears the bar for the check (#2790): sure met, no open passage accepted
-    and no failed call (a run with failures is rerun, never judged)."""
+    and no failed call (a run with failures is rerun, never judged). A run that accepted nothing
+    is not ready either: there is nothing to judge "sure" on. An open passage kept unnamed is not
+    an accept, so it does not stop the check (it shows as a wrong line under "ambiguous")."""
     return bool(sure_bar(report).met) and report.open_accepted == 0 and not report.ai_failed
