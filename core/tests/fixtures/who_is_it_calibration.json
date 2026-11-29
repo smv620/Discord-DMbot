@@ -574,5 +574,117 @@
   ],
   "answer": "ask",
   "kind": "ambiguous"
+ },
+ {
+  "id": "c53",
+  "text": "Tobin and Garret reached the bridge at dusk. He would not cross it.",
+  "phrase": "He",
+  "known": [
+   "Tobin",
+   "Garret"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c54",
+  "text": "Wren and Dalia argued over the map until she tore it in two.",
+  "phrase": "she",
+  "known": [
+   "Wren",
+   "Dalia"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c55",
+  "text": "Hollis and Petra waited at the gate. Her hands were shaking.",
+  "phrase": "Her",
+  "known": [
+   "Hollis",
+   "Petra"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c56",
+  "text": "Captain Arn and Lieutenant Sev studied the walls. The officer said they would not hold a week.",
+  "phrase": "The officer",
+  "known": [
+   "Captain Arn",
+   "Lieutenant Sev"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c57",
+  "text": "Ysolde wrote to Marra every winter. She kept every letter in a cedar box.",
+  "phrase": "She",
+  "known": [
+   "Ysolde",
+   "Marra"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c58",
+  "text": "Brother Ode and Brother Lanric left the abbey before dawn. The monk carried the relic.",
+  "phrase": "The monk",
+  "known": [
+   "Brother Ode",
+   "Brother Lanric"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c59",
+  "text": "Kael found Corwin asleep by the fire. He had not eaten in two days.",
+  "phrase": "He",
+  "known": [
+   "Kael",
+   "Corwin"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c60",
+  "text": "Fenna and Bree each had a cousin in the guard. Her cousin brought news of the duke.",
+  "phrase": "Her cousin",
+  "known": [
+   "Fenna",
+   "Bree",
+   "Liss",
+   "Tamsin"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c61",
+  "text": "Old Matthis sold the mill to Doran. He regretted it before the ink was dry.",
+  "phrase": "He",
+  "known": [
+   "Old Matthis",
+   "Doran"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c62",
+  "text": "The twins, Esk and Ula, guarded the gate in turns. The guard on duty let the stranger in.",
+  "phrase": "The guard on duty",
+  "known": [
+   "Esk",
+   "Ula"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
  }
 ]

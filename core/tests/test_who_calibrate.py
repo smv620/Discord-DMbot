@@ -18,7 +18,18 @@ from dmbot.ai import Reply
 from dmbot.devtools import who_calibrate
 from dmbot.devtools.common import Metered
 from dmbot.memory import who_ask
-from dmbot.memory.who_calibration import ASK, Passage, Report, bars, load, tally
+from dmbot.memory.who_calibration import (
+    ASK,
+    LIKELY_LINE,
+    Passage,
+    Report,
+    kind_lines,
+    load,
+    open_line,
+    ready,
+    sure_bar,
+    tally,
+)
 from dmbot.memory.who_is_it import Decision, Verdict
 
 SET = who_calibrate.DEFAULT_SET
@@ -85,7 +96,7 @@ class TheEstimate(unittest.TestCase):
 
 
 class TheRun(unittest.TestCase):
-    def test_answers_from_the_key_meet_the_sure_bar_leave_the_band_empty_and_ask_open_ones(
+    def test_answers_from_the_key_meet_the_sure_bar_and_ask_every_open_one(
         self,
     ) -> None:
         passages = load(SET)
@@ -94,13 +105,15 @@ class TheRun(unittest.TestCase):
         self.assertEqual(left, 0)
         self.assertEqual(report.total, len(passages))
         self.assertEqual(fake.calls, len(passages) * (who_ask.SAMPLES + 1))
-        sure, likely = bars(report)
-        self.assertTrue(sure.met)
-        self.assertIsNone(likely.met)  # nothing landed in the band
+        self.assertTrue(sure_bar(report).met)
         open_ = sum(p.answer == ASK for p in passages)
+        self.assertEqual(open_, 17)  # the first 7 and the 10 added after the first run (#2790)
         self.assertEqual(report.ambiguous.total, open_)
         self.assertEqual(report.ambiguous.right, open_)
+        self.assertEqual(report.open_accepted, 0)
+        self.assertEqual(report.kinds["ambiguous"]["asked"], open_)
         self.assertEqual(report.ai_failed, 0)
+        self.assertTrue(ready(report))
 
     def test_a_failed_call_is_counted_apart_and_never_as_wrong(self) -> None:
         passages = load(SET)[:4]
@@ -123,29 +136,56 @@ class TheRun(unittest.TestCase):
 
 
 class TheBars(unittest.TestCase):
-    def report(self, high: tuple[int, int], band: tuple[int, int]) -> Report:
+    def report(self, high: tuple[int, int]) -> Report:
         r = Report()
         r.accepted_high.total, r.accepted_high.right = high
-        r.accepted_band.total, r.accepted_band.right = band
         return r
 
-    def test_ninety_and_eighty_percent_are_the_bars(self) -> None:
-        sure, likely = bars(self.report((10, 9), (10, 8)))
-        self.assertTrue(sure.met)
-        self.assertTrue(likely.met)
-        sure, likely = bars(self.report((10, 8), (10, 7)))
-        self.assertFalse(sure.met)
-        self.assertFalse(likely.met)
+    def test_ninety_percent_is_the_sure_bar(self) -> None:
+        self.assertTrue(sure_bar(self.report((10, 9))).met)
+        self.assertFalse(sure_bar(self.report((10, 8))).met)
 
-    def test_an_empty_band_has_nothing_to_judge(self) -> None:
-        _, likely = bars(self.report((5, 5), (0, 0)))
-        self.assertIsNone(likely.share)
-        self.assertIn("nothing to judge", likely.line())
+    def test_nothing_accepted_has_nothing_to_judge(self) -> None:
+        bar = sure_bar(self.report((0, 0)))
+        self.assertIsNone(bar.share)
+        self.assertIn("nothing to judge", bar.line())
 
     def test_the_lines_are_counts_only(self) -> None:
-        sure, likely = bars(self.report((19, 18), (5, 3)))
-        self.assertEqual(sure.line(), "sure: 18 of 19 right (95%), bar 90%: met")
-        self.assertEqual(likely.line(), "likely: 3 of 5 right (60%), bar 80%: NOT met")
+        self.assertEqual(
+            sure_bar(self.report((19, 18))).line(), "sure: 18 of 19 right (95%), bar 90%: met"
+        )
+        self.assertIn("not used", LIKELY_LINE)
+
+    def test_one_open_passage_accepted_fails_the_bar(self) -> None:
+        open_ = Passage("o1", "A met B. He left.", "He", ("A", "B"), ASK, "ambiguous")
+        clear = Passage("p1", "A left. He ran.", "He", ("A",), "A", "pronoun")
+        r = Report()
+        for _ in range(10):
+            tally(r, clear, Decision(Verdict.ACCEPT, "A", 95.0))
+        tally(r, open_, Decision(Verdict.ASK, "A", 60.0))
+        self.assertEqual(open_line(r), "open passages accepted: 0 of 1, bar 0: met")
+        self.assertTrue(ready(r))
+        tally(r, open_, Decision(Verdict.ACCEPT, "A", 90.0))
+        self.assertEqual(r.open_accepted, 1)
+        self.assertEqual(open_line(r), "open passages accepted: 1 of 2, bar 0: NOT met")
+        self.assertFalse(ready(r))
+
+    def test_each_kind_says_where_it_landed(self) -> None:
+        r = Report()
+        clear = Passage("p1", "A left. He ran.", "He", ("A",), "A", "pronoun")
+        tally(r, clear, Decision(Verdict.ACCEPT, "A", 95.0))
+        tally(r, clear, Decision(Verdict.ASK, "A", 60.0))
+        gone = Passage("u1", "A met a man. He ran.", "He", ("A",), "someone not listed", "unnamed")
+        tally(r, gone, Decision(Verdict.UNNAMED, None, 10.0))
+        self.assertEqual(
+            kind_lines(r),
+            ["  pronoun: sure 1, asked 1, unnamed 0", "  unnamed: sure 0, asked 0, unnamed 1"],
+        )
+
+    def test_a_failed_call_is_never_ready(self) -> None:
+        r = self.report((10, 10))
+        r.ai_failed = 1
+        self.assertFalse(ready(r))
 
 
 class TheOutput(unittest.TestCase):
@@ -155,7 +195,9 @@ class TheOutput(unittest.TestCase):
         report, left = asyncio.run(who_calibrate.run_set(metered, passages, MODEL))
         text = "\n".join(who_calibrate.render(report, left, metered, MODEL))
         self.assertIn("sure:", text)
-        self.assertIn("likely:", text)
+        self.assertIn("likely: not used", text)
+        self.assertIn("open passages accepted: 0 of 17", text)
+        self.assertIn("  ambiguous: sure 0, asked 17, unnamed 0", text)
         self.assertIn("ai_failed: 0", text)
         self.assertIn(f"calls {len(passages) * (who_ask.SAMPLES + 1)}", text)
         for p in passages:
@@ -207,7 +249,7 @@ class TheTally(unittest.TestCase):
     def test_tally_counts_an_accept_and_a_failure(self) -> None:
         p = Passage("x", "Ken ran. He fell.", "He", ("Ken",), "Ken", "pronoun")
         r = Report()
-        tally(r, p, Decision(Verdict.ACCEPT, "Ken", None, 95.0))
+        tally(r, p, Decision(Verdict.ACCEPT, "Ken", 95.0))
         tally(r, p, None)
         self.assertEqual(r.counts()["accepted_high"], (1, 1))
         self.assertEqual(r.ai_failed, 1)
