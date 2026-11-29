@@ -1,6 +1,6 @@
 DMbot - TESTING STATUS (current testing only)
 =============================================
-Last updated: 2026-11-27 UTC by dev1 (after deploy 49b)
+Last updated: 2026-11-29 UTC by dev1 (after deploy 50)
 
 For the people at the table: docs/next-test-step.md has the one next small test (#569).
 Short by design: see CLAUDE.md "Testing logs". Full record: docs/testing-history.log.
@@ -9,15 +9,16 @@ Never put tokens, .env contents or players' personal data here (public repo).
 ------------------------------------------------------------------------------
 LIVE NOW
 ------------------------------------------------------------------------------
-core + web-api at 5747a915 (deploy 49b: migrations 0636 and 0638 to 0652; 642 applied, latest 0652). 0 ERROR lines and 0 tracebacks in the first 10 minutes. Sample 49b exit 0, about $3.67 (counts on #3545). All new switches off. Full entry: docs/testing-history.log.
+core + web-api at 8e944b54 (deploy 50: custom calendars; migrations 0653 to 0655; 645 applied, latest 0655). Check 1 and sample 50 passed (both+sure 73, noise against 71; counts on #3545). Adventure switch DMBOT_WEB_ADVENTURE on since 2026-11-29 (web-api only). Full entries: docs/testing-history.log.
 
 ------------------------------------------------------------------------------
-OWNER CHECKS FOR DEPLOY 49b (browser, signed in with Discord)
+OWNER CHECKS FOR DEPLOY 50 (Discord and browser)
 ------------------------------------------------------------------------------
 A. Email sign-in (#5353): someone who signed in with Discord recently signs in by email, and their campaign pages open. Adding DMbot to a server still asks for Discord.
 B. Questions page (#5356), sample campaign: answer every "Facts to check": the count drops with each answer; the line goes at 0; the counts add up ("N waiting here", "X here, Y in the lists below"); Keep all shows after the last card.
-C. Adventure (needs DMBOT_WEB_ADVENTURE and ADVENTURE_LIVE on, not yet): give a PDF and a text file from the page; read one (cost shown first); Where is the table?; Match names; link one name from the Story Graph; remove a file. Each must match Discord; a player and another campaign's DM get nothing.
+C. Adventure (DMBOT_WEB_ADVENTURE is on; ADVENTURE_LIVE is still off on the server, PR #5363 preview only): give a PDF and a text file from the page; read one (cost shown first); Where is the table?; Match names; link one name from the Story Graph; remove a file. Each must match Discord; a player and another campaign's DM get nothing.
 D. Pictures: Make private on one picture; the wait follows it.
+E. Calendar (deploy 50, handover checks 2 to 6): on a test campaign with a game clock, in Discord: Game calendar, Harptos with Day 1 set, the clock card and a time limit read in it; My own with three parts and a year label (the replace warning on a second save); back to Days (the removal warning); "by Sun 3rd" on My own gets a countdown; the website save door from a signed-in DM reaches done within a minute, and a player gets not found.
 
 ------------------------------------------------------------------------------
 DEPLOY 49a: STILL TO DO (dev1)

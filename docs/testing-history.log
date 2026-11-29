@@ -3057,3 +3057,23 @@ Session: dev1, 2026-11-27 UTC
 - pypdf 7.2 comparison (#5344): NOT RUN. The sample set has no PDF; the sample run uses text files. Reported on #5344.
 - Checks 4 to 7 (email sign-in #5353; Questions page #5356; the adventure with DMBOT_WEB_ADVENTURE and ADVENTURE_LIVE on; pictures): NOT DONE. Browser checks by the owner; the adventure switches are not on yet (the switch tool is interactive).
 - Known from 49a: the names switch DMBOT_WORKER_NAMES stays off; its GO_LIVE row needs the worker on and checked first.
+
+2026-11-29 DEPLOY 50 8e944b54 (custom calendars; migrations 0653 to 0655, 645 applied, top 0655) by dev1
+- Owner's OK for the list (2026-11-29). CI 20 of 20 green on 8e944b545d. Dry run on a fresh copy of the live database: MIGRATIONS OK 645. Live backup before the deploy (kept). Bot first, then web-api; both on 8e944b545d and healthy.
+- Check 1 (migrations 0653 to 0655; 0 errors and 0 tracebacks in 10 minutes): PASSED on both services.
+- Checks 2 to 6 (the calendar in Discord: Game calendar, Harptos, My own, Days again, "by Sun 3rd"; the website save door): NOT DONE by dev1. Owner's Discord and browser checks.
+- Check 7 (sample run, --repeat 5 --parallel 5 --run-usd 1.5 --max-usd 20): PASSED, exit 0. Both+sure entries found 73 (70 to 75) against 71 on 49b: noise. Counts on #3545. Bot's AI spend median $0.83.
+- Reported on #3720 (7249916116).
+
+2026-11-29 #5344 pypdf comparison on one lore PDF (dev1)
+- The Google Docs export "Rime of the FM, 1-5" (6 pages), read with the upload's own functions on the deploy 50 image. pypdf 7.1.1 and 7.2.0 give the same: 13,983 and 13,982 characters, 1 chunk each, 68 of 90 names from the sample key. The repo's 12 word-line tests pass on both versions.
+- The three failures in the issue did not reproduce on development. Reported on #5344.
+
+2026-11-29 #2790 who_calibrate on the calibration set (dev1)
+- Cost shown first: about $0.02 estimated (312 calls, cap $2). Run with --yes: $0.034 actual. Sure: 28 of 31 right (90%), bar 90%, met. Likely: 1 of 7 right (14%), bar 80%, NOT met. AI failures 0. Counts on #2790.
+
+2026-11-29 #4714 AI usage limit (dev1)
+- The who_calibrate paid run made 312 calls with 0 failures (median 1.5 s), so the AI account accepts calls again. Confirmed on #4714.
+
+2026-11-29 #4571, #5221, #5244, #5285, #3921 before/after (dev1)
+- NOT RUN. The sample run and the recap score both run through the live bot (the paid work is done by the running bot), so they measure the bot's code, not the PR head's. A PR-head comparison needs that PR deployed first. Supervisor to decide.
