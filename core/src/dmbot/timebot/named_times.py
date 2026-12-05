@@ -10,6 +10,9 @@ Strict, like every reader in `timebot`: a season word is read only inside a time
 fall", "last spring", "the 2nd day of summer"). "The fall of the city", "a hot spring" and a bare
 "half moon" are never read, and words that hold two times are none. The "which one" words are
 kept as said: DMbot never decides that "last summer" and "this summer" are one summer.
+
+Not read in this slice (left as words): a bare quarter moon with no waxing or waning, and the
+tie "the full moon after it"; only "that same moon" ties two phases here, or a DM's mark.
 """
 
 from __future__ import annotations
@@ -107,9 +110,7 @@ class NamedTime:
         for number in (day, nights):
             if number is not None and (type(number) is not int):
                 return None
-        if data.get("tied", False) not in (True, False) or not isinstance(
-            data.get("tied", False), bool
-        ):
+        if not isinstance(data.get("tied", False), bool):
             return None
         try:
             return cls(
@@ -208,6 +209,8 @@ def _compare_moon(a: NamedTime, b: NamedTime) -> Order | None:
     if a.time == b.time:  # nights counted from one phase: the phase itself is night 0
         first, second = a.nights or 0, b.nights or 0
         return Order(_direction(first, second), abs(first - second))
+    if a.nights is not None or b.nights is not None:
+        return None  # a night before the new moon is the last cycle's: counts order one phase only
     return Order(_direction(PHASES.index(a.time), PHASES.index(b.time)))
 
 
@@ -245,16 +248,24 @@ _PHASE = (
     r"|waning(?:\s+(?:crescent|gibbous|quarter))?)"
 )
 
+_AFTER = (
+    r"(?=\s*(?:$|[,.;:!?)])|\s+(?:and|or|but|when|while|we|they|he|she|i|you|it|there|the|a|an"
+    r"|then|so|because|until|before|after|since|as|with|to|for|at|on|in|by|from|which|who|had"
+    r"|has|have|did|ran|met|went|came|saw)\b)"
+)  # what may follow a season word: "summer festival", "spring's" and "fall of" are not times
 _SEASON_AGO = re.compile(rf"\b({_NUM})\s+({_SEASON_PL})\s+(?:ago|back)\b")
 _SEASON_DAY = re.compile(
-    rf"\b(?:the\s+)?({_ORD})\s+day\s+of\s+(?:(this|that|last|the)\s+)?({_SEASON})\b"
+    rf"\b(?:the\s+)?({_ORD})\s+day\s+of\s+(?:(this|that|last|the)\s+)?({_SEASON})\b{_AFTER}"
 )
-_SEASON_PART = re.compile(rf"\b(early|late)\s+({_SEASON})\b")
+_SEASON_PART = re.compile(
+    rf"\b(?:(last|this|that)\s+)?(early|late)\s+(?:(last|this|that)\s+)?({_SEASON})\b{_AFTER}"
+)
 _SEASON_MIDDLE = re.compile(
-    rf"\b(?:the\s+)?(middle|start|beginning|end)\s+of\s+(?:(this|that|last|the)\s+)?({_SEASON})\b"
+    rf"\b(?:the\s+)?(middle|start|beginning|end)\s+of\s+(?:(this|that|last|the)\s+)?"
+    rf"({_SEASON})\b{_AFTER}"
 )
 _SEASON_PLAIN = re.compile(
-    rf"\b({_LEAD})\s+(?:(the|this|that|last)\s+)?(mid)?({_SEASON})\b(?!\s+of\b)"
+    rf"\b({_LEAD})\s+(?:(the|this|that|last)\s+)?(mid\s?)?({_SEASON})\b{_AFTER}"
 )
 _MOON_NIGHTS = re.compile(
     rf"\b(?:(the)\s+night|({_NUM}|a|one)\s+nights?)\s+(after|before)\s+(?:the|that)\s+({_PHASE})\s+moon\b"
@@ -291,25 +302,28 @@ def _read_season(low: str) -> NamedTime | None:
     if m := _SEASON_AGO.search(low):
         count = _number(m.group(1))
         time = _SEASON_WORDS[m.group(2)[:-1]]
-        return _try(NamedTime, cycle="season", time=time, which=f"{count} ago")
+        return _try(cycle="season", time=time, which=f"{count} ago")
     if m := _SEASON_DAY.search(low):
         word = m.group(1)
         time = _SEASON_WORDS[m.group(3)]
         which = _which(m.group(2))
         if word == "last":
-            return _try(NamedTime, cycle="season", time=time, which=which, edge="last")
+            return _try(cycle="season", time=time, which=which, edge="last")
         number = int(word[:-2]) if word[0].isdigit() else _ORDINALS[word]
         if number == 1:
-            return _try(NamedTime, cycle="season", time=time, which=which, edge="first")
-        return _try(NamedTime, cycle="season", time=time, which=which, day=number)
+            return _try(cycle="season", time=time, which=which, edge="first")
+        return _try(cycle="season", time=time, which=which, day=number)
     if m := _SEASON_PART.search(low):
-        return _try(NamedTime, cycle="season", time=_SEASON_WORDS[m.group(2)], part=m.group(1))
+        return _try(
+            cycle="season", time=_SEASON_WORDS[m.group(4)], part=m.group(2),
+            which=_which(m.group(1), m.group(3)),
+        )  # fmt: skip
     if m := _SEASON_MIDDLE.search(low):
         part = {"middle": "middle", "start": "early", "beginning": "early", "end": "late"}[
             m.group(1)
         ]
         return _try(
-            NamedTime, cycle="season", time=_SEASON_WORDS[m.group(3)],
+            cycle="season", time=_SEASON_WORDS[m.group(3)],
             which=_which(m.group(2)), part=part,
         )  # fmt: skip
     if m := _SEASON_PLAIN.search(low):
@@ -319,8 +333,8 @@ def _read_season(low: str) -> NamedTime | None:
         if mid:  # midsummer, midwinter: the middle of that season
             if time not in ("summer", "winter"):
                 return None
-            return _try(NamedTime, cycle="season", time=time, which=which, part="middle")
-        return _try(NamedTime, cycle="season", time=time, which=which)
+            return _try(cycle="season", time=time, which=which, part="middle")
+        return _try(cycle="season", time=time, which=which)
     return None
 
 
@@ -330,16 +344,16 @@ def _read_moon(low: str, tied: bool) -> NamedTime | None:
         nights = 1 if the or count in ("a", "one") else _number(count)
         if direction == "before":
             nights = -nights
-        return _try(NamedTime, cycle="moon", time=_phase(phase), nights=nights, tied=tied)
+        return _try(cycle="moon", time=_phase(phase), nights=nights, tied=tied)
     if m := _MOON_AGO.search(low):
         return _try(
-            NamedTime, cycle="moon", time=_phase(m.group(2)), which=f"{_number(m.group(1))} ago",
+            cycle="moon", time=_phase(m.group(2)), which=f"{_number(m.group(1))} ago",
             tied=tied,
         )  # fmt: skip
     if m := _MOON_PLAIN.search(low):
         lead, article, phase, dark = m.groups()
         time = "new" if dark else _phase(phase)
-        return _try(NamedTime, cycle="moon", time=time, which=_which(lead, article), tied=tied)
+        return _try(cycle="moon", time=time, which=_which(lead, article), tied=tied)
     return None
 
 
@@ -348,10 +362,10 @@ def _phase(words: str) -> str:
     return first if first in PHASES else "new"
 
 
-def _try(factory: type[NamedTime], **fields: object) -> NamedTime | None:
+def _try(**fields: object) -> NamedTime | None:
     """Build it, or None when the words said something the shape does not allow ("two moons ago"
     is fine; "1 summers ago", a day past 99 and the like are not read)."""
     try:
-        return factory(**fields)  # type: ignore[arg-type]  # checked in __post_init__
+        return NamedTime(**fields)  # type: ignore[arg-type]  # checked in __post_init__
     except ValueError:
         return None

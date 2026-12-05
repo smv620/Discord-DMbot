@@ -101,8 +101,9 @@ class TestGameDay:
 class TestMarkOrder:
     def test_a_mark_ties_two_phases_to_one_moon(self) -> None:
         mark = Mark(20, moon())
-        assert mark.compare(moon("new"), moon("full"), same_session=True) == Order("before")
-        assert mark.compare(moon("waning"), moon("new"), same_session=True) == Order("after")
+        both = {"same_session": True, "a_same_session": True, "b_same_session": True}
+        assert mark.compare(moon("new"), moon("full"), **both) == Order("before")
+        assert mark.compare(moon("waning"), moon("new"), **both) == Order("after")
 
     def test_without_a_mark_nothing_ties_them(self) -> None:
         from dmbot.timebot.named_times import compare
@@ -111,11 +112,12 @@ class TestMarkOrder:
 
     def test_not_tied_when_learned_too_far_from_the_mark(self) -> None:
         mark = Mark(20, moon())
-        assert mark.compare(moon("new"), moon("full"), days_apart=8) is None
+        assert mark.compare(moon("new"), moon("full"), a_days_apart=8, b_days_apart=8) is None
 
     def test_a_mark_of_another_which_does_not_tie(self) -> None:
         mark = Mark(20, moon(which="last"))
-        assert mark.compare(moon("new"), moon("full"), same_session=True) is None
+        both = {"same_session": True, "a_same_session": True, "b_same_session": True}
+        assert mark.compare(moon("new"), moon("full"), **both) is None
 
     def test_a_season_orders_as_without_a_mark(self) -> None:
         mark = Mark(40, season(day=10))
@@ -130,7 +132,7 @@ class TestMarkList:
         full = Mark(20, moon())
         assert marks_ok([summer, last_summer, full])
         assert not marks_ok([summer, Mark(41, season("winter", day=2))])  # two seasons, same which
-        assert not marks_ok([full, Mark(21, moon("new"))])
+        assert not marks_ok([full, Mark(21, moon("new"))])  # one moon mark, whatever the phase
 
     def test_list_round_trip(self) -> None:
         marks = [Mark(40, season(day=10)), Mark(20, moon(nights=1))]

@@ -82,13 +82,23 @@ class Mark:
         *,
         same_session: bool = False,
         days_apart: float | None = None,
+        a_same_session: bool = False,
+        a_days_apart: float | None = None,
+        b_same_session: bool = False,
+        b_days_apart: float | None = None,
     ) -> Order | None:
         """Order two times, with this mark tying them to one moon: two different phases that are
-        each the mark's moon are ordered, which nothing else orders (2.4a). A season behaves as
-        in `named_times.compare`."""
-        one_moon = a.cycle == "moon" and all(
-            same_one(self.time, t, same_session=same_session, days_apart=days_apart, one_moon=True)
-            for t in (a, b)
+        each the mark's moon are ordered, which nothing else orders (2.4a). `same_session` and
+        `days_apart` say how close `a` and `b` were learned to each other; the `a_` and `b_` ones
+        how close each was learned to the mark, since those are three different pairs."""
+        one_moon = (
+            a.cycle == "moon"
+            and same_one(
+                self.time, a, same_session=a_same_session, days_apart=a_days_apart, one_moon=True
+            )
+            and same_one(
+                self.time, b, same_session=b_same_session, days_apart=b_days_apart, one_moon=True
+            )
         )
         return compare(a, b, same_session=same_session, days_apart=days_apart, one_moon=one_moon)
 

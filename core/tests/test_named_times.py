@@ -58,6 +58,10 @@ class TestRead:
             ("the night before the new moon", moon("new", nights=-1)),
             ("a night after the new moon", moon("new", nights=1)),
             ("the night after that same moon's full moon", None),
+            ("in mid summer", season(part="middle")),
+            ("in mid-winter", season("winter", part="middle")),
+            ("last early summer", season(part="early", which="last")),
+            ("early last summer", season(part="early", which="last")),
             ("under the full moon, that same moon", moon(tied=True)),
         ],
     )
@@ -88,6 +92,16 @@ class TestRead:
             "5 nights after",
             "a night before the half moon",
             "the 2nd day of midsummer",
+            "at the summer festival",
+            "on the winter solstice",
+            "that spring was cold",
+            "in spring's embrace",
+            "the end of summer camp",
+            "the last day of spring break",
+            "late fall of rome",
+            "the last spring of the war",
+            "in mid spring",
+            "a first quarter moon",
         ],
     )
     def test_never_read(self, words: str) -> None:
@@ -230,6 +244,12 @@ class TestCompare:
                 got = compare(moon(a), moon(b), same_session=True, one_moon=True)
                 assert got is not None
                 assert got.direction == ("before" if i < j else "after" if i > j else "same")
+
+    def test_nights_do_not_order_different_phases(self) -> None:
+        got = compare(moon("new", nights=-1), moon("full"), same_session=True, one_moon=True)
+        assert got is None
+        got = compare(moon("new", nights=5), moon("full"), same_session=True, one_moon=True)
+        assert got is None
 
     def test_which_one_must_match(self) -> None:
         assert compare(season(which="last", day=2), season(day=3), same_session=True) is None
