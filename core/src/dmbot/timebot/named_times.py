@@ -196,10 +196,16 @@ def _compare_season(a: NamedTime, b: NamedTime) -> Order | None:
     if a.edge and b.edge:  # first, then last
         distance = 0 if a.edge == b.edge else None
         return Order(_direction(a.edge == "last", b.edge == "last"), distance)
-    if a.edge and b.day is not None:  # first, then any day, then last
-        return Order("before" if a.edge == "first" else "after")
+    # The first day is day 1, so its distance to a numbered day N is N - 1 (Supervisor, #5390);
+    # the last day's day number is not known, so it has no distance.
+    if a.edge and b.day is not None:
+        return Order(
+            "before" if a.edge == "first" else "after", b.day - 1 if a.edge == "first" else None
+        )
     if a.day is not None and b.edge:
-        return Order("after" if b.edge == "first" else "before")
+        return Order(
+            "after" if b.edge == "first" else "before", a.day - 1 if b.edge == "first" else None
+        )
     if a.part and b.part:
         return Order(_direction(PARTS.index(a.part), PARTS.index(b.part)))
     return None

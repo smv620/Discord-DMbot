@@ -198,8 +198,10 @@ class TestCompare:
 
     def test_first_any_day_last(self) -> None:
         first, last = season(edge="first"), season(edge="last")
-        assert compare(first, season(day=5), same_session=True) == Order("before")
-        assert compare(season(day=5), first, same_session=True) == Order("after")
+        assert compare(first, season(day=5), same_session=True) == Order("before", 4)
+        assert compare(season(day=5), first, same_session=True) == Order("after", 4)
+        assert compare(first, season(day=2), same_session=True) == Order("before", 1)
+        assert compare(season(day=2), first, same_session=True) == Order("after", 1)
         assert compare(season(day=5), last, same_session=True) == Order("before")
         assert compare(last, season(day=5), same_session=True) == Order("after")
         assert compare(first, last, same_session=True) == Order("before")
