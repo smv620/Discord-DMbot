@@ -1,7 +1,10 @@
 # A campaign's own calendar
 
-**Status:** binding. The owner said yes to custom calendars on 2026-11-27; Supervisor accepted the
-Expert's design note on #5364 the same day and answered its open questions (section 9).
+**Status:** binding, revision 2 proposed (Expert, 2026-12-05, for #5386). The owner said yes to
+custom calendars on 2026-11-27; Supervisor accepted the Expert's design note on #5364 the same day
+and answered its open questions (section 9). Revision 2 follows the owner's decision of
+2026-12-05 that the seasons and the moon's phases are ordered with no calendar: it changes
+section 1 and rule 3 and adds section 6a. Nothing already built for #5364 changes.
 
 **In one line:** game time stays one number, and a calendar only gives that number words. A DM can
 describe their world's months, seasons and festivals once, and every date DMbot shows or reads
@@ -16,8 +19,8 @@ summer." DMbot cannot count that today:
 - The only parser that reads a named date is Harptos-only and sits inside the quest time limits
   (`memory/time_limits.py`, `_harptos_day`).
 - Homebrew settings and other published worlds name their own seasons, months, weekdays and
-  festivals. Until a calendar exists, their dates stay as words
-  ([`fact_times.md`](fact_times.md), 2.4), which loses nothing but orders nothing.
+  festivals. Until a calendar exists, their dates cannot be counted as days. (The four seasons
+  and the moon's phases are still put in order with no calendar: section 6a.)
 
 ## 2. The rule everything rests on
 
@@ -93,11 +96,34 @@ stored time is re-worded.
   says so in one line: "Dates DMbot already counted stay on their day."
 - The story's own words (`when_words` in fact_times) are never rewritten.
 
+## 6a. The seasons and the moon with no calendar (owner, 2026-12-05)
+
+The four seasons and the moon's phases are built into DMbot, with no setup
+([`fact_times.md`](fact_times.md), 2.4a). They give an **order** ("the 2nd day of summer" before
+"the 3rd"), never a day number. A calendar gives real days. The two meet like this:
+
+| The campaign has | "the 2nd day of Summer" is read by |
+|---|---|
+| plain days | the built-in words: ordered inside its summer |
+| a calendar with a part named Summer (the ready-made four seasons, or a homebrew one of 60 days) | the calendar: a real game day |
+| a calendar with no such part (Harptos) | the built-in words |
+
+- A calendar's part wins by its name, whatever its capitals. The built-in word is then not used.
+- The moon's phases are always the built-in ones; no calendar in this design describes a moon.
+- The date reader (section 5) is tried first. Only what it cannot read goes to the built-in words.
+- **The DM's marks** ("today is the 10th day of summer") sit beside the calendar columns on
+  `game_clocks`. A mark turns days of that same summer into real game days with no calendar at
+  all. A campaign that later sets up a calendar with that part keeps its marks, but the calendar
+  is what reads the date from then on.
+- The built-in list lives in `timebot`, pure, beside `layout.py`. It is not a `Layout`: it has
+  no lengths, so it can never print a date or count one.
+
 ## 7. Rules to keep
 
 1. Only minutes are stored; a calendar date never is.
 2. Code reads and prints dates. The AI gives the words as said and never counts a date.
-3. A date DMbot cannot read stays as words. Nothing is guessed.
+3. A date DMbot cannot read stays as words. Nothing is guessed. A season or moon time read with
+   no calendar (6a) gets an order, never a day number.
 4. A calendar is one campaign's. It goes in that campaign's backup and moves with it. Sharing a
    calendar between campaigns is not part of this design.
 5. The repository ships only Days, Harptos (as today) and the plain four seasons. Any other
