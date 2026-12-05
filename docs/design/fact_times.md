@@ -99,8 +99,8 @@ Words that name a season or a phase of the moon are read next (2.4a). Anything e
 
 ### 2.4a The seasons and the moon, with no calendar (owner, 2026-12-05)
 
-"The 2nd day of summer" comes before "the 3rd day of summer", and the new moon before the full
-moon. DMbot knows that with no setup. It is an **order inside a named time**, kept beside the
+"The 2nd day of summer" comes before "the 3rd day of summer", and within one moon the new moon
+comes before the full moon. DMbot knows that with no setup. It is an **order inside a named time**, kept beside the
 words; it is never a day number DMbot made up.
 
 **The words DMbot knows, built in** (one pure list in `timebot`, never a calendar the DM picks):
@@ -132,7 +132,7 @@ DMbot never decides that "last summer" and "this summer" are the same summer, or
 
 **When two times are the same summer (or the same moon).** All three must hold:
 
-1. the same season (or, for the moon, any phases of the moon);
+1. the same season, or the same phase of the moon;
 2. the same "which one" words;
 3. they were learned close together: in the same session, or, where the game clock knew both
    moments, no more than **30 game days** apart for a season and **7 game days** apart for the
@@ -150,12 +150,21 @@ nor a moon within 7). They are constants in one place, and the DM can always say
 | the first day, a day, the last day | first, then any day, then last | not known |
 | early, the middle, late | in that order | not known |
 | a day against early, middle or late | not ordered | |
-| two phases of one moon | new, waxing, full, waning | not known |
-| nights counted from one phase | by the count | known |
+| two different phases, tied to one moon (below) | new, waxing, full, waning | not known |
+| nights counted from one phase ("3 nights after the full moon", "5 nights after"; the night before the new moon, then the new moon) | by the count | known |
+
+**Two different phases are ordered only when something ties them to one moon** (Supervisor,
+2026-12-05). The seasons and the moon are both cycles, so they get the same rule: "the last new
+moon" against "the last full moon" comes out either way, depending on where the moon is now. They
+are tied when:
+
+- the words tie them: "that same moon", "the full moon after it"; or
+- a mark, or the game clock, places both in one cycle.
 
 **What is never ordered:** two different seasons (summer against winter: DMbot does not know
-where the year turns), two summers with different "which one" words, or times learned too far
-apart to be the same one. Those stay as words.
+where the year turns), two different phases of the moon that nothing ties together, two summers
+with different "which one" words, or times learned too far apart to be the same one. Those stay
+as words.
 
 **A campaign's calendar wins.** When the campaign's calendar has a part with that name (the
 ready-made four seasons, or a homebrew "Summer" of 60 days), the calendar reads the date and
@@ -177,7 +186,7 @@ For one mover, over its confirmed visits, in this order:
 
 1. **By when it happened**, where the two ranges do not overlap.
 2. **Else by where they sit in the same named time** (2.4a): the 2nd day of summer before the 3rd,
-   the new moon before the full.
+   the new moon before the full moon of that same moon.
 3. **Else by when it was learned** (#4571's order: session, then line; an upload's by when it was
    kept), but only between visits that are `seen` or have no time words.
 4. **A told visit whose time DMbot cannot place** never ends or replaces another visit. It goes
@@ -334,9 +343,13 @@ reader's and the parser's.
    and replays them.
 5. **📅 Change when**, on Discord and the website together.
 6. **Per-knower learned times**, with the party-knowledge slices.
-7. **The DM's marks** ("today is the 10th day of summer"): the clear phrase and a button on the
-   clock card, on Discord and the website together, and the parser using a mark to give a real
-   day (CloudDev-lead for `timebot` and the screens, GraphEngineer for the parser's use of it).
+7. **The DM's marks** ("today is the 10th day of summer"), in two parts:
+   - **7a (CloudDev-lead, `timebot`, pure, with or right after 3a):** the mark's shape, its
+     checks, and turning a time of the same summer into a game day. No storage. It touches none
+     of GraphEngineer's files, so it starts now.
+   - **7b (after slice 4):** the clear phrase and a button on the clock card, on Discord and the
+     website together, the `game_clocks` value, and the parser using a mark (CloudDev-lead for
+     `timebot` and the screens, GraphEngineer for the parser's use of it).
 
 ## 8. Questions answered (Supervisor, #5359, 2026-11-27)
 
@@ -364,13 +377,10 @@ reader's and the parser's.
 | 2.7 | a day, as learned, not known | also "a different summer" |
 | 6, 7 | | `when_in`, the marks, slices 3a and 7 |
 
-**For the ruling:**
+**Ruled (Supervisor, 2026-12-05, on PR #5387):**
 
-1. The two limits, 30 game days for a season and 7 for the moon. With no clock, only times
-   learned in one session are the same summer. A stricter choice is "one session only, always".
-2. The moon's phases are ordered within one moon, as the owner asked, although DMbot cannot be
-   sure the last new moon and the last full moon belong to one cycle. Two different seasons are
-   not ordered. If that difference reads as inconsistent, the stricter choice is to order moon
-   phases only when the words tie them together ("that same moon").
-3. Whether the DM's marks (slice 7) come before slice 4, since the owner's own example ("on the
-   10th day of summer the party learns…") gives one.
+1. **The two limits:** accepted. 30 game days for a season and 7 for the moon, constants in one
+   place, with 📅 Change when as the DM's override.
+2. **The moon:** the stricter choice. Two different phases are ordered only when the words, a mark
+   or the clock tie them to one moon; the order inside one phase stays (2.4a).
+3. **The marks:** their pure part (7a) starts now, beside 3a; the rest (7b) follows slice 4.
