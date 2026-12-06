@@ -188,6 +188,8 @@ from dmbot.memory.models import (
     SPECIES,
     STORY_LANGUAGE_MAX,
     THREAD_TYPES,
+    UPLOAD_KINDS,
+    UPLOAD_OWN_WRITING,
     WHO_SOURCE,
     WORKED_OUT_SOURCE,
     Alias,
@@ -248,6 +250,7 @@ from dmbot.memory.ontology import (
 from dmbot.memory.sounds import sound_codes
 from dmbot.memory.voice import split_effect_note
 from dmbot.names import not_names
+from dmbot.timebot.calendar import names_of as calendar_names
 from dmbot.timebot.stamp import group_at, group_of_speakers
 
 log = logging.getLogger(__name__)
@@ -6101,12 +6104,17 @@ class MemoryStore:
                 except MemoryRuleError:
                     log.info("A kept tie's first knower was refused")
             if link["upload"]:  # (where it came from, for the DM's "Why?", #2946)
+                # (a waiting backstory link is queued only by the 📜 read or the website's lore
+                # upload, both confirmed as the DM's own writing, #3742)
                 await w.conn.execute(
                     "INSERT INTO memory_link_sources (guild_id, campaign_id, relation_id, label,"
-                    " quote, created_at, inferred_reason) VALUES (%s, %s, %s, %s, %s, %s, '')"
-                    " ON CONFLICT DO NOTHING",
-                    (*w.ids, made.id, str(link["upload"])[:120], str(link["quote"])[:240], w.now),
-                )
+                    " quote, created_at, inferred_reason, upload_kind)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, '', %s) ON CONFLICT DO NOTHING",
+                    (
+                        *w.ids, made.id, str(link["upload"])[:120], str(link["quote"])[:240],
+                        w.now, UPLOAD_OWN_WRITING,
+                    ),
+                )  # fmt: skip
             # (answered: off the list in this same write, as the DM's own keep takes it off)
             await w.conn.execute(
                 "DELETE FROM backstory_links WHERE guild_id = %s AND campaign_id = %s AND id = %s",
@@ -6241,6 +6249,24 @@ class MemoryStore:
             )
             return {str(r["key"]) for r in await cur.fetchall()}
 
+    async def calendar_keys(self, guild_id: int, campaign_id: str) -> set[str]:
+        """The name keys of the campaign's calendar (#5364): its months, seasons, festivals and
+        weekdays and the extra day. The name finders leave them out, so "Summer" or "Midwinter" is
+        never offered as a new name. **Not** `known_keys`: that is "names DMbot holds", which lore
+        reads and the recap treat as entries; a calendar word is not one. A character or place
+        that shares a calendar word is added by hand (a known limit). Nothing for Days or a
+        definition that no longer reads."""
+        async with self._read(guild_id, campaign_id) as scope:
+            cur = await scope.conn.execute(
+                "SELECT calendar_kind, calendar_def FROM game_clocks"
+                " WHERE guild_id = %s AND campaign_id = %s",
+                scope.ids,
+            )
+            clock = await cur.fetchone()
+        if clock is None:
+            return set()
+        return {name_key(n) for n in calendar_names(clock["calendar_kind"], clock["calendar_def"])}
+
     async def refused_spellings(self, guild_id: int, campaign_id: str) -> set[tuple[str, str]]:
         """(entry id, `name_key`) of every other name the DM turned down: "No, two places" (#3037)
         is remembered, so that spelling is never offered as the same place again."""
@@ -6260,13 +6286,22 @@ class MemoryStore:
         label: str,
         quote: str = "",
         inferred: str = "",
+        *,
+        kind: str,
     ) -> None:
         """Remember the upload a connection was kept from (#2946), so the graph's line panel can
         tell the DM. The label is the DM's own name for the upload, cut to the column's limit;
         a connection that has one keeps the first. `quote`: the reader's own quote for the line
         (cut to 240), for the DM's "Why?" on the line panel (#3606), shown to the DM alone.
         `inferred`: why DMbot inferred it (#2959 item 5), "" for a stated one, so the "Why?" never
-        reads an inference as the DM's own text. Nothing else about the upload is stored."""
+        reads an inference as the DM's own text. Nothing else about the upload is stored.
+
+        `kind` (#3742): `UPLOAD_OWN_WRITING` for the DM's own lore or backstory (the 📜 read,
+        confirmed as own writing), else `UPLOAD_UNKNOWN`. It has no default, so a caller that reads
+        any other material (a shared adventure) must say so: the graph-improvement poster posts a
+        lore quote only from the DM's own writing."""
+        if kind not in UPLOAD_KINDS:
+            raise ValueError(f"unknown upload kind {kind!r}")
         label = clean_text(label)[:120]
         # spaces collapsed; control and zero-width characters dropped (the database refuses a NUL)
         quote = " ".join(
@@ -6280,7 +6315,8 @@ class MemoryStore:
         async with self._db.guild(guild_id) as conn:
             await conn.execute(
                 "INSERT INTO memory_link_sources (guild_id, campaign_id, relation_id, label,"
-                " quote, created_at, inferred_reason) SELECT %s, %s, id, %s, %s, %s, %s"
+                " quote, created_at, inferred_reason, upload_kind)"
+                " SELECT %s, %s, id, %s, %s, %s, %s, %s"
                 " FROM memory_relations WHERE guild_id = %s AND campaign_id = %s AND id = %s"
                 " ON CONFLICT DO NOTHING",
                 (
@@ -6290,6 +6326,7 @@ class MemoryStore:
                     quote,
                     int(time.time()),
                     " ".join(inferred.split())[:80],
+                    kind,
                     guild_id,
                     campaign_id,
                     relation_id,
@@ -11367,6 +11404,22 @@ def companion_refusal(message: str) -> str | None:
         if message in (COMPANION_NOT_NPC, COMPANION_PARTY_SOURCE, COMPANION_TARGET)
         else None
     )
+
+
+# The three companion refusals as short codes (#5165 part 3): the website's queue records the code
+# in the answer row and the answer read turns it back into the store's own sentence, so the page
+# never shows a raw exception and never has its own copy of the words.
+COMPANION_CODES = {
+    "not_npc": COMPANION_NOT_NPC,
+    "party_source": COMPANION_PARTY_SOURCE,
+    "target": COMPANION_TARGET,
+}
+
+
+def companion_code(message: str) -> str | None:
+    """Which companion refusal this is (`not_npc`, `party_source` or `target`), or None for any
+    other refusal."""
+    return next((code for code, words in COMPANION_CODES.items() if words == message), None)
 
 
 def companion_end(entity: Entity) -> dict[str, Any]:

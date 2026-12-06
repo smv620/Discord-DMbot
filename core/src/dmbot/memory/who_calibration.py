@@ -3,19 +3,21 @@ supplies the predictions (from the AI, or from a stand-in in tests), so this run
 
 The set is `tests/fixtures/who_is_it_calibration.json`: invented passages only (never the
 owner's campaign), each with the names DMbot knows, the phrase to resolve and the right answer.
-The report is what the owner asked for: how often an accepted answer is right at 80% and in the
-signal-to-noise band, how often the DM would be asked, and how often a person is kept unnamed.
+The report is what the owner asked for: how often an accepted answer is right, how often the DM
+would be asked, and how often a person is kept unnamed, with where each kind of passage landed and
+how many passages the text leaves open were accepted (the bar for turning the check on, #2790).
 Counts only, so dev1 can post a real run on GitHub without names or text.
 """
 
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dmbot.memory.who_is_it import ACCEPT_AT, NOT_LISTED, Candidate, Decision, Verdict, decide
+from dmbot.memory.who_is_it import NOT_LISTED, Candidate, Decision, Verdict, decide
 
 ASK = "ask"  # the answer of an ambiguous passage: the text does not settle it
 
@@ -43,8 +45,7 @@ class Tally:
 @dataclass(slots=True)
 class Report:
     total: int = 0
-    accepted_high: Tally = field(default_factory=Tally)  # accepted at 80% or more
-    accepted_band: Tally = field(default_factory=Tally)  # accepted by signal-to-noise (40-80%)
+    accepted_high: Tally = field(default_factory=Tally)  # accepted ("sure": 80% or more)
     asked: Tally = field(default_factory=Tally)  # "right" = the top pick was the answer
     unnamed: Tally = field(default_factory=Tally)  # "right" = the answer really was not listed
     # Passages the text leaves open: "right" = the DM would be asked, wrong = a name was accepted
@@ -54,12 +55,15 @@ class Report:
     # The AI call failed or could not be read (#2790 slice 1, the real run): the read would keep
     # the person unnamed and "not checked", so these are counted apart, never as a wrong answer.
     ai_failed: int = 0
+    # Passages the text leaves open that were accepted as sure: the check stays off unless 0.
+    open_accepted: int = 0
+    # Where each kind of passage landed (kind -> outcome -> count): "sure", "asked" or "unnamed".
+    kinds: dict[str, Counter[str]] = field(default_factory=dict)
 
     def counts(self) -> dict[str, tuple[int, int]]:
         """(total, right) for each outcome: the only thing a GitHub post needs."""
         return {
             "accepted_high": (self.accepted_high.total, self.accepted_high.right),
-            "accepted_band": (self.accepted_band.total, self.accepted_band.right),
             "asked": (self.asked.total, self.asked.right),
             "unnamed": (self.unnamed.total, self.unnamed.right),
             "ambiguous": (self.ambiguous.total, self.ambiguous.right),
@@ -80,16 +84,34 @@ def tally(report: Report, passage: Passage, decision: Decision | None) -> None:
     left_open = passage.answer == ASK
     if left_open:
         report.ambiguous.add(decision.verdict is Verdict.ASK)
+        if decision.verdict is Verdict.ACCEPT:
+            report.open_accepted += 1
     match decision.verdict:
         case Verdict.ACCEPT:
-            band = report.accepted_high if decision.top >= ACCEPT_AT else report.accepted_band
-            band.add(decision.name == passage.answer)
+            report.accepted_high.add(decision.name == passage.answer)
         case Verdict.ASK:
             if not left_open:
                 report.asked.add(decision.name == passage.answer)
         case Verdict.UNNAMED:
             if not left_open:
                 report.unnamed.add(passage.answer == NOT_LISTED)
+    report.kinds.setdefault(passage.kind, Counter())[LANDED[decision.verdict]] += 1
+
+
+# The per-kind report's words for each outcome: an accepted answer is a "sure" one (#2790).
+LANDED = {Verdict.ACCEPT: "sure", Verdict.ASK: "asked", Verdict.UNNAMED: "unnamed"}
+KINDS = ("pronoun", "description", "unnamed", "ambiguous")
+
+
+def kind_lines(report: Report) -> list[str]:
+    """Where each kind of passage landed, one line per kind with any passages: counts only."""
+    out = []
+    for kind in (*KINDS, *sorted(set(report.kinds) - set(KINDS))):
+        landed = report.kinds.get(kind)
+        if landed:
+            parts = ", ".join(f"{word} {landed[word]}" for word in LANDED.values())
+            out.append(f"  {kind}: {parts}")
+    return out
 
 
 def score(passages: list[Passage], predict: Callable[[Passage], list[Candidate]]) -> Report:
@@ -99,16 +121,17 @@ def score(passages: list[Passage], predict: Callable[[Passage], list[Candidate]]
     return report
 
 
-# The bar for turning the who-is-it check on (Supervisor's ruling on #2790, 2026-11-25): an answer
-# accepted at 80% or more must be right this often, and one accepted in the signal-to-noise band
-# ("likely") this often, or the band is asked instead and only "sure" answers are kept.
+# The bar for turning the who-is-it check on (Supervisor's rulings on #2790, 2026-11-25 and
+# 2026-11-29): an accepted ("sure") answer must be right this often, and no passage the text leaves
+# open may be accepted. Only sure answers are kept; everything else is asked, so the "likely" band
+# of the first rule is not used.
 SURE_BAR = 0.90
-LIKELY_BAR = 0.80
+LIKELY_LINE = "likely: not used (only sure answers are kept; the rest are asked)"
 
 
 @dataclass(frozen=True, slots=True)
 class Bar:
-    """One band against its bar: `share` None when the run accepted nothing in it."""
+    """Accepted answers against their bar: `share` None when the run accepted nothing."""
 
     name: str
     right: int
@@ -136,10 +159,22 @@ class Bar:
         )
 
 
-def bars(report: Report) -> tuple[Bar, Bar]:
-    """The two figures Supervisor asked for: "sure" (accepted at 80% or more) and "likely"
-    (accepted in the signal-to-noise band)."""
+def sure_bar(report: Report) -> Bar:
+    return Bar("sure", report.accepted_high.right, report.accepted_high.total, SURE_BAR)
+
+
+def open_line(report: Report) -> str:
+    """One line, counts only, e.g. "open passages accepted: 0 of 17, bar 0: met"."""
+    verdict = "met" if report.open_accepted == 0 else "NOT met"
     return (
-        Bar("sure", report.accepted_high.right, report.accepted_high.total, SURE_BAR),
-        Bar("likely", report.accepted_band.right, report.accepted_band.total, LIKELY_BAR),
+        f"open passages accepted: {report.open_accepted} of {report.ambiguous.total}, "
+        f"bar 0: {verdict}"
     )
+
+
+def ready(report: Report) -> bool:
+    """Whether this run clears the bar for the check (#2790): sure met, no open passage accepted
+    and no failed call (a run with failures is rerun, never judged). A run that accepted nothing
+    is not ready either: there is nothing to judge "sure" on. An open passage kept unnamed is not
+    an accept, so it does not stop the check (it shows as a wrong line under "ambiguous")."""
+    return bool(sure_bar(report).met) and report.open_accepted == 0 and not report.ai_failed

@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { handBracket, handKeeps } from "../content/hand-over-words";
 import { differs, waitingWords as w } from "../content/web-waiting";
 import { SOME_KNOW_LIVE } from "../content/some-know-switch";
+import { KNOW_LINE_LIVE } from "../content/know-line-switch";
 import { ApiError, type AccountApi, type PartyCharacter, type Waiting, type WaitingAnswer, type WaitingBackstory, type WaitingLook } from "./api";
 import { currentItem, itemDomId, openItem, pairFromItem } from "./itemLink";
 import WaitingBulk from "./WaitingBulk";
@@ -98,6 +99,8 @@ export default function WebWaiting({
   campaignRef,
   onChanged,
   onLeft,
+  onKinds,
+  countLine,
 }: {
   api: AccountApi;
   campaignRef: string;
@@ -105,6 +108,10 @@ export default function WebWaiting({
   onChanged?: () => void;
   /** The claims, backstory and "which" questions still waiting, after each read (#4740, the walk on the Questions page). */
   onLeft?: (left: number) => void;
+  /** How many of each Questions kind the list holds now (#5356), so that page can take answered ones off its snapshot. */
+  onKinds?: (kinds: { claims: number; family: number; which: number; connections: number }) => void;
+  /** The words of the list's own count, when a page that also shows kind lines has to say what the list holds (#5356). */
+  countLine?: (n: number) => string;
 }) {
   const [list, setList] = useState<Waiting | null>(null);
   const [failed, setFailed] = useState(false);
@@ -124,6 +131,30 @@ export default function WebWaiting({
   const [undo, setUndo] = useState<string | null>(null);
   // The "Some know" picker open on one claim (#4680 part 1): nobody is ticked when it opens.
   const [picker, setPicker] = useState<{ kind: "claim" | "backstory"; id: string; party: PartyCharacter[] | null; chosen: string[] } | null>(null);
+  // The line the ticked characters will give (#5332), asked as the ticks change; a stale answer is dropped by its number.
+  // The line is kept with the picker and ticks it was asked for, and shown only while they are still the current ones, so an old
+  // line never shows under another picker or an older tick.
+  const [knowLine, setKnowLine] = useState<{ key: string; line: string } | null>(null);
+  const knowLooks = useRef(0);
+  const chosenKey = picker?.chosen.join(",") ?? "";
+  const pickKey = picker ? `${campaignRef}:${picker.kind}:${picker.id}:${chosenKey}` : "";
+  useEffect(() => {
+    const mine = ++knowLooks.current;
+    if (!KNOW_LINE_LIVE || !api.knowLine || !picker || picker.chosen.length === 0) return void setKnowLine(null);
+    const key = pickKey;
+    api
+      .knowLine(campaignRef, { characters: picker.chosen, common: false })
+      .then((got) => {
+        if (mine === knowLooks.current) setKnowLine({ key, line: got.line });
+      })
+      .catch(() => {
+        // Only a preview: with no line, the picker works as before.
+        if (mine === knowLooks.current) setKnowLine(null);
+      });
+    return () => {
+      knowLooks.current += 1; // an answer that arrives after the ticks changed or the page was left is dropped
+    };
+  }, [pickKey]);
   // The last "Some know" can be taken back by its batch, until the next answer.
   const [someUndo, setSomeUndo] = useState<{ id: string; batch: number } | null>(null);
   const counter = useRef(0);
@@ -142,6 +173,9 @@ export default function WebWaiting({
         setList(got);
         setFailed(false);
         onLeft?.(got.claims.length + got.backstory.length + got.which.length);
+        // A claim that carries choices is one kept for a "Which one?" answer (Questions' "Family ties"), the rest are "Facts to check".
+        const family = got.claims.filter((c) => c.choices?.length).length;
+        onKinds?.({ claims: got.claims.length - family, family, which: got.which.length, connections: got.backstory.length });
       }
     } catch (error) {
       // A player (or another DM) gets "not found": the part is simply not there.
@@ -189,7 +223,9 @@ export default function WebWaiting({
       setSomeUndo(answer.kind === "claim" && answer.action === "some" && got.batch !== undefined ? { id: answer.id, batch: got.batch } : null);
       onChanged?.();
     } catch (error) {
-      setSaid({ ok: false, text: (error instanceof ApiError && own?.[error.kind]) || errorWords(error), n: ++counter.current });
+      // A companion keep refused says why, in the store's own words (#5348); a companion error with no words is the general line.
+      const why = error instanceof ApiError && error.kind === "companion" && error.note ? w.companionRefused(error.note) : undefined;
+      setSaid({ ok: false, text: why ?? ((error instanceof ApiError && own?.[error.kind]) || errorWords(error)), n: ++counter.current });
       setSomeUndo(null); // a press that failed takes back nothing
     } finally {
       // The buttons wait until the list has been read again, so nobody answers an item that is already gone.
@@ -259,6 +295,11 @@ export default function WebWaiting({
             </label>
           ))
         )}
+        {knowLine && knowLine.key === pickKey && (
+          <p class="small" role="status">
+            {knowLine.line}
+          </p>
+        )}
         <div class="row">
           <button type="button" class="button" disabled={busy || picker.party === null || picker.chosen.length === 0} onClick={() => void saveSome(kind, id)}>
             {w.someSave}
@@ -310,7 +351,7 @@ export default function WebWaiting({
         {w.heading}
       </h3>
       <p>
-        <strong>{counts.all === 0 ? w.none : w.count(counts.all)}</strong>
+        <strong>{counts.all === 0 ? w.none : (countLine ?? w.count)(counts.all)}</strong>
       </p>
       {counts.all > 0 && <p class="small">{w.intro}</p>}
       {cut && <p class="small">{w.more}</p>}
@@ -629,28 +670,31 @@ export default function WebWaiting({
             const ready = u.items.filter((b) => b.ready && !handOf(b) && !b.guess);
             const ids = ready.slice(0, KEEP_ALL_MAX).map((b) => b.id);
             const left = ready.length - ids.length;
+            // The same button again after the last card (#5356), so a long list needs no scrolling back up: the same rules, never DMbot's guesses.
+            const keepAllRow = (where: string) =>
+              ready.length > 1 && (
+                <div class="row" data-keep-all={where}>
+                  <button
+                    type="button"
+                    class="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setKeptAll(true);
+                      void send({ kind: "backstory", action: "keep_all", ids },
+                        (got) => (left > 0 && got.kept !== undefined ? w.keepAllCut(got.kept, left) : w.kept(got.kept)),
+                        w.keepingStage(ids.length),
+                      );
+                    }}
+                  >
+                    {w.keepAll(ids.length)}
+                  </button>
+                  <span class="small muted">{w.keepAllPlayers}</span>
+                </div>
+              );
             return (
               <div key={u.label} class="stack">
                 <h5>{u.label ? w.fromUpload(u.label) : w.fromEarlier}</h5>
-                {ready.length > 1 && (
-                  <div class="row">
-                    <button
-                      type="button"
-                      class="button"
-                      disabled={busy}
-                      onClick={() => {
-                        setKeptAll(true);
-                        void send({ kind: "backstory", action: "keep_all", ids },
-                          (got) => (left > 0 && got.kept !== undefined ? w.keepAllCut(got.kept, left) : w.kept(got.kept)),
-                          w.keepingStage(ids.length),
-                        );
-                      }}
-                    >
-                      {w.keepAll(ids.length)}
-                    </button>
-                    <span class="small muted">{w.keepAllPlayers}</span>
-                  </div>
-                )}
+                {keepAllRow("top")}
                 {u.items.map((b) => {
                   // Q2 (#4430): who sees it. A secret name is always hidden; an update starts as it is now; a new one starts shown.
                   const hidden = b.secret ? true : (flip[b.id] ?? b.now?.hidden ?? false);
@@ -710,6 +754,7 @@ export default function WebWaiting({
                   </div>
                   );
                 })}
+                {keepAllRow("bottom")}
               </div>
             );
           })}

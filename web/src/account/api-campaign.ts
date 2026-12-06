@@ -3,6 +3,7 @@
 // in `CAMPAIGN_METHODS` there, and a test keeps the two in step.
 import type {
   PictureAction,
+  PictureActionLook,
   PictureActionResult,
   PictureItem,
   PictureList,
@@ -15,8 +16,15 @@ import type {
   HouseFileState,
   AiFeedRead,
   LoreUpload,
+  WaitCountsImport,
+  WaitCountsLore,
   LorePdf,
   CampaignPage,
+  CalendarAnswer,
+  CalendarBody,
+  CalendarSaved,
+  CalendarPreview,
+  CalendarRead,
   CampaignSettingAnswer,
   CharacterSheets,
   FixAnswer,
@@ -138,6 +146,8 @@ export default function campaignArea({ call, waitForAnswer }: ApiHelpers): Parti
         false,
         pictureErrorKinds,
       )) as PictureActionResult,
+    pictureActionLook: async (campaignRef, id) =>
+      (await call("GET", `/me/campaigns/${encodeURIComponent(campaignRef)}/pictures/actions/${encodeURIComponent(String(id))}`)) as PictureActionLook,
     sessionNotes: async (campaignRef, at) =>
       (await call("GET", `/me/campaigns/${encodeURIComponent(campaignRef)}/session-notes/${at}`)) as SessionNotes,
     transcript: async (campaignRef, number, version, offset = 0) =>
@@ -274,6 +284,13 @@ export default function campaignArea({ call, waitForAnswer }: ApiHelpers): Parti
         "GET",
         `/me/campaigns/${encodeURIComponent(campaignRef)}/settings/answers/${encodeURIComponent(answer)}`,
       )) as CampaignSettingAnswer,
+    calendar: async (campaignRef) => (await call("GET", `/me/campaigns/${encodeURIComponent(campaignRef)}/calendar`)) as CalendarRead,
+    calendarPreview: async (campaignRef, body: CalendarBody) =>
+      (await call("POST", `/me/campaigns/${encodeURIComponent(campaignRef)}/calendar/preview`, body)) as CalendarPreview,
+    saveCalendar: async (campaignRef, body: CalendarBody) =>
+      (await call("POST", `/me/campaigns/${encodeURIComponent(campaignRef)}/calendar`, body)) as CalendarSaved,
+    calendarAnswer: async (campaignRef, answer) =>
+      (await call("GET", `/me/campaigns/${encodeURIComponent(campaignRef)}/calendar/answers/${encodeURIComponent(answer)}`)) as CalendarAnswer,
     timeline: async (campaignRef) =>
       (await call(
         "GET",
@@ -392,6 +409,8 @@ export default function campaignArea({ call, waitForAnswer }: ApiHelpers): Parti
     lorePdfDrop: async (ref) => {
       await call("DELETE", `/me/campaigns/${encodeURIComponent(ref)}/lore-pdf`);
     },
+    waitCounts: async (ref, kind, id) =>
+      (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/wait-counts?kind=${kind}&id=${encodeURIComponent(id)}`)) as WaitCountsLore | WaitCountsImport,
     loreRead: async (ref, id) =>
       ((await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/lore${id ? `/${encodeURIComponent(id)}` : ""}`)) as { upload: LoreUpload | null }).upload,
   };

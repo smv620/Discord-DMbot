@@ -37,6 +37,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -103,6 +104,7 @@ from dmbot.campaigns.lineage_section import LineageSection
 from dmbot.campaigns.models import (
     SHARED_STORY,
     STORY_GUIDE,
+    STORY_OFF,
     CampaignError,
 )
 from dmbot.campaigns.moves import HandoverMover
@@ -366,18 +368,33 @@ from dmbot.memory import (
     voyage,
     waiting_now,
     web_actions,
+    web_adventure_gives,
+    web_adventure_guides,
+    web_adventure_matches,
+    web_adventure_reads,
+    web_adventure_removals,
+    web_calendar_saves,
+    web_connection_reads,
     web_report_requests,
     web_sheets,
     who_apply,
     who_step,
 )
+from dmbot.memory import book_links as book_links_model
+from dmbot.memory import guide as guide_model
 from dmbot.memory import health as memory_health
 from dmbot.memory import notify as memory_notify
 from dmbot.memory import scan as name_scan
 from dmbot.memory import (
     sheets as sheets_memory,
 )
-from dmbot.memory.adventure import AdventureSection, AdventureStore
+from dmbot.memory.adventure import (
+    READ_REPLY_BYTES,
+    READ_TIME_S,
+    AdventureSection,
+    AdventureStore,
+    adventure_text,
+)
 from dmbot.memory.background import KINDS as LORE_KINDS
 from dmbot.memory.backstory_links import BackstoryLinks
 from dmbot.memory.backup import MemorySection
@@ -394,12 +411,19 @@ from dmbot.memory.continuity_hits import hit_of as continuity_hit_of
 from dmbot.memory.contradiction_grades import MAJOR, GradeStore
 from dmbot.memory.deed_proposals import DeedProposals
 from dmbot.memory.deed_proposals_backup import DeedProposalsSection
+from dmbot.memory.document_reader import READING, read_document
 from dmbot.memory.exposures import (
     ExposureStore,
     dedupe,
     describe,
     find_exposures,
     secret_connections,
+)
+from dmbot.memory.graph_review_post import GitHub
+from dmbot.memory.graph_review_post_run import (
+    GraphReportStore,
+    ReportPoster,
+    aiohttp_transport,
 )
 from dmbot.memory.graph_review_run import GraphReviews
 from dmbot.memory.heard_backup import HeardSection
@@ -1141,6 +1165,11 @@ def _without_stopped(
     return kept_lines, kept_by, [x for x in heard_in if x.user_id in now], kept_read
 
 
+async def _no_one(_people: Collection[int]) -> set[int]:
+    """Nobody has agreed to improve DMbot: with no opt-out store there is no one to quote."""
+    return set()
+
+
 class DMBot(RecapFeatures, commands.AutoShardedBot):
     """One process serving the shards in `settings.shards` (one shard by default).
 
@@ -1319,6 +1348,39 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         # A line fixed from the website's Transcripts page (#2883).
         self.web_line_fixes = web_line_fixes.ActionStore(recaps.db) if recaps is not None else None
         self._fix_tasks: dict[int, asyncio.Task[None]] = {}  # one running fix a server
+        # A connection said in the DM's own words on the website (#2940 slice C).
+        self.web_connection_reads = (
+            web_connection_reads.ActionStore(recaps.db) if recaps is not None else None
+        )
+        self._connection_tasks: dict[int, asyncio.Task[None]] = {}  # one running job a server
+        # Removing a Shared story file from the website (#3694 slice C): instant, so no task.
+        self.web_adventure_removals = (
+            web_adventure_removals.RemovalStore(recaps.db) if recaps is not None else None
+        )
+        # Saving a campaign's calendar from the website (#5364 slice 3b): instant, so no task.
+        self.web_calendar_saves = (
+            web_calendar_saves.SaveStore(recaps.db) if recaps is not None else None
+        )
+        # Giving a Shared story file from the website (#3694 slice D): reading is slow, so each
+        # one runs as a tracked task, at most one a server.
+        self.web_adventure_gives = (
+            web_adventure_gives.GiveStore(recaps.db) if recaps is not None else None
+        )
+        self._give_tasks: dict[int, asyncio.Task[None]] = {}
+        # "Yes, read it" for a Shared story file from the website (#3694 slice E): it only STARTS
+        # the read (the same calls as Discord's button), which then runs on its own, so no task.
+        self.web_adventure_reads = (
+            web_adventure_reads.ReadStore(recaps.db) if recaps is not None else None
+        )
+        # Guide me from the website (#3694 slice F): the same function as Discord's 🧭, worked
+        # out here for the page, because the website's role cannot read the story memory.
+        self.web_adventure_guides = (
+            web_adventure_guides.GuideStore(recaps.db) if recaps is not None else None
+        )
+        # Match to files from the website (#3694 slice G1): the calls of Discord's 🔗.
+        self.web_adventure_matches = (
+            web_adventure_matches.MatchStore(recaps.db) if recaps is not None else None
+        )
         self.peek_notices = PeekNotices(recaps.db) if recaps is not None else None
         self.web_delete_notices = WebDeleteNotices(recaps.db) if recaps is not None else None
         self.web_backups = web_backup.WebBackups(recaps.db) if recaps is not None else None
@@ -1732,6 +1794,11 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             if self.ai_client
             else None
         )
+        self.connection_said_ai = (  # a connection said in the DM's own words (#2940)
+            self.ai_client.tier(FEATURE_TIERS[Feature.CONNECTION_SAID], Feature.CONNECTION_SAID)
+            if self.ai_client
+            else None
+        )
         self.house_file_ai = (  # house rules found in any file or link (#2377)
             self.ai_client.tier(
                 FEATURE_TIERS[Feature.HOUSE_RULES], Feature.HOUSE_RULES, cache_system=True
@@ -1890,6 +1957,15 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             and memory is not None
             and transcripts is not None
             and improvement is not None
+            else None
+        )
+        # Posting the stored reports to the owner's private repository (#3742): the store is cheap,
+        # the loop that posts runs only when the repository and its token are both set, so with
+        # either empty nothing is posted and nothing waits. It needs the graph checks (and so the
+        # AI client), which produce the reports in the first place.
+        self.graph_report_store = (
+            GraphReportStore(memory._db)
+            if memory is not None and self.graph_reviews is not None
             else None
         )
         self._test_key: bytes | None = None
@@ -2228,6 +2304,13 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             *(
                 [self._watched(self._graph_review_loop(), "graph-review")]
                 if self.graph_reviews is not None
+                else []
+            ),
+            *(
+                [self._watched(self._graph_post_loop(), "graph-report-posts")]
+                if self.graph_report_store is not None
+                and self.settings.improvements_repo
+                and self.settings.improvements_token
                 else []
             ),
             *(
@@ -6991,7 +7074,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             self,
             campaign,
             [
-                clock_screen.rest_note(said.action, result.after, said.minutes),
+                clock_screen.rest_note(said.action, result.after, said.minutes, stored.calendar),
                 # What was heard, so the DM can tell a misheard line from a real one: dropped
                 # (the clock change stays) if consent was withdrawn during the awaits (#1173).
                 *self._heard_quote(table, user_id, line),
@@ -7081,7 +7164,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             self,
             campaign,
             [
-                clock_screen.combat_note(action, result.before, result.after),
+                clock_screen.combat_note(action, result.before, result.after, stored.calendar),
                 *self._heard_quote(table, user_id, line),
                 *result.lines,
             ],
@@ -12917,6 +13000,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         skip = set(await self.memory.known_keys(gid, cid)) | await self._people_keys(
             gid, users, cid
         )
+        skip |= await self.memory.calendar_keys(gid, cid)  # (never a new name, #5364)
         if self.settings.session_names_on:  # ("mine" once "gemstone mine" is kept, #5173)
             skip |= await _described_heads(self.memory, gid, cid)
         # Beside the name reader, the scan's rule is loosened (docs/design/session_names.md,
@@ -13575,6 +13659,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             skip = set(await self.memory.known_keys(gid, cid)) | await self._people_keys(
                 gid, users, cid
             )
+            skip |= await self.memory.calendar_keys(gid, cid)  # (never a new name, #5364)
             spelled = find_new_names(lines, skip, min_times=1, unlimited=True, loose=True)
             read, trace, unread, read_in = await self._run_reader(
                 gid, cid, session_id, lines, users, heard_in, spelled,
@@ -13824,6 +13909,11 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             skip = {k: name_reader.KNOWN_NAME for k in known}
             skip.update({k: name_reader.NOT_A_NAME for k in rejected})
             skip.update({k: name_reader.AT_TABLE for k in people})
+            # a month, season, festival or weekday of the campaign's calendar, with its own reason
+            # (never `known_name`: the campaign does not hold it as an entry, #5364)
+            skip.update(
+                {k: name_reader.CALENDAR_WORD for k in await self.memory.calendar_keys(gid, cid)}
+            )
             campaign = await self.campaigns.get(gid, cid)
             if campaign is None or not await self.plan_allows("ai", gid, campaign, fail_open=False):
                 return [], [], None
@@ -17128,6 +17218,17 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 with contextlib.suppress(BucketError):
                     await staging.delete(key)
                 gone += 1
+            # The files given for the Shared story adventure from the website (#3694): a row a day
+            # old goes, and its object if the job never finished it. Its own try, so one failure
+            # does not stop the rest.
+            if self.web_adventure_gives is not None:
+                try:
+                    for key in await self.web_adventure_gives.sweep(guild.id):
+                        with contextlib.suppress(BucketError):
+                            await staging.delete(key)
+                        gone += 1
+                except Exception as exc:
+                    log.warning("The adventure file sweep failed: %s", type(exc).__name__)
         if gone:
             log.info("%s staged lore PDFs were cleared", gone)
 
@@ -17564,6 +17665,301 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         with log_context(guild_id=guild_id, campaign_id=item.campaign_id):
             await web_line_fixes.run_one(self, store, guild_id, item)
 
+    # ---- a connection said in words from the website (#2940): memory/web_connection_reads
+
+    async def names_lookup(self, guild_id: int, campaign_id: str) -> CampaignLookup | None:
+        return await self.lookup.get(guild_id, campaign_id) if self.lookup else None
+
+    async def run_web_adventure_gives(self) -> None:
+        """Files given on the website for the Shared story adventure (#3694): read with the same
+        reader as Discord's 📖 and kept with the same call, each as a tracked task, at most one a
+        server, so the poll loop's other website actions do not wait for a long read. The page
+        shows the stage as it moves. Counts and outcome words are logged, never a name."""
+        store, staging, adventure = self.web_adventure_gives, self.maps_staging, self.adventure
+        if store is None or staging is None or adventure is None:
+            return
+        for guild in list(self.guilds):
+            task = self._give_tasks.get(guild.id)
+            if task is not None and not task.done():
+                continue
+            item = await store.claim_next(guild.id)
+            if item is None:
+                continue
+            gid = guild.id
+            started = self._track(
+                self._run_give(adventure, store, staging, gid, item), f"adventure-give-{gid}"
+            )
+            if started is None:  # shutting down: the row is taken again after a restart
+                return
+            self._give_tasks[gid] = started
+
+            def forget(done: asyncio.Task[None], gid: int = gid) -> None:
+                if self._give_tasks.get(gid) is done:
+                    del self._give_tasks[gid]
+
+            started.add_done_callback(forget)
+
+    async def _run_give(
+        self,
+        adventure: AdventureStore,
+        store: web_adventure_gives.GiveStore,
+        staging: Bucket,
+        guild_id: int,
+        item: web_adventure_gives.Item,
+    ) -> None:
+        async def read(name: str, raw: bytes) -> str:
+            async with READING:  # the same limit as the names screen
+                return await read_document(
+                    name, raw, parse=adventure_text, limit_s=READ_TIME_S, max_reply=READ_REPLY_BYTES
+                )
+
+        with log_context(guild_id=guild_id, campaign_id=item.campaign_id):
+            await web_adventure_gives.run_one(adventure, store, staging, read, guild_id, item)
+
+    async def run_web_adventure_matches(self) -> None:
+        """Match to files asked for on the website (#3694 slice G1): the pairs worth asking about,
+        the DM's Same or Not the same, and Undo, all done with the calls Discord's 🔗 makes
+        (`memory.book_links`, which is not changed), each job checked again here (a DM, the Shared
+        story switch on with a DM's confirmation). A few a pass. Names are the book's own: only
+        outcome words are logged."""
+        store, memory = self.web_adventure_matches, self.memory
+        if store is None or memory is None:
+            return
+
+        async def check(guild_id: int, campaign_id: str, user_id: int) -> str | None:
+            campaign = await self.campaigns.get(guild_id, campaign_id)
+            if campaign is None or user_id not in campaign.dm_user_ids:
+                return web_adventure_matches.NOT_YOURS
+            if campaign.story_mode == STORY_OFF or not await self.campaigns.story_confirmed(
+                guild_id, campaign_id
+            ):
+                return web_adventure_matches.NOT_ON
+            return None
+
+        async def suggest(guild_id: int, campaign_id: str) -> list[dict[str, str]]:
+            pairs = await book_links_model.suggestions(memory, guild_id, campaign_id)
+            return [
+                {
+                    "planId": p.plan_id,
+                    "planName": p.plan_name,
+                    "planKind": p.plan_kind,
+                    "entityId": p.entity_id,
+                    "entityName": p.entity_name,
+                }
+                for p in pairs
+            ]
+
+        async def decide(
+            guild_id: int, campaign_id: str, pick: tuple[str, str, str], user_id: int
+        ) -> int | None:
+            written = await book_links_model.decide(memory, guild_id, campaign_id, [pick], user_id)
+            return written.batch
+
+        async def undo(guild_id: int, campaign_id: str, batch: int) -> object:
+            return await memory.undo(guild_id, campaign_id, batch)
+
+        async def options(
+            guild_id: int, campaign_id: str, entity_id: str, offset: int
+        ) -> dict[str, Any] | None:
+            entity = await memory.entity(guild_id, campaign_id, entity_id)
+            if entity is None:
+                return None
+            current = await book_links_model.linked(memory, guild_id, campaign_id, entity_id)
+            found, total = await book_links_model.options_for(
+                memory, guild_id, campaign_id, entity_id, offset
+            )
+            return {
+                "entity": {"id": entity_id, "name": entity.name},
+                "linked": [
+                    {"planId": x.plan_id, "name": x.name, "kind": x.kind, "chapter": x.chapter}
+                    for x in current
+                ],
+                "options": [
+                    {"planId": x.plan_id, "name": x.name, "kind": x.kind, "chapter": x.chapter}
+                    for x in found
+                ],
+                "total": total,
+                "offset": offset,
+                "pageSize": book_links_model.PICK_MAX,
+            }
+
+        async def unpick(
+            guild_id: int, campaign_id: str, plan_id: str, entity_id: str
+        ) -> int | None:
+            written = await book_links_model.unlink(
+                memory, guild_id, campaign_id, plan_id, entity_id
+            )
+            return written.batch
+
+        host = web_adventure_matches.Host(check, suggest, decide, undo, options, unpick)
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_adventure_matches.run_one(host, store, guild.id, item)
+
+    async def run_web_adventure_guides(self) -> None:
+        """Guide me asked for on the website (#3694 slice F): where the table is in the DM's
+        adventure, "I'm in another chapter" and "back to DMbot's guess", all answered with the
+        calls Discord's 🧭 makes (`ui.guide.compose`, `memory.guide.pick` and `clear`), each job
+        checked again here (a DM, "Guide me" on with a DM's confirmation, the plan). A few a pass.
+        The answer is the book's own words: only outcome words are logged."""
+        store, memory, adventure = self.web_adventure_guides, self.memory, self.adventure
+        if store is None or memory is None or adventure is None:
+            return
+
+        async def check(guild_id: int, campaign_id: str, user_id: int) -> str | None:
+            campaign = await self.campaigns.get(guild_id, campaign_id)
+            if campaign is None or user_id not in campaign.dm_user_ids:
+                return web_adventure_guides.NOT_YOURS
+            if campaign.story_mode != STORY_GUIDE or not await self.campaigns.story_confirmed(
+                guild_id, campaign_id
+            ):
+                return web_adventure_guides.NOT_GUIDE
+            if not await self.plan_allows("adventure", guild_id, campaign, fail_open=False):
+                return web_adventure_guides.PLAN
+            return None
+
+        async def compose(
+            guild_id: int, campaign_id: str, document_id: str
+        ) -> dict[str, Any] | None:
+            campaign = await self.campaigns.get(guild_id, campaign_id)
+            if campaign is None:
+                return None
+            files = await adventure.documents(guild_id, campaign_id)
+            composed = await guide_screen.compose(
+                self, campaign, memory, files, document_id, verified=True
+            )
+            if composed is None:
+                return None
+            text, found, _clashes = composed
+            here = found.chapter
+            return {
+                "text": text,
+                "picked": found.picked,
+                "chapter": None if here is None else {"id": here.id, "name": here.name},
+                "chapters": [{"id": c.id, "name": c.name} for c in found.chapters],
+            }
+
+        async def pick(
+            guild_id: int, campaign_id: str, document_id: str, chapter_id: str, user_id: int
+        ) -> object:
+            return await guide_model.pick(
+                memory, guild_id, campaign_id, document_id, chapter_id, user_id
+            )
+
+        async def clear(guild_id: int, campaign_id: str, document_id: str) -> object:
+            return await guide_model.clear(memory, guild_id, campaign_id, document_id)
+
+        host = web_adventure_guides.Host(check, compose, pick, clear)
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_adventure_guides.run_one(host, store, guild.id, item)
+
+    async def run_web_adventure_reads(self) -> None:
+        """ "Yes, read it" pressed on the website for a Shared story file (#3694): the plan check,
+        `PlanStore.begin` and `start_plan_read`, as Discord's button does. A few a pass; the read
+        itself runs in the background and shows its progress where Discord shows it. Outcome words
+        only are logged."""
+        store, plan = self.web_adventure_reads, self.plan
+        if store is None or plan is None or self.plan_ai is None:
+            return
+
+        async def refusal(guild_id: int, campaign_id: str, user_id: int) -> str | None:
+            campaign = await self.campaigns.get(guild_id, campaign_id)
+            if campaign is None:
+                return "gone"
+            return await self.plan_gate("adventure", guild_id, campaign, user_id)
+
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_adventure_reads.run_one(
+                        plan,
+                        store,
+                        refusal,
+                        self.start_plan_read,
+                        lambda gid, doc: (gid, doc) in self.plan_reads,
+                        guild.id,
+                        item,
+                    )
+
+    async def run_web_adventure_removals(self) -> None:
+        """Files removed from the Shared story adventure on the website (#3694): each is the same
+        call as Discord's 🗑, done in order, a few a pass. Outcome words are logged, never a name."""
+        store = self.web_adventure_removals
+        if store is None or self.adventure is None:
+            return
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_adventure_removals.run_one(self.adventure, store, guild.id, item)
+
+    async def run_web_calendar_saves(self) -> None:
+        """Calendars saved from the website's Game calendar panel (#5364): each is the same store
+        call as Discord's setting, done in order, a few a pass. Outcome words are logged, never a
+        name."""
+        store = self.web_calendar_saves
+        if store is None or self.clocks is None:
+            return
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_calendar_saves.run_one(self.clocks, store, guild.id, item)
+
+    async def run_web_connection_reads(self) -> None:
+        """Connections said in words on the website: a read, a Use this or an Undo. Each runs as a
+        tracked background task, at most one a server (a read is an AI call, a use writes the
+        graph), so the poll loop's other website actions do not wait for it. Only outcome words
+        are logged, never the DM's words."""
+        store = self.web_connection_reads
+        if store is None:
+            return
+        for guild in list(self.guilds):
+            task = self._connection_tasks.get(guild.id)
+            if task is not None and not task.done():
+                continue
+            item = await store.claim_next(guild.id)
+            if item is None:
+                continue
+            gid = guild.id
+            started = self._track(
+                self._run_connection_job(store, gid, item), f"connection-read-{gid}"
+            )
+            if started is None:  # shutting down: the row is taken again after a restart
+                return
+            self._connection_tasks[gid] = started
+
+            def forget(done: asyncio.Task[None], gid: int = gid) -> None:
+                if self._connection_tasks.get(gid) is done:
+                    del self._connection_tasks[gid]
+
+            started.add_done_callback(forget)
+
+    async def _run_connection_job(
+        self,
+        store: web_connection_reads.ActionStore,
+        guild_id: int,
+        item: web_connection_reads.Item,
+    ) -> None:
+        with log_context(guild_id=guild_id, campaign_id=item.campaign_id):
+            await web_connection_reads.run_one(self, store, guild_id, item)
+
     async def _graph_review_loop(self) -> None:
         """Every minute: the careful check of the DM's graph clean-up fixes that have waited 15
         minutes since the last one (#3741). One server at a time, each in its own try, counts
@@ -17577,6 +17973,41 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                             await self.graph_reviews.round(guild.id)
                     except Exception as exc:  # the type only: a database error can quote a row
                         log.warning("Graph checks failed for a server: %s", type(exc).__name__)
+            await asyncio.sleep(60)
+
+    async def _graph_post_loop(self) -> None:
+        """Every minute: the graph improvement reports not yet posted go to the owner's private
+        repository, one a round (#3742). The rules (who may be quoted, whether the campaign still
+        shares) are checked now, at posting time. Counts and error types only in the log; the token
+        is held by the transport and nothing else."""
+        await asyncio.sleep(120)
+        while True:
+            store = self.graph_report_store
+            if store is not None:
+                try:
+                    async with aiohttp.ClientSession() as session:
+                        github = GitHub(
+                            self.settings.improvements_repo,
+                            aiohttp_transport(self.settings.improvements_token, session),
+                        )
+                        poster = ReportPoster(
+                            store,
+                            github,
+                            consenting=self.consent.consenting,
+                            improvement_allowed=self.improvement.allowed
+                            if self.improvement is not None
+                            else _no_one,
+                        )
+                        for guild in list(self.guilds):
+                            try:
+                                with log_context(guild_id=guild.id):
+                                    await poster.round(guild.id)
+                            except Exception as exc:
+                                log.warning(
+                                    "Graph report posts failed for a server: %s", type(exc).__name__
+                                )
+                except Exception as exc:
+                    log.warning("Graph report posting failed: %s", type(exc).__name__)
             await asyncio.sleep(60)
 
     async def _person_key_loop(self) -> None:

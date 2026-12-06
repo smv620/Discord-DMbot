@@ -105,6 +105,7 @@ from dmbot.recaps.requests import Request as RecapRequest
 from dmbot.recaps.significance import Memory
 from dmbot.recaps.store import Job, SavedLists
 from dmbot.recaps.text import names_a_secret, strip_cues
+from dmbot.timebot.calendar import Calendar
 from dmbot.transcript.cleaner import (
     clean,
 )
@@ -139,7 +140,6 @@ if TYPE_CHECKING:  # (only for annotations: `bot.py` imports this module)
 
     from dmbot import plan_rules
     from dmbot.ai import TierClient
-    from dmbot.bot import DMBot
     from dmbot.campaigns import speaker_removal, web_backup, web_line_delete, web_restore
     from dmbot.campaigns.store import CampaignStore
     from dmbot.campaigns.web_delete import WebDeleteNotices
@@ -157,6 +157,13 @@ if TYPE_CHECKING:  # (only for annotations: `bot.py` imports this module)
     from dmbot.memory.lore_queue import LoreQueue
     from dmbot.memory.store import MemoryStore
     from dmbot.memory.web_actions import ActionStore
+    from dmbot.memory.web_adventure_gives import GiveStore as AdventureGiveStore
+    from dmbot.memory.web_adventure_guides import GuideStore as AdventureGuideStore
+    from dmbot.memory.web_adventure_matches import MatchStore as AdventureMatchStore
+    from dmbot.memory.web_adventure_reads import ReadStore as AdventureReadStore
+    from dmbot.memory.web_adventure_removals import RemovalStore as AdventureRemovalStore
+    from dmbot.memory.web_calendar_saves import SaveStore as CalendarSaveStore
+    from dmbot.memory.web_connection_reads import ActionStore as ConnectionReadStore
     from dmbot.memory.web_sheets import ActionStore as SheetActionStore
     from dmbot.recaps.audio.worker import AudioWorker
     from dmbot.recaps.must_haves import MustStore
@@ -238,7 +245,7 @@ def _attachable(
     return out
 
 
-async def setup(bot: DMBot) -> None:
+async def setup(bot: discord.Client) -> None:
     """The extension entry: the recap buttons keep working after a restart (a button is dropped
     by Discord's "This interaction failed" unless it is registered at start-up)."""
     bot.add_dynamic_items(RecapNamesButton)  # the private message's check (#2027)
@@ -320,6 +327,13 @@ class RecapFeatures:
         web_rule_actions: RuleActionStore | None
         web_sheets: SheetActionStore | None
         web_line_fixes: LineFixStore | None
+        web_connection_reads: ConnectionReadStore | None
+        web_adventure_removals: AdventureRemovalStore | None
+        web_calendar_saves: CalendarSaveStore | None
+        web_adventure_gives: AdventureGiveStore | None
+        web_adventure_reads: AdventureReadStore | None
+        web_adventure_guides: AdventureGuideStore | None
+        web_adventure_matches: AdventureMatchStore | None
 
         @property
         def guilds(self) -> Sequence[discord.Guild]: ...
@@ -422,6 +436,20 @@ class RecapFeatures:
         async def run_web_report_requests(self) -> None: ...
         async def run_web_sheets(self) -> None: ...
         async def run_web_line_fixes(self) -> None: ...
+
+        async def run_web_connection_reads(self) -> None: ...
+
+        async def run_web_adventure_removals(self) -> None: ...
+
+        async def run_web_calendar_saves(self) -> None: ...
+
+        async def run_web_adventure_gives(self) -> None: ...
+
+        async def run_web_adventure_reads(self) -> None: ...
+
+        async def run_web_adventure_guides(self) -> None: ...
+
+        async def run_web_adventure_matches(self) -> None: ...
         async def run_web_recap_style(self) -> None: ...
         async def run_member_avatars(self) -> None: ...
         async def run_web_restores(self) -> None: ...
@@ -1622,7 +1650,7 @@ class RecapFeatures:
         if secrets is None:
             problems.append("DMbot couldn't check your secret names just now. Try again.")
         elif names_a_secret(
-            recap_post.to_the_table(job),
+            recap_post.to_the_table(job, calendar=await self._recap_calendar(campaign)),
             secrets,
             await self.recap_allowed_names(campaign, job.session_at),
         ):
@@ -1839,6 +1867,17 @@ class RecapFeatures:
             "recap_audio", gid, campaign, fail_open=False
         )
 
+    async def _recap_calendar(self, campaign: Campaign) -> Calendar:
+        """The campaign's calendar, which words a recap's date (#5364); Day N when it can't be
+        read, since the heading must never stop a recap."""
+        if self.clocks is None:
+            return Calendar()
+        try:
+            return await self.clocks.calendar(campaign.guild_id, campaign.id)
+        except Exception:
+            log.warning("Couldn't read the campaign's calendar for a recap", exc_info=True)
+            return Calendar()
+
     async def recap_audio_inputs(self, gid: int, cid: str, job: Job) -> AudioInputs | None:
         """What the audio step reads: the campaign's names, secret ones fresh. None when they
         can't be read (then nothing is sent, since a secret name couldn't be kept out)."""
@@ -1860,7 +1899,15 @@ class RecapFeatures:
             shown,
         )
         hidden = set(secret)
+        try:
+            calendar = (
+                await self.clocks.calendar(gid, cid) if self.clocks is not None else Calendar()
+            )
+        except Exception:
+            log.warning("Couldn't read the campaign's calendar for recap audio", exc_info=True)
+            calendar = Calendar()
         return AudioInputs(
+            calendar=calendar,
             secret_names=secret,
             # The DM's "said as" spelling (#1419); a secret name never has one, and the names are
             # read fresh all the same, so a secret one is always known to the filter.
@@ -2304,7 +2351,7 @@ class RecapFeatures:
         secrets = await self.recap_secret_names(campaign, job.session_at)
         if secrets is None:
             return await back(recap_progress.POST_NOTES["cannot_check_secrets"])
-        text = recap_post.to_the_table(job)
+        text = recap_post.to_the_table(job, calendar=await self._recap_calendar(campaign))
         if names_a_secret(text, secrets, await self.recap_allowed_names(campaign, job.session_at)):
             return await back(recap_progress.POST_NOTES["secret_name"])
         try:  # (the progress clock's step: cosmetic, so it never stops a post, and never sits
@@ -2559,6 +2606,34 @@ class RecapFeatures:
             except Exception as exc:
                 log.warning("The website line fixes failed: %s", type(exc).__name__)
             try:
+                await self.run_web_connection_reads()
+            except Exception as exc:
+                log.warning("The website connection reads failed: %s", type(exc).__name__)
+            try:
+                await self.run_web_adventure_removals()
+            except Exception as exc:
+                log.warning("The website adventure removals failed: %s", type(exc).__name__)
+            try:
+                await self.run_web_calendar_saves()
+            except Exception as exc:
+                log.warning("The website calendar saves failed: %s", type(exc).__name__)
+            try:
+                await self.run_web_adventure_gives()
+            except Exception as exc:
+                log.warning("The website adventure files failed: %s", type(exc).__name__)
+            try:
+                await self.run_web_adventure_reads()
+            except Exception as exc:
+                log.warning("The website adventure reads failed: %s", type(exc).__name__)
+            try:
+                await self.run_web_adventure_guides()
+            except Exception as exc:
+                log.warning("The website Guide me failed: %s", type(exc).__name__)
+            try:
+                await self.run_web_adventure_matches()
+            except Exception as exc:
+                log.warning("The website Match to files failed: %s", type(exc).__name__)
+            try:
                 await self.run_web_recap_style()
             except Exception as exc:
                 log.warning("The website recap style choices failed: %s", type(exc).__name__)
@@ -2598,6 +2673,38 @@ class RecapFeatures:
                             await self.web_line_fixes.sweep(guild.id)
                         except Exception as exc:
                             log.warning("The line fix sweep failed: %s", type(exc).__name__)
+                    if self.web_connection_reads is not None:
+                        try:  # its own try: the same promise for a DM's words about two names
+                            await self.web_connection_reads.sweep(guild.id)
+                        except Exception as exc:
+                            log.warning("The connection read sweep failed: %s", type(exc).__name__)
+                    if self.web_adventure_removals is not None:
+                        try:  # its own try: a day's life for a removal row
+                            await self.web_adventure_removals.sweep(guild.id)
+                        except Exception as exc:
+                            log.warning(
+                                "The adventure removal sweep failed: %s", type(exc).__name__
+                            )
+                    if self.web_calendar_saves is not None:
+                        try:  # its own try: a day's life for a calendar save row
+                            await self.web_calendar_saves.sweep(guild.id)
+                        except Exception as exc:
+                            log.warning("The calendar save sweep failed: %s", type(exc).__name__)
+                    if self.web_adventure_reads is not None:
+                        try:  # its own try: a day's life for a read request row
+                            await self.web_adventure_reads.sweep(guild.id)
+                        except Exception as exc:
+                            log.warning("The adventure read sweep failed: %s", type(exc).__name__)
+                    if self.web_adventure_guides is not None:
+                        try:  # its own try: the answer is the book's own words, a day at most
+                            await self.web_adventure_guides.sweep(guild.id)
+                        except Exception as exc:
+                            log.warning("The Guide me sweep failed: %s", type(exc).__name__)
+                    if self.web_adventure_matches is not None:
+                        try:  # its own try: ids and names of the book and the table, a day at most
+                            await self.web_adventure_matches.sweep(guild.id)
+                        except Exception as exc:
+                            log.warning("The Match to files sweep failed: %s", type(exc).__name__)
                     try:  # its own try: the DM-window feed is gone within a day (#3710)
                         if self.recaps is not None:
                             await ai_feed.sweep(self.recaps.db, guild.id)
