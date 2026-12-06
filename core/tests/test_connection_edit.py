@@ -221,7 +221,9 @@ class Cards(base.NamesTest):
     async def why(self, quote: str = "a heated debate about mithril") -> str:
         await self.know("Kesh")
         (rel,) = await self.relations()
-        await self.memory.record_link_source(GUILD, self.campaign.id, rel.id, "Notes, 9 Nov", quote)
+        await self.memory.record_link_source(
+            GUILD, self.campaign.id, rel.id, "Notes, 9 Nov", quote, kind="own_writing"
+        )
         return str(rel.id)
 
     async def test_the_dm_sees_where_a_kept_lore_connection_came_from_and_nobody_else(self) -> None:
@@ -246,7 +248,9 @@ class Cards(base.NamesTest):
         assert found is not None
         none = 'Read from your lore "Notes, 9 Nov". DMbot didn\'t keep the words.\n'
         self.assertEqual(await connection_edit.why_line(found), none)
-        await self.memory.record_link_source(GUILD, self.campaign.id, rel, "x", "*bold*")
+        await self.memory.record_link_source(
+            GUILD, self.campaign.id, rel, "x", "*bold*", kind="own_writing"
+        )
         self.assertNotIn("*bold*", await connection_edit.why_line(found))  # (the first one stays)
 
     async def test_nothing_recorded_or_a_failed_read_says_nothing(self) -> None:
@@ -411,7 +415,7 @@ class Cards(base.NamesTest):
             {link.id: [mara.id]},
         )
         text, again = await self.who_page()  # the page shows who knows it now
-        self.assertIn("Only Mara knows it (and the DM)", text)
+        self.assertIn("👤 Known to: Mara", text)
         self.assertEqual([o.default for o in again.pick.options if o.label == "Mara"], [True])
 
     async def test_some_with_nobody_picked_is_refused_and_changes_nothing(self) -> None:
@@ -448,9 +452,8 @@ class Cards(base.NamesTest):
         self.assertEqual(who_knows.called(["A", "B", "C"]), "A, B and C")
         names = {"1": "Mara", "2": "Tavin"}
         text = who_knows.who_text("Kesh", "some", ["1", "2"], names, has_characters=True)
-        self.assertTrue(text.startswith("**Hidden from the party. Only Mara and Tavin know it"))
-        lost = who_knows.who_text("Kesh", "some", ["9"], names, has_characters=True)
-        self.assertIn("Only some characters know it", lost)  # a knower the menu cannot name
+        # (who knows it is the §7 line above the status line since #4537 slice 3a)
+        self.assertTrue(text.startswith("**Hidden from the rest of the table."))
         bare = who_knows.who_text("Kesh", "dm", [], {}, has_characters=False)
         self.assertIn("no player characters yet", bare)
 

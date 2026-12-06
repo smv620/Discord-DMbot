@@ -41,7 +41,7 @@ from dmbot.memory._changes import (
     Scope,
     Table,
 )
-from dmbot.memory.models import CONFIRMED, PLAYER_CHARACTER, lookup_key, spelling_key
+from dmbot.memory.models import CONFIRMED, lookup_key, spelling_key
 
 ENTRY, PROPERTY, CONNECTION, ALIAS = "entry", "property", "connection", "alias"
 KINDS = (ENTRY, PROPERTY, CONNECTION, ALIAS)
@@ -85,6 +85,22 @@ class Viewer:
         return Viewer(mode="all", party=True)
 
     @staticmethod
+    def the_world() -> Viewer:
+        """Anyone in the world: common knowledge only (🌍, #4537). The players' audience with no
+        party at all fails closed to this, never to "everything shown" (Supervisor's ruling M on
+        slice 5)."""
+        return Viewer(mode="any", characters=frozenset({COMMON}))
+
+    @staticmethod
+    def party_at(member_ids: Iterable[str]) -> Viewer:
+        """What is read to the whole table about one session: what every member of the party AT
+        that session knows (`party_record.members_at`, #4537 slice 3b, §8). With no member it is
+        anyone in the world (`the_world`: common knowledge only), failing closed (Supervisor's
+        ruling on #4806), never "every player character"."""
+        ids = frozenset(member_ids)
+        return Viewer.the_table(ids) if ids else Viewer.the_world()
+
+    @staticmethod
     def the_table(character_ids: Iterable[str]) -> Viewer:
         """Anything read to the whole table: what every one of these player characters (those at
         the session) knows."""
@@ -107,6 +123,12 @@ class Statements:
     player_characters: frozenset[str] = frozenset()
     # other name id -> the characters the DM told that it is the entry it belongs to (#3089)
     told: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # The statements a group holds that are hidden from the players or not yet confirmed (on them or
+    # an entry they name; `_not_shown`'s second set): a group's row on one never reaches a player
+    # character (Supervisor's ruling on #4806, #4807), as a common row is masked; an NPC member
+    # still gets it. `players`: every confirmed player character, in the party or not.
+    dark: frozenset[tuple[str, str]] = frozenset()
+    players: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,7 +313,15 @@ def visible(viewer: Viewer, data: Statements) -> Visible:
     for key, listed in data.knowers.items():
         # (a character knows its own entry without a row, so in the party's view it counts for
         # itself, with one player character or many)
-        sure = [1.0 if key == (ENTRY, c) else reach(c, _sure(listed), data.groups) for c in who]
+        # (a player character never reaches a hidden statement through a group, ruling on #4806)
+        sure = [
+            1.0
+            if key == (ENTRY, c)
+            else reach(
+                c, _sure(listed), {} if key in data.dark and c in data.players else data.groups
+            )
+            for c in who
+        ]
         known = [x for x in sure if x is not None]
         if viewer.mode == "any":
             if known:
@@ -359,13 +389,9 @@ async def load(scope: Scope) -> Statements:
         ):
             if row[column] is not None:
                 knowers.setdefault((kind, row[column]), {})[character] = float(row["confidence"])
-    pcs = frozenset(
-        r["id"]
-        for r in await scope.select(
-            ENTITIES, " AND type = 'character' AND role = %s AND status = %s",
-            [PLAYER_CHARACTER, CONFIRMED],
-        )
-    )  # fmt: skip
+    from dmbot.memory import party_record  # ("the party" is one function, #4537 rule 13.1)
+
+    pcs = frozenset(await party_record.current_members(scope))
     wanted_states = [i for k, i in knowers if k == PROPERTY]
     wanted_relations = [i for k, i in knowers if k == CONNECTION]
     wanted_aliases = [i for k, i in knowers if k == ALIAS]
@@ -378,9 +404,16 @@ async def load(scope: Scope) -> Statements:
         )
     }
     states = {r["id"]: r["entity_id"] for r in await _by_id(scope, STATES, wanted_states)}
+    # (a clue's tie to a story thread is the DM's alone, #4624: whoever a row says knows it, it
+    # grants nothing here; the write layer refuses such rows too, `Changes._dm_only_check`)
     relations = {
         r["id"]: (r["subject_id"], r["object_id"])
-        for r in await _by_id(scope, RELATIONS, wanted_relations, " AND status <> 'rejected'")
+        for r in await _by_id(
+            scope,
+            RELATIONS,
+            wanted_relations,
+            " AND status <> 'rejected' AND predicate <> 'clue_to'",
+        )
     }
     aliases = {
         r["id"]: tuple(i for i in (r["entity_id"], r["used_by"]) if i is not None)
@@ -402,7 +435,14 @@ async def load(scope: Scope) -> Statements:
         for r in members:
             if r["object_id"] not in party:
                 groups.setdefault(r["subject_id"], set()).add(r["object_id"])
-    await common_while_shown(scope, knowers, relations, aliases)
+    # (one read of the rows involved serves both masks: common rows and groups' rows)
+    group_ids = {g for gs in groups.values() for g in gs}
+    common = [key for key, who in knowers.items() if COMMON in who]
+    held_by_groups = [key for key, who in knowers.items() if group_ids & set(who)]
+    not_shown, hidden = await _not_shown(scope, [*common, *held_by_groups], relations)
+    _drop_common(knowers, [key for key in common if key in not_shown])
+    dark = {key for key in held_by_groups if key in hidden}
+    players = frozenset(await party_record.player_characters(scope)) if dark else frozenset()
     kept = {
         key: value
         for key, value in knowers.items()
@@ -423,6 +463,8 @@ async def load(scope: Scope) -> Statements:
         aliases=aliases,
         player_characters=pcs,
         told={a: frozenset(c) for a, c in told.items()},
+        dark=frozenset(dark),
+        players=players,
     )
 
 
@@ -435,12 +477,38 @@ async def common_while_shown(
     """Take the common-knowledge rows off the statements the players are not shown now (#4537): a
     suggestion not yet confirmed, or what the DM hid. The rows stay stored; only this read leaves
     them out. One read of the rows involved, and none when no statement holds a common row."""
-    from dmbot.memory import knowers as lists  # (knowers imports this module)
-
     common = [key for key, who in knowers.items() if COMMON in who]
     if not common:
         return
-    ids = {k: [i for kind, i in common if kind == k] for k in KINDS}
+    not_shown, _ = await _not_shown(scope, common, relations)
+    _drop_common(knowers, [key for key in common if key in not_shown])
+
+
+def _drop_common(
+    knowers: dict[tuple[str, str], dict[str, float]], keys: Iterable[tuple[str, str]]
+) -> None:
+    for key in keys:
+        del knowers[key][COMMON]
+        if not knowers[key]:
+            del knowers[key]
+
+
+async def _not_shown(
+    scope: Scope, keys: Sequence[tuple[str, str]], relations: Mapping[str, tuple[str, str]]
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """Two readings of these statements, from one read of the rows involved (none for no key).
+    First, which the players are not shown now (the flags as the DM's switch, §9 rule 1): not yet
+    confirmed, hidden, limited to some, unnamed, secret or not yet revealed; common knowledge
+    holds none of those. Second, the narrower set a group's row stops at for player characters
+    (Supervisor's ruling on #4806): not yet confirmed, hidden from the players or unnamed (#4808),
+    on it or an entry it names. A limited audience, a secret or not-yet-revealed connection or a
+    secret other name is how the DM gives something to some, a group among them, so it is not in
+    the second set."""
+    if not keys:
+        return set(), set()
+    from dmbot.memory import knowers as lists  # (knowers imports this module)
+
+    ids = {k: [i for kind, i in keys if kind == k] for k in KINDS}
     rel_rows = {r["id"]: r for r in await _by_id(scope, RELATIONS, ids[CONNECTION])}
     alias_rows = {r["id"]: r for r in await _by_id(scope, ALIASES, ids[ALIAS])}
     state_rows = {r["id"]: r for r in await _by_id(scope, STATES, ids[PROPERTY])}
@@ -453,6 +521,42 @@ async def common_while_shown(
 
     def entry_ok(entity_id: str) -> bool:
         return entity_id in entities and lists.entry_shown(entities[entity_id])
+
+    def entry_out(entity_id: str) -> bool:
+        # (not confirmed, hidden from the players, or a person the story never named: an unnamed
+        # entry counts as a hide, 0264; Supervisor's ruling on #4808, so Discord matches the
+        # website door, 0559)
+        row = entities.get(entity_id)
+        return (
+            row is None
+            or row["status"] != CONFIRMED
+            or bool(row["hidden_from_players"])
+            or bool(row["unnamed"])
+        )
+
+    def hidden(kind: str, statement_id: str) -> bool:
+        if kind == ENTRY:
+            return entry_out(statement_id)
+        if kind == PROPERTY:
+            row = state_rows.get(statement_id)
+            return row is None or entry_out(row["entity_id"])
+        if kind == ALIAS:
+            row = alias_rows.get(statement_id)
+            return (
+                row is None
+                or row["status"] == "rejected"
+                or entry_out(row["entity_id"])
+                or (row["used_by"] is not None and entry_out(row["used_by"]))
+            )
+        row = rel_rows.get(statement_id)
+        return (
+            row is None
+            or row["status"] != CONFIRMED
+            or any(
+                entry_out(e)
+                for e in relations.get(statement_id, (row["subject_id"], row["object_id"]))
+            )
+        )
 
     def shown(kind: str, statement_id: str) -> bool:
         if kind == ENTRY:
@@ -478,11 +582,7 @@ async def common_while_shown(
             )
         )
 
-    for key in common:
-        if not shown(*key):
-            del knowers[key][COMMON]
-            if not knowers[key]:
-                del knowers[key]
+    return {key for key in keys if not shown(*key)}, {key for key in keys if hidden(*key)}
 
 
 async def _by_id(
@@ -519,7 +619,9 @@ def knowers_of(data: Statements) -> Callable[[str, str], set[str]]:
     return who
 
 
-async def party_entries(scope: Scope) -> frozenset[str] | None:
+async def party_entries(
+    scope: Scope, members: Collection[str] | None = None
+) -> frozenset[str] | None:
     """The entries the party's view holds as entries in their own right (`(ENTRY, id)` in
     `visible(Viewer.the_party()).sureness`), without reading every list row: the lookup asks this
     on each rebuild, and reading a campaign's whole `memory_knowers` costs hundreds of
@@ -528,19 +630,20 @@ async def party_entries(scope: Scope) -> frozenset[str] | None:
     and for common knowledge (#4537);
     a list held by a group (a faction as a knower) is reach the aggregate does not follow, so then
     the full gate answers."""
-    pcs = {
-        str(r["id"]): str(r["id"])
-        for r in await scope.select(
-            ENTITIES, " AND type = 'character' AND role = %s AND status = %s",
-            [PLAYER_CHARACTER, CONFIRMED],
-        )
-    }  # fmt: skip
+    from dmbot.memory import party_record  # ("the party" is one function, #4537 rule 13.1)
+
+    # (`members`: any table of player characters, "all" mode, slice 5a; the aggregate is exact for
+    # any such set. None: the current party)
+    chosen = members if members is not None else await party_record.current_members(scope)
+    pcs = {c: c for c in chosen}
     if not pcs:
         return None
     views = {
         str(r["entity_id"]): str(r["id"])
         for r in await scope.select(PERSPECTIVES, " AND entity_id = ANY(%s)", [list(pcs)])
     }
+    if len(views) != len(pcs):
+        return None  # (a member with no point of view yet knows nothing: the full gate says so)
     cur = await scope.conn.execute(
         "SELECT p.id FROM memory_perspectives p JOIN memory_entities e"
         " ON e.guild_id = p.guild_id AND e.campaign_id = p.campaign_id AND e.id = p.entity_id"
@@ -559,27 +662,34 @@ async def party_entries(scope: Scope) -> frozenset[str] | None:
         )
         if await cur.fetchone() is not None:
             return None  # (a group holds an entry: let the full gate follow its members)
+    # Each entry every member holds, or every member but the one whose own entry it is (a
+    # character knows its own entry without a row): decided in the query, so only the ids come
+    # back, not each entry's list of holders (#4911: the players' recall waits on this).
     cur = await scope.conn.execute(
-        "SELECT about_entity_id, array_agg(perspective_id) AS holders FROM memory_knowers"
-        " WHERE guild_id = %s AND campaign_id = %s AND about_entity_id IS NOT NULL"
-        " AND cardinality(hidden_by) = 0 AND perspective_id = ANY(%s) GROUP BY about_entity_id",
-        (*scope.ids, list(views.values())),
-    )
-    rows = await cur.fetchall()
-    everyone = set(views.values())
-    own = {entity: view for entity, view in views.items()}
-    seen = set()
-    for row in rows:
-        entry = str(row["about_entity_id"])
-        missing = everyone - set(row["holders"] or ())
-        # (a character knows its own entry without a row)
-        if not missing or missing == {own.get(entry)}:
-            seen.add(entry)
-    if len(everyone) == 1:  # a lone player character knows its own entry whatever the lists say
+        "SELECT k.about_entity_id FROM memory_knowers k"
+        " LEFT JOIN unnest(%s::text[], %s::text[]) AS o(entity_id, view_id)"
+        " ON o.entity_id = k.about_entity_id"
+        " WHERE k.guild_id = %s AND k.campaign_id = %s AND k.about_entity_id IS NOT NULL"
+        " AND cardinality(k.hidden_by) = 0 AND k.perspective_id = ANY(%s)"
+        " GROUP BY k.about_entity_id, o.view_id"
+        " HAVING count(DISTINCT k.perspective_id)"
+        "  FILTER (WHERE o.view_id IS NULL OR k.perspective_id <> o.view_id)"
+        "  = %s - (CASE WHEN o.view_id IS NULL THEN 0 ELSE 1 END)",
+        (list(views), list(views.values()), *scope.ids, list(views.values()), len(views)),
+    )  # fmt: skip
+    seen = {str(r["about_entity_id"]) for r in await cur.fetchall()}
+    if len(views) == 1:  # a lone player character knows its own entry whatever the lists say
         seen.update(views)
     # Common knowledge (#4537): an entry "everyone" holds is in the party's view while it is shown
     # (as `common_while_shown` reads it), whatever the characters' own rows say: even a 0.0 row of
     # their own is knowing of it. One more aggregate, the usual case handled here, not by the gate.
+    seen.update(await _common_entries(scope))
+    return frozenset(seen)
+
+
+async def _common_entries(scope: Scope) -> frozenset[str]:
+    """The entries common knowledge holds while they are shown (`common_while_shown`'s mask: a
+    row the DM's hide keeps on purpose, #4524, grants nothing while the entry is hidden)."""
     cur = await scope.conn.execute(
         "SELECT k.about_entity_id FROM memory_knowers k"
         " JOIN memory_perspectives p ON p.guild_id = k.guild_id AND p.campaign_id = k.campaign_id"
@@ -591,8 +701,37 @@ async def party_entries(scope: Scope) -> frozenset[str] | None:
         " AND NOT (e.hidden_from_players OR e.audience_limited OR e.unnamed)",
         scope.ids,
     )
-    seen.update(str(r["about_entity_id"]) for r in await cur.fetchall())
-    return frozenset(seen)
+    return frozenset(str(r["about_entity_id"]) for r in await cur.fetchall())
+
+
+async def table_viewer(scope: Scope, live_at: int | None = None) -> Viewer:
+    """Who an answer to the whole table is for (Supervisor's ruling M on slice 5): the party at
+    the live table's session (`live_at`: its start, as the bot's own table says, never a stale open
+    session row: ruling F's `table_members`), else the current party; with no member at all (or
+    every member joined during the session), anyone in the world (`the_world`: common knowledge
+    only, failing closed)."""
+    from dmbot.memory import party_record
+
+    members = await party_record.table_members(scope, live_at) if live_at is not None else None
+    if members is None:
+        members = await party_record.current_members(scope)
+    return Viewer.the_table(members) if members else Viewer.the_world()
+
+
+async def entries_for(scope: Scope, viewer: Viewer) -> frozenset[str]:
+    """The entries `viewer` holds as entries in their own right (`(ENTRY, id)` in the viewer's
+    sureness), for the readers that only filter entries (recall, meaning search; party knowledge
+    slice 5a). The current party takes `party_entries`' one aggregate, anyone in the world one read
+    of the common rows, and anything else the full gate. Reads only: it never writes a row (§9
+    rule 6). Not for the DM, who needs no filter."""
+    if viewer.characters == frozenset({COMMON}):
+        return await _common_entries(scope)
+    if viewer.party or viewer.mode == "all":
+        fast = await party_entries(scope, None if viewer.party else viewer.characters)
+        if fast is not None:
+            return fast
+    seen = await visible_to(scope, viewer)
+    return frozenset(i for (k, i) in seen.sureness if k == ENTRY)
 
 
 async def visible_to(scope: Scope, viewer: Viewer) -> Visible:
@@ -862,9 +1001,9 @@ def name_entries(
             (ENTRY, str(anchor["id"])) in seen.sureness
             and (str(anchor["id"]) not in anchor_secret or str(anchor["id"]) in anchor_held)
         )
-        if known or _public_entry(anchor, str(anchor["id"]) in anchor_secret):
-            return str(anchor["name"])
-        return None
+        # (known, common knowledge included: never the flags alone, which would name an anchor the
+        # viewer doesn't know; Supervisor's ruling on #4821)
+        return str(anchor["name"]) if known else None
 
     def safe_text(entity_id: str, text: str) -> str:
         """An other name as this viewer may read it: a joined person's label is rebuilt."""

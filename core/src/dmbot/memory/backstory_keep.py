@@ -13,15 +13,15 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 
 from dmbot.memory import kin, knows_how, lore_knowledge, route_length, route_words, secret_questions
 from dmbot.memory import reputation_words as feeling_words
-from dmbot.memory.background import SALES
 from dmbot.memory.backstory_links import BackstoryLinks, NewLink, Waiting
 from dmbot.memory.checks import conflicts
 from dmbot.memory.clues import KNOWS as KNOWS_PREDICATE
+from dmbot.memory.hand_over import SALES
 from dmbot.memory.lookup import CampaignLookup
 from dmbot.memory.models import (
     BACKGROUND_SOURCE,
@@ -29,13 +29,14 @@ from dmbot.memory.models import (
     DM,
     PLAYER_CHARACTER,
     REJECTED,
+    UPLOAD_OWN_WRITING,
     MemoryRuleError,
     Relation,
     knows_rank,
     name_key,
 )
 from dmbot.memory.ontology import DISGUISED_AS, Ontology
-from dmbot.memory.store import MemoryStore
+from dmbot.memory.store import MemoryStore, companion_code, refusal_for_log
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +50,9 @@ class KeptAll:
     # back before it, since Undo refuses a row changed since (same order as `kept`)
     on_top: list[list[int | None]] = field(default_factory=list)
     refused: int = 0  # the rules refused it: it stays waiting, to be answered by hand
+    # which companion rule refused a one-press keep (`store.companion_code`), "" for any other
+    # refusal, so the website's answer can say why (#5165 part 3)
+    companion: str = ""
     worked_out: int = 0  # every worked-out family link waiting for the DM's yes after this keep
 
 
@@ -110,6 +114,48 @@ def hand_over_ties(link: Waiting, existing: Sequence[Relation]) -> list[Relation
     ]
 
 
+def handed_away(link: Waiting, existing: Sequence[Relation]) -> Relation | None:
+    """The kept hand-over that already took this item from `link`'s holder (#4170): `link` is
+    their own `owns` or `carries`, kept after the sale was (the same upload's "Claude carries
+    it", kept second). Then it is kept already ended, as the sale would have ended it. The kinds
+    are `hand_over_ties`' (after a theft or a loss they still own it). None when there is none, or
+    `link` is a hand-over itself. Pure."""
+    if link.hand_over or link.predicate not in ("owns", "carries"):
+        return None
+    for r in existing:
+        if (
+            r.hand_over
+            and r.hand_over_from == link.subject_id
+            and r.object_id == link.object_id
+            and r.status == CONFIRMED
+            # (ended or not: a sale the item has moved on from since still took it from them)
+            and link.predicate in (("owns", "carries") if r.hand_over in SALES else ("carries",))
+        ):
+            return r
+    return None
+
+
+def late_end(
+    link: Waiting, existing: Sequence[Relation], *, hidden: bool, start: int | None
+) -> tuple[int | None, str | None, Relation | None]:
+    """How `link` is kept when a kept hand-over already took the item (`handed_away`): its end
+    and reason, or, when the sale is held back from the players and this tie is not (`hidden`
+    False), no end and the sale to ask about, as `end_replaced` asks (a tie the players see never
+    ends by a sale they don't know of: `whereabouts`' rule). `start`: where the kept tie begins,
+    so its end is never before it. Returns (when, reason, the sale to ask about): a reason to end it
+    then, or the sale to ask "Did this change?" about, ending it then if the DM says so; (None,
+    None, None) when nothing took it."""
+    sale = handed_away(link, existing)
+    if sale is None:
+        return None, None, None
+    at = sale.from_session_at if sale.from_session_at is not None else sale.created_at
+    # (a tie that starts as another ends, `change_start`, ends after it starts, never with it)
+    at = max(at, start + 1) if start is not None else at
+    if _hidden(sale) and not hidden:
+        return at, None, sale
+    return at, sale.hand_over, None
+
+
 def _hidden(r: Relation) -> bool:
     return r.secret or r.unrevealed
 
@@ -169,23 +215,28 @@ async def player_character_keys(
 
 
 async def shown_entry_ids(memory: MemoryStore, guild_id: int, campaign_id: str) -> set[str]:
-    """The entries the players are shown: confirmed, not held back from them, not a limited clue
-    and not an unnamed person (the old readers' rule). Read once per batch."""
+    """The entries the players are shown: what the table holds now, by the gate (#4823; party
+    knowledge slice 5, never the flags), confirmed, not merged and not an unnamed person (a
+    person the story never named is not a name the table can be told of). An entry the DM hid but
+    the whole table holds (rows written after the hide, a 👥 Some know naming every member) counts:
+    the gate masks it while hidden, and a connection kept to it reaches the players once the DM
+    shows it, as rule 2 says. Read once per batch."""
+    held = await memory.entries_shown_to_table(guild_id, campaign_id)
     data = await memory.lookup_data(guild_id, campaign_id)
     return {
         e.id
         for e in data.entities
-        if e.status == CONFIRMED
-        and not (e.hidden_from_players or e.audience_limited or e.unnamed or e.merged_into)
+        if e.id in held and e.status == CONFIRMED and not (e.unnamed or e.merged_into)
     }
 
 
 def kept_unrevealed(c: Waiting, secret: bool, shown: set[str]) -> bool:
     """Does a connection kept from this waiting row still wait to be said at the table? Yes,
     unless the upload said the players know it (#2959: World general knowledge, or a smart guess
-    the AI called common knowledge), it is not secret and both its ends are shown. The old flags
-    are what the players see until the readers go through the who-knows lists (#2995 slice 3), so
-    this is where an upload's choice reaches them; the list follows the flag by itself."""
+    the AI called common knowledge), it is not secret and the table holds both its ends
+    (`shown_entry_ids`, the gate's answer, #4823)."""
+    # (`c.secret`, a limited clue's end included: what only some know is never shown by a keep,
+    # failing closed, even when the whole table holds it; ruling (a) on #4823)
     if not c.world or secret or c.secret:
         return True
     return not {c.subject_id, c.object_id} <= shown
@@ -353,10 +404,14 @@ async def keep_all(
     keep_flags: bool = True,
     one_press: bool = False,
     players: str = "",
+    listed: Collection[str] = (),
+    knowers: Sequence[str] = (),
 ) -> KeptAll:
     """Keep each of these ready connections. A refused one stays in the list. A connection DMbot
     inferred (#2959 item 5) is never kept by Keep all or the sure step: only by the DM's press on
-    that one (`one_press`), so it is left out and stays waiting (not counted as refused).
+    that one (`one_press`), so it is left out and stays waiting (not counted as refused). The one
+    exception is `listed`, the waiting ids the sure step found to be a region's listed towns
+    (#4636 part 3, `auto_accept.listed_towns`).
     `progress(done, total)` is told before the first and after each one (kept or refused: tried),
     for the website's "12 of 50" (#2924); counts only. `keep_flags`: keeping a connection that
     already exists never makes it secret, so a secret spelling in the text never hides what the
@@ -364,13 +419,22 @@ async def keep_all(
     `players` (one press only, #4432): what the DM chose about the players on the card: "hide",
     "show", or "" for how it is now (a connection it replaces that is hidden stays hidden, one the
     players see stays seen); a secret name always stays hidden, whatever was chosen.
+    `knowers` (one press only, #4680): 👥 Some know, as Discord's picker saves it: the connection
+    is kept held back from the players, never secret, and these characters know it (a connection
+    that already existed keeps the characters it had, as Discord's card does), as the DM's own
+    choice. A connection with a secret name or a hand-over is refused whole, as on the
+    card.
     """
     done = KeptAll()
     if one_press and len(links) != 1:
         raise ValueError("One press keeps one connection.")
+    if knowers and not one_press:
+        raise ValueError("Some know is one press.")
     if not one_press:
         # (nor a hand-over, #4115: it ends what someone else holds, so it is seen before it is kept)
-        links = [c for c in links if not c.inferred and not c.hand_over]
+        links = [
+            c for c in links if (not c.inferred or (listed and c.id in listed)) and not c.hand_over
+        ]
     elif players not in ("", "hide", "show"):
         raise ValueError("players is hide, show or empty.")
     total = len(links)
@@ -379,23 +443,32 @@ async def keep_all(
     onto = await memory.ontology(guild_id, campaign_id) if links else None
     shown = await shown_entry_ids(memory, guild_id, campaign_id) if links else set()
     for tried, c in enumerate(links, 1):
+        if knowers and (c.secret or c.hand_over):
+            # 👥 Some know is never for a secret name or a hand-over: the card says so and writes
+            # nothing (Discord's SOME_KNOW_REFUSED), so here it is refused whole.
+            done.refused += 1
+            if progress is not None:
+                await progress(tried, total)
+            continue
         # (a 🤫 question a keep asks cites this connection's upload: #4524)
         with secret_questions.evidence(c.upload or ""):
             now = int(time.time())
-            old = (
-                replaced_by(
-                    onto, c, await memory.relations(guild_id, campaign_id, include_secret=True)
-                )
-                if onto is not None
-                else []
-            )
+            rels = await memory.relations(guild_id, campaign_id, include_secret=True)
+            old = replaced_by(onto, c, rels) if onto is not None else []
             ended: list[int | None] = []
             held: list[str] = []
             on_top: list[int | None] = []
             start = change_start(old, now)
-            secret, unrevealed, flags = c.secret, kept_unrevealed(c, c.secret, shown), keep_flags
+            # (the kept row: its own secret, and the table's view by the gate; a limited clue's end
+            # is the card's alone, ruling (a) on #4823)
+            secret = c.own_secret
+            unrevealed, flags = kept_unrevealed(c, secret, shown), keep_flags
             pair = [r for r in old if {r.subject_id, r.object_id} == {c.subject_id, c.object_id}]
-            if one_press and not c.secret and (players or pair):
+            if knowers:
+                # 👥 Some know (#4680): held back from the players, never secret, and exactly the
+                # ticked characters know it; the DM's own choice, as Discord's picker makes it.
+                secret, unrevealed, flags = False, True, False
+            elif one_press and not c.secret and (players or pair):
                 # the card's Players line (#4432): the choice, else how the connection it replaces
                 # is
                 now_hidden = bool(pair) and all(r.secret or r.unrevealed for r in pair)
@@ -407,12 +480,16 @@ async def keep_all(
                 else:
                     secret, unrevealed = False, False
                     flags = flags and not now_hidden  # a shown one is not hidden by an old flag
+            # (the same upload's sale kept first took the item already, #4170)
+            late_at, late_why, late_ask = late_end(
+                c, rels, hidden=secret or unrevealed, start=start if old else None
+            )
             try:
                 await end_replaced(
                     memory, guild_id, campaign_id, old, start, ended, held=held, link=c,
                     hidden=secret or unrevealed,
                 # (the same choice as the keep's own below: 🤫 Keep as secret, or Players: hide)
-                dm_chose_secret=not keep_flags or players == "hide",
+                dm_chose_secret=not keep_flags or players == "hide" or bool(knowers),
                 )  # fmt: skip
                 written = await memory.add_relation(
                     guild_id, campaign_id, c.subject_id, c.predicate, c.object_id,
@@ -422,16 +499,23 @@ async def keep_all(
                     # the uploader's character knows it, unless it uses a secret name (#2935)
                     # (a disguise is secret by nature, yet its character knows it, #3091)
                     known_by=(
-                        [c.known_by]
+                        list(knowers)
+                        if knowers
+                        else [c.known_by]
                         if c.known_by and (not secret or c.predicate == DISGUISED_AS)
                         else ()
                     ),
                     from_session_at=start if old else None,  # (starts as the old one ends)
+                    to_session_at=late_at if late_why else None, end_reason=late_why,
+                    hand_over=c.hand_over, hand_over_from=c.hand_over_from,
                     keep_flags=flags,
                     # (🤫 Keep as secret or Players: hide is the DM's own word, #4524)
-                    dm_chose_secret=not keep_flags or players == "hide",
+                    dm_chose_secret=not keep_flags or players == "hide" or bool(knowers),
                     # whether they've met, from the quote's own words (#3881)
                     knows_how=kept_how(c, old),
+                    # (the uploader's character knows it from its own backstory, #4795; a
+                    # 👥 Some know pick is the DM's, not a backstory's)
+                    backstory_of=c.known_by if c.known_by and not knowers else None,
                 )  # fmt: skip
             except Exception as exc:
                 # the change is whole or not at all, whatever went wrong
@@ -439,6 +523,15 @@ async def keep_all(
                 if not isinstance(exc, MemoryRuleError):
                     raise
                 done.refused += 1
+                if one_press:
+                    done.companion = companion_code(str(exc)) or ""
+                # Why, as the one-card Keep logs it (#4161): the rule's own sentence when it is one
+                # of the fixed ones, never a campaign's words, and the connection's kind
+                log.info(
+                    "A connection from a background was refused (Keep all): %s (%s)",
+                    refusal_for_log(exc),
+                    c.predicate,
+                )
                 if progress is not None:
                     await progress(tried, total)
                 continue
@@ -447,14 +540,21 @@ async def keep_all(
                 memory, guild_id, campaign_id, held, by=made.id, start=start,
                 label=c.upload or "", batch=written.batch,
             )  # fmt: skip
+            if late_ask is not None and late_at is not None:
+                await ask_held(
+                    memory, guild_id, campaign_id, [made.id], by=late_ask.id, start=late_at,
+                    label=c.upload or "", batch=written.batch,
+                )  # fmt: skip
             # Where it came from, for the graph's line panel (#2946): only a connection made just
             # now (an older twin's rows are not this upload's), and never a reason to lose the
             # connection.
             if c.upload and made.created_at >= now:
                 try:
+                    # (queued only by the 📜 read or the website's lore upload: own writing, #3742)
                     await memory.record_link_source(
-                        guild_id, campaign_id, made.id, c.upload, c.quote, inferred=c.inferred
-                    )
+                        guild_id, campaign_id, made.id, c.upload, c.quote, inferred=c.inferred,
+                        kind=UPLOAD_OWN_WRITING,
+                    )  # fmt: skip
                 except Exception as exc:
                     log.warning(
                         "A kept connection's source could not be stored (%s)", type(exc).__name__
@@ -579,7 +679,7 @@ async def _undo_all(
                     c.predicate,
                     c.object_id,
                     c.quote,
-                    c.secret,
+                    c.own_secret,  # (requeued as it was: the limited end is read again)
                     c.detail,
                     c.truth,
                     known_by=c.known_by,

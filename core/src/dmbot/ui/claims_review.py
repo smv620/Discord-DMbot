@@ -16,7 +16,7 @@ from typing import Any
 import discord
 
 from dmbot.discord_limits import shorten
-from dmbot.memory import place_words
+from dmbot.memory import party_icons, place_words
 from dmbot.memory.claims import (
     GONE,
     ODD_NOW,
@@ -24,19 +24,20 @@ from dmbot.memory.claims import (
     STOPPED_NOW,
     Claim,
     ClaimStore,
-    Extracted,
-    condition_of,
+    is_condition,
+    says_travels_with,
 )
+from dmbot.memory.link_words import TRAVELS_WITH_MEANS
 from dmbot.memory.models import (
     CONFIRMED,
     DM,
     HOW_DM,
-    PLAYER_CHARACTER,
     Entity,
     MemoryRuleError,
     TooLateToUndo,
     name_key,
 )
+from dmbot.memory.store import companion_refusal
 from dmbot.ui.check_everything import add_stop, next_part, progress
 from dmbot.ui.dmbot_commands import _answer_first, _bot, _Button, _Menu, _replace, _send, _tell
 from dmbot.ui.name_card import FLAG_WHY
@@ -115,16 +116,7 @@ ALL_TRUE, ALL_SECRET = (
 _FINAL = (GONE, STOPPED_NOW, ODD_NOW)  # answers that end a question without a yes or a no
 
 
-def _is_condition(claim: Claim) -> bool:
-    return (
-        condition_of(
-            Extracted(
-                claim.subject, claim.relationship, claim.object, claim.details, claim.lines,
-                claim.how,
-            )
-        )
-        is not None
-    )  # fmt: skip
+_is_condition = is_condition  # (moved to the store module, #4229 slice 4b)
 
 
 def waiting_text(count: int, *, private: bool = False) -> str:
@@ -154,7 +146,9 @@ def statement(claim: Claim) -> str:
 
 def question_text(claim: Claim) -> str:
     """The statement as a question, and who said it. A visit asks whether it happened, with its
-    session's day, never where someone is now (#4530: "last seen" goes stale, a visit stays)."""
+    session's day, never where someone is now (#4530: "last seen" goes stale, a visit stays); a
+    companion link also says what it means (#5164), since "travels with" alone leaves the DM
+    guessing."""
     by = "you said" if claim.how == HOW_DM else "a player said"
     if claim.object and place_words.is_visit(claim.relationship):
         when = (
@@ -163,7 +157,12 @@ def question_text(claim: Claim) -> str:
         details = _md(claim.details) if claim.details else ""
         asked = place_words.visit_question(_md(claim.subject), _md(claim.object), details, when)
         return f"{asked} _({by})_"
-    return f"{statement(claim)}? _({by})_"
+    means = (
+        f"\n   _{TRAVELS_WITH_MEANS[0].upper()}{TRAVELS_WITH_MEANS[1:]}._"
+        if says_travels_with(claim.relationship)
+        else ""
+    )
+    return f"{statement(claim)}? _({by})_{means}"
 
 
 def visit_day(started_at: int) -> str:
@@ -177,12 +176,19 @@ def knows(count: int) -> str:
     return "knows" if count == 1 else "know"
 
 
+def names_joined(names: list[str]) -> str:
+    """ "Cerric", "Cerric and Belleros", "Cerric, Belleros and Okthandom", escaped for Discord;
+    "nobody" for none (a stale list). Names only."""
+    shown = [_md(n) for n in names]
+    if not shown:
+        return "nobody"
+    return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
+
+
 def party_names(party: list[Entity], ids: list[str]) -> str:
-    """ "Cerric", "Cerric and Belleros", "Cerric, Belleros and Okthandom": the characters' names,
-    in the party list's order. Names only."""
+    """The characters' names, in the party list's order (`names_joined`). Names only."""
     wanted = set(ids)
-    names = [_md(e.name) for e in party if e.id in wanted]
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return names_joined([e.name for e in party if e.id in wanted])
 
 
 def knower_icon(count: int) -> str:
@@ -327,7 +333,9 @@ class ClaimsReview(_Menu):
         # around it (#3210).
         self.guild_id = guild_id
         self.page: list[Claim] = []
-        self.party: list[Entity] = []  # the confirmed player characters, for 👥 and its guess
+        self.party: list[Entity] = []  # the current party, for 👥, its guess and the line
+        # characters who left the party (and why), offered after the party in 👥 (#4537 §10)
+        self.left: list[tuple[Entity, str]] = []
         self.total = 0
         self.answered: dict[str, str] = {}
         self.undoable: dict[str, int] = {}  # claim → the batch its fact was written in
@@ -335,6 +343,8 @@ class ClaimsReview(_Menu):
         # batch). Kept when the next page comes, so the Undo is still there to press (#3624).
         self.last_bulk: list[tuple[str, int]] = []
         self.busy = False  # a bulk press is writing: a second one waits (#3624)
+        # A first meeting's "Starting feeling?" line, worked out with each page (#4229 slice 4b)
+        self.feelings: dict[str, str] = {}
 
     async def current_text(self, interaction: discord.Interaction) -> str | None:
         """A fresh page (the oldest waiting questions), or None when none are left."""
@@ -344,11 +354,23 @@ class ClaimsReview(_Menu):
         agreed = await _bot(interaction).consent.consenting(self.guild_id)
         waiting = await ClaimStore(memory).waiting(self.guild_id, self.campaign_id, opted_in=agreed)
         self.page, self.total, self.answered = waiting[:PAGE], len(waiting), {}
-        self.party = [
-            e
+        self.feelings = {}
+        try:  # (only a reminder: a failed read leaves the questions as they were)
+            if self.page:
+                self.feelings = await ClaimStore(memory).starting_feelings(
+                    self.guild_id, self.campaign_id, self.page
+                )
+        except Exception:
+            log.exception("starting feelings: read failed")
+        # (the current party, in the party list's order: #4537 rule 13.1)
+        group = await memory.party_and_others(self.guild_id, self.campaign_id)
+        members = [i for i, _ in group.party]
+        found = {
+            e.id: e
             for e in await memory.entities(self.guild_id, self.campaign_id, statuses=[CONFIRMED])
-            if e.type == "character" and e.role == PLAYER_CHARACTER
-        ]
+        }
+        self.party = [found[i] for i in members if i in found]
+        self.left = [(found[i], why) for i, (_, why) in group.left.items() if i in found]
         self.first_total = self.first_total or self.total
         self.undoable = {}
         if not self.page:
@@ -394,11 +416,16 @@ class ClaimsReview(_Menu):
         for claim in self.page:
             if claim.id in self.answered or _is_condition(claim):
                 continue
+            said: list[str] = []
             guessed = guess_for(claim, self.party)
             if guessed:
                 who = party_names(self.party, guessed)
                 icon = knower_icon(len(guessed))
-                out[claim.id] = f"{icon} DMbot thinks only {who} {knows(len(guessed))} this."
+                said.append(f"{icon} DMbot thinks only {who} {knows(len(guessed))} this.")
+            if claim.id in self.feelings:
+                said.append(self.feelings[claim.id])
+            if said:
+                out[claim.id] = "\n   ".join(said)
         return out
 
     def _render(self) -> str:
@@ -473,7 +500,12 @@ class ClaimsReview(_Menu):
         again now; nothing is written until Save."""
         campaign = await _campaign_for(interaction, self.campaign_id)
         claim = next((c for c in self.page if c.id == claim_id), None)
-        if campaign is None or claim is None or claim_id in self.answered:
+        if campaign is None:
+            return
+        if (
+            claim is None or claim_id in self.answered
+        ):  # (a stale or double press still gets an answer)
+            await _tell(interaction, "That question was already answered.")
             return
         picker = KnowersPicker(self, claim)
         await _replace(interaction, picker.text(), picker)
@@ -559,10 +591,11 @@ class ClaimsReview(_Menu):
                 if result.batch is not None:
                     self.undoable[claim_id] = result.batch
                 if knowers is not None:
-                    done = (
-                        f"{knower_icon(len(knowers))} Remembered: {saying}. "
-                        f"Known to: {party_names(self.party, knowers)}."
+                    # (who knows it, by §7's rule against the current party, #4537 slice 3a)
+                    who = party_icons.line(
+                        knowers, [(e.id, e.name) for e in self.party], escape=_md
                     )
+                    done = f"Remembered: {saying}.\n{who}"
                 elif secret:
                     done = f"{HIDE} Remembered, and kept secret from your players: {saying}."
                 else:
@@ -581,7 +614,10 @@ class ClaimsReview(_Menu):
                 await claims.reject(self.guild_id, self.campaign_id, claim_id)
                 done = f"{NO} Not remembered: {saying}. DMbot won't ask again."
         except MemoryRuleError as exc:
-            message = str(exc) or GONE
+            rule = companion_refusal(str(exc))  # (and what to press, #5164)
+            message = (
+                f"{rule} Press {NO} with its number to leave it out." if rule else str(exc) or GONE
+            )
             if message not in _FINAL:
                 await _tell(interaction, message)  # the question stays; nothing changed
                 return
@@ -614,14 +650,16 @@ class KnowersPicker(_Menu):
     def __init__(self, review: ClaimsReview, claim: Claim) -> None:
         super().__init__()
         self.review, self.claim = review, claim
-        shown = {e.id for e in review.party[: self.MAX_OPTIONS]}  # (a menu holds 25)
+        self.picks = [*review.party, *(e for e, _ in review.left)][: self.MAX_OPTIONS]
+        shown = {e.id for e in self.picks}  # (a menu holds 25: the party first, #4537 §10)
         guessed = [i for i in guess_for(claim, review.party) if i in shown]
-        self.chosen: list[str] = guessed
-        self.guessed = bool(guessed)
+        self.chosen: list[str] = list(guessed)
+        self.guess = guessed  # DMbot's own guess, kept apart from what the DM ticks
+        self.saving = False
         self.select: discord.ui.Select[Any] = discord.ui.Select(
             placeholder="Who knows it?",
             min_values=1,
-            max_values=min(len(review.party), self.MAX_OPTIONS),
+            max_values=len(self.picks),
             options=self._options(),
             row=0,
         )
@@ -631,22 +669,29 @@ class KnowersPicker(_Menu):
         self.add_item(_Button(self._back, label="Back", style=discord.ButtonStyle.secondary, row=1))
 
     def _options(self) -> list[discord.SelectOption]:
+        why = {e.id: w for e, w in self.review.left}
         return [
-            discord.SelectOption(label=e.name[:100], value=e.id, default=e.id in self.chosen)
-            for e in self.review.party[: self.MAX_OPTIONS]
-        ]
+            discord.SelectOption(
+                label=e.name[:100], value=e.id, default=e.id in self.chosen,
+                description=party_icons.left_note(why[e.id]) if e.id in why else None,
+                emoji="🚪" if e.id in why else None,
+            )
+            for e in self.picks
+        ]  # fmt: skip
 
     def text(self) -> str:
+        # (DMbot's name only goes on DMbot's guess, never on what the DM ticked)
         who = (
-            f"{knower_icon(len(self.chosen))} DMbot thinks only "
-            f"{party_names(self.review.party, self.chosen)} "
-            f"{knows(len(self.chosen))} this: it is ticked.\n"
-            if self.guessed
+            f"{knower_icon(len(self.guess))} DMbot's guess is ticked: only "
+            f"{party_names(self.review.party, self.guess)} {knows(len(self.guess))} this.\n"
+            if self.guess and sorted(self.chosen) == sorted(self.guess)
             else ""
         )
         return (
             f"{SOME} **Who knows this?** {statement(self.claim)}\n{who}"
-            "Tick the characters who know it, then Save. It happened; only they know."
+            "Tick who knows it, then press Save. Saving also marks it true, and only they will "
+            "know. "
+            "Back changes nothing."
         )
 
     async def _ticked(self, interaction: discord.Interaction) -> None:
@@ -656,10 +701,17 @@ class KnowersPicker(_Menu):
 
     async def _save(self, interaction: discord.Interaction) -> None:
         if not self.chosen:  # (the menu needs one, but a card with nothing ticked says so)
-            await _tell(interaction, "Tick at least one character who knows it, or go back.")
+            await _tell(interaction, "Tick at least one character who knows it, or press Back.")
             return
-        await _answer_first(interaction, in_place=True)  # (the write below can take a moment)
-        await self.review._decide(interaction, self.claim.id, True, knowers=self.chosen)
+        if self.saving or self.claim.id in self.review.answered:  # (a double press writes once)
+            await _tell(interaction, "That question was already answered.")
+            return
+        self.saving = True
+        try:
+            await _answer_first(interaction, in_place=True)  # (the write below can take a moment)
+            await self.review._decide(interaction, self.claim.id, True, knowers=self.chosen)
+        finally:
+            self.saving = False
         if self.claim.id in self.review.answered:
             self.stop()  # (a refusal leaves this card in place to change the ticks)
 

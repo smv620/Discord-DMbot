@@ -214,7 +214,12 @@ AUDIENCE: dict[str, str] = {
             "dm_screen.settings.LevelButton",
             "dm_screen.settings.RulesCardsButton",
             "dm_screen.settings.AskBeforeAddingButton",
+            "dm_screen.settings.MapChecksButton",  # (map checks on or off, #4670 4c-2)
+            "ui.map_checks.StopMapChecksButton",  # (the live note's one button, #4670 4c-2)
+            "ui.map_layers_note.UndoMapLayersButton",  # (a map read's private note, #4259 8a)
             "dm_screen.setting_field.KeepSettingButton",  # (the setting's guess, #4291)
+            "dm_screen.setting_field.PickButton",
+            "dm_screen.setting_field.WorldMenu",
             "dm_screen.channel_sync_ui.ChannelsMenuButton",
             "dm_screen.channel_sync_ui.ChannelsChoiceButton",
             "dm_screen.channel_sync_ui.PeopleButton",
@@ -239,8 +244,10 @@ AUDIENCE: dict[str, str] = {
             "ui.check_everything.WalkButton",  # `begin` asks `_campaign_for` first (#4192)
             "ui.family_ties.FamilyTiesButton",  # `_campaign_for` before anything is shown
             "ui.trait_questions.TraitQuestionsButton",  # the same DM check (`_dm_campaign`)
+            "ui.more_names.MoreNamesButton",  # `_dm_campaign` first (#5055 B)
             "ui.world_notes.WorldNotesButton",  # the screen asks `sees_secrets` first (#4285)
             "ui.thread_questions.ThreadQuestionsButton",  # `_dm_campaign` first (#4453)
+            "ui.secret_questions.SecretQuestionsButton",  # `_dm_campaign` first (#4524)
             "questions.board.LookAlikesButton",  # the screen it opens asks `sees_secrets`
             "questions.board.QuestionsButton",  # checks `dm_user_ids` before sending the list
             "ui.continuity.ContinuityButton",
@@ -284,6 +291,7 @@ AUDIENCE: dict[str, str] = {
             "ui.recap_audio.MakeAudioAgainButton",
             "ui.name_pass_undo.UndoNamePassButton",
             "ui.recap_lines.RecapLinesUndoButton",  # `dm_user_ids` on every press (#3298)
+            "ui.recap_lines.RecapLinesShowButton",  # the same check, then the lines (#5232)
             "ui.recap_dm.RecapButton",
             "ui.recap_hold.WriteNowButton",
             "ui.recap_share.ShareButton",
@@ -296,6 +304,28 @@ AUDIENCE: dict[str, str] = {
             "ui.story_watch.WordsButton",
             "ui.threads.ThreadListButton",
             "ui.threads.ThreadsButton",
+            # 🚪 Has left the party: why, ↩️ Back and ↩️ Undo (#4537 slice 2a)
+            "ui.party_card.WhyButton",
+            "ui.party_card.BackButton",
+            "ui.party_card.LeaveUndoButton",
+            "ui.party_tell.TellUndoButton",
+            "ui.party_card.ReturnUndoButton",
+            # A character joining the party: the join question, since when, 🧭 (#4537 slice 2b)
+            "ui.party_join.EveryoneButton",
+            "ui.party_join.PartyButton",
+            "ui.party_join.JoinUndoButton",
+            "ui.party_join.ChooseButton",
+            "ui.party_choose.PickSelect",
+            "ui.party_choose.ChooseUndoButton",
+            "ui.party_join.SinceButton",
+            "ui.party_join.FirstUndoButton",
+            "ui.party_join.JoinsOpenButton",
+            # A character who died or left: "Still in the party?" (#4537 slice 6a)
+            "ui.party_leave.LeftButton",
+            "ui.party_leave.StaysButton",
+            "ui.party_leave.LaterButton",
+            "ui.party_leave.StayingUndoButton",
+            "ui.party_leave.LeavesOpenButton",
         ],
         DM,
     ),

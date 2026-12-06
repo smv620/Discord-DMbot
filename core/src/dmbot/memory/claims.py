@@ -13,19 +13,25 @@ the numbers show how often, but it is never asked about and never a fact.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
+
+import psycopg
 
 from dmbot.memory import (
     descriptions,
     evidence,
+    first_feeling,
     forget_readings,
     graph_review,
+    join_questions,
     kin,
     knowers,
     knows_how,
@@ -34,11 +40,21 @@ from dmbot.memory import (
     place_words,
     reputation_words,
     scenes,
+    trace_note,
     unique_item,
     who_answers,
 )
 from dmbot.memory import unnamed as unnamed_mod
-from dmbot.memory._changes import ALIASES, CLAIMS, ENTITIES, RELATIONS, STATES, Changes
+from dmbot.memory._changes import (
+    ALIASES,
+    ATTITUDES,
+    CLAIMS,
+    ENTITIES,
+    RELATIONS,
+    RULE_LINKS,
+    STATES,
+    Changes,
+)
 from dmbot.memory.clues import KNOWS as KNOWS_PREDICATE
 from dmbot.memory.list_names import split_list
 from dmbot.memory.models import (
@@ -50,11 +66,13 @@ from dmbot.memory.models import (
     CONFIRMED,
     DETAIL_MAX,
     DM,
+    HOW_DM,
     HOW_PLAN,
     HOWS,
     NAME_MAX,
     PLAYER_CHARACTER,
     PROPOSED,
+    SPECIES,
     Flag,
     MemoryRuleError,
     clean_text,
@@ -62,6 +80,7 @@ from dmbot.memory.models import (
     new_id,
 )
 from dmbot.memory.ontology import (
+    CORE_PREDICATES,
     FALLBACK_PREDICATE,
     REASON_BETWEEN,
     SYNONYMS,
@@ -81,9 +100,9 @@ from dmbot.memory.ontology import (
 from dmbot.memory.store import (
     TRAVELS_WITH,
     MemoryStore,
-    _companion_problem,
     _load_ontology,
     _new_alias,
+    companion_order,
     learnable_in_scene,
     live_between,
     record_name_session,
@@ -145,16 +164,16 @@ NOT_A_NAME_REASON = "a number, time, address or plain word in it is no name"  # 
 SECRET_NAME_REASON = "a name in it is one only the DM may use"
 NAME_FIRST = "Say what the new name is first (in Check new names)."
 # The DM's 👥 Some know (#4534): refused in plain words, nothing written, never quietly different.
-SOME_KNOW_NONE = "Tick at least one character who knows it, or use 🤫 for nobody."
-SOME_KNOW_WHO = "Only characters in this campaign can be ticked."
-SOME_KNOW_STATE = "A state (like 'is dead') has no audience: choose ✅ or ❌."
-SOME_KNOW_SHOWN = (
-    "Your players can already see this. Use 👁️ Who knows this? on the connection to change who "
-    "knows it."
+SOME_KNOW_NONE = (
+    "Tick at least one character who knows it. To keep it from everyone, use 🤫 instead."
+)
+SOME_KNOW_WHO = "That character isn't in this campaign. Go Back and pick again."
+SOME_KNOW_STATE = (
+    "Facts like 'is dead' are for everyone, so you can't pick who knows. Press ✅ or ❌."
 )
 SOME_KNOW_HIDDEN = (
-    "A name in it, or the connection itself, is hidden from your players, so choosing who knows "
-    "it can't work yet. Use 🤫 to keep it secret, or show the name first."
+    "Can't pick who knows this yet: a name in it is hidden from your players. Press 🤫 to keep it "
+    "secret, or show that name first (open the name, then 👁️ Who knows this?), then try again."
 )
 # A claim whose name was past the session's limit is kept, waiting for its name to be proposed in
 # a later session (#1367). It is a proposed claim with this as its `reason`, which no claim that
@@ -274,6 +293,9 @@ class Proposed:
     # About how names were said (#3634), counts only:
     rules_dropped: int = 0  # a claim about a kind of creature the rules hold: not kept
     tidied: int = 0  # claims with a name that lost a leading "a"/"an" or a bracketed note
+    # New names said in this read that were past the session's limit (#5055 A), each once and not
+    # those already held from an earlier read: they wait for a later session. Counts only.
+    names_over_cap: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,15 +445,19 @@ def _phrase(text: str) -> str:
 def resolve_relationship(onto: Ontology, text: str) -> tuple[PredicateTerm, bool] | None:
     """The relationship a phrase means and whether it is said from the object's side
     ("owned by"): its key, a synonym of a core one, or its words. None: not one DMbot has."""
+    from dmbot.memory.thread_clues import DM_ONLY_PREDICATES
+
     phrase = _phrase(text)
     if not phrase:
         return None
+    # (a clue's tie to a thread is the DM's alone, never read from a text, #4624: a reader's
+    # "is a clue to" falls back to the catch-all, its own words kept)
     for key in (phrase, SYNONYMS.get(phrase, "")):
         term = onto.predicates.get(key)
-        if term is not None and term.status == "active":
+        if term is not None and term.status == "active" and key not in DM_ONLY_PREDICATES:
             return term, False
     for term in onto.predicates.values():
-        if term.status != "active":
+        if term.status != "active" or term.key in DM_ONLY_PREDICATES:
             continue
         if phrase in {_phrase(term.label)} | {_phrase(s) for s in term.synonyms}:
             return term, False
@@ -444,6 +470,14 @@ def resolve_relationship(onto: Ontology, text: str) -> tuple[PredicateTerm, bool
 # friend, ally and enemy relationships are read as `knows` with the word they always meant.
 _FILLER = frozenset({"is", "are", "was", "were", "a", "an", "the"})
 _OLD_FEELING = {"ally_of": reputation_words.FRIENDLY, "enemy_of": reputation_words.HOSTILE}
+
+
+def is_condition(claim: Claim) -> bool:
+    """Whether a stored claim is a state ("is dead") rather than a connection between two."""
+    wording = Extracted(
+        claim.subject, claim.relationship, claim.object, claim.details, claim.lines, claim.how
+    )
+    return condition_of(wording) is not None
 
 
 def feeling_of(
@@ -693,6 +727,40 @@ def _entry_of(names: Names, words: str, picked: str | None) -> tuple[str, str] |
     return names.one(words)
 
 
+def _ends(names: Names, end: tuple[str, str]) -> dict[str, Any]:
+    """One end of a companion link as the store's check reads it (#3176, #5164)."""
+    return {
+        "type": end[1],
+        "role": names.roles.get(end[0], (None, None))[0],
+        "party": end[0] in names.parties,
+    }
+
+
+def turned_companion(
+    claim: Extracted, reason: str, judged: Callable[[Extracted], str]
+) -> tuple[Extracted, str]:
+    """A companion link said the wrong way round ("Cerric travels with Rook", Cerric the player
+    character) is asked the right way round, when that way passes every rule (#5164); any other
+    claim is as it was, with its reason."""
+    if reason != TRAVELS_REASON:
+        return claim, reason
+    turned = replace(claim, subject=claim.object, object=claim.subject)
+    return (turned, "") if judged(turned) == "" else (claim, reason)
+
+
+def says_travels_with(text: str) -> bool:
+    """Whether a claim's words are a companion link, either way round ("travels with", "is
+    joined by"), so its card can say what that means (#5164)."""
+    phrase = _phrase(text)
+    if not phrase:
+        return False
+    if phrase == TRAVELS_WITH or SYNONYMS.get(phrase) == TRAVELS_WITH:
+        return True
+    term = next(p for p in CORE_PREDICATES if p.key == TRAVELS_WITH)
+    words = {_phrase(term.label), *(_phrase(s) for s in term.synonyms)}
+    return phrase in words or (bool(term.inverse_label) and phrase == _phrase(term.inverse_label))
+
+
 def judge(    claim: Extracted, onto: Ontology, names: Names, speakers: Sequence[int | None],
     opted_in: Collection[int], tally: Tally | None = None, dms: Collection[int] = (),
 ) -> str:  # fmt: skip
@@ -749,19 +817,10 @@ def judge(    claim: Extracted, onto: Ontology, names: Names, speakers: Sequence
     s_kind, o_kind = (other[1], who[1]) if said_from_object else (who[1], other[1])
     if term.key == TRAVELS_WITH:
         # The store refuses a companion link whose ends are wrong (#3176), so the DM is never
-        # asked a question whose "yes" it would turn down. The reader is a session reader.
+        # asked a question whose "yes" it would turn down (#5164: the one shared check). A pair
+        # said the wrong way round is turned by the caller (`turned_companion`), never here.
         first, second = (other, who) if said_from_object else (who, other)
-        problem = _companion_problem(
-            {"type": first[1], "role": names.roles.get(first[0], (None, None))[0]},
-            {
-                "type": second[1],
-                "role": names.roles.get(second[0], (None, None))[0],
-                "source": names.sources.get(second[0], ""),
-                "party": second[0] in names.parties,
-            },
-            EXTRACTOR,
-        )
-        if problem is not None:
+        if companion_order(_ends(names, first), _ends(names, second), EXTRACTOR) is not False:
             return TRAVELS_REASON
     if term.subject_types and not onto.is_any(s_kind, term.subject_types):
         return f"{term.label} doesn't fit those two"
@@ -1020,6 +1079,15 @@ def which_choices(
     return out
 
 
+async def _narrow_to(w: Changes, relation_id: str, characters: Sequence[str]) -> int:
+    """The DM's 👥 pick on a connection the players already see (#4534, #4524): it is held back
+    now and exactly these characters know it, in the claim's own change, so one Undo gives it back
+    to everyone. The pick is the DM's own choice, so the guard lets it through (the write is made
+    with `dm_chose_secret`). Returns how many know it now. The picker offers the party's
+    characters only, so an NPC who knows it keeps knowing (`players_only`, #3197, #4977)."""
+    return len(await knowers.set_connection_knowers(w, relation_id, characters, players_only=True))
+
+
 async def _learn_in_scene(w: Changes, relation_id: str, characters: Sequence[str]) -> int:
     """Each character of the group that was in the scene learns the connection (#2996 slice 2a),
     in the claim's own change, so one Undo takes it back. A character the store refuses (gone
@@ -1032,6 +1100,74 @@ async def _learn_in_scene(w: Changes, relation_id: str, characters: Sequence[str
         except MemoryRuleError:
             continue
     return learned
+
+
+def feeling_pairs(
+    onto: Ontology,
+    claims: Sequence[Claim],
+    entities: Sequence[Mapping[str, Any]],
+    aliases: Sequence[Mapping[str, Any]],
+) -> dict[str, tuple[str, str]]:
+    """The two entries of each question that says how two characters feel (#4229 slice 4b), by
+    claim id. Pure. A question whose names no longer mean one entry each, whose two ends are the
+    same entry, or that is not a feeling between two characters, is left out."""
+    names = names_of(entities, aliases)
+    pairs: dict[str, tuple[str, str]] = {}
+    for claim in claims:
+        if is_condition(claim):
+            continue
+        a = _entry_of(names, claim.subject, claim.subject_picked)
+        b = _entry_of(names, claim.object, claim.object_picked)
+        if isinstance(a, str) or isinstance(b, str) or a[0] == b[0]:
+            continue
+        if feeling_of(onto, claim.relationship, claim.details, (a[1], b[1])) is None:
+            continue
+        pairs[claim.id] = (a[0], b[0])
+    return pairs
+
+
+def feeling_lines(
+    pairs: Mapping[str, tuple[str, str]],
+    entities: Sequence[Mapping[str, Any]],
+    relations: Sequence[Mapping[str, Any]],
+    homes: Sequence[Mapping[str, Any]],
+    species: Sequence[Mapping[str, Any]],
+) -> dict[str, str]:
+    """The reminder line for each pair that has never met (`first_feeling.line`), by claim id.
+    Pure: `relations` are the confirmed connections touching the pairs' entries (ended ones too:
+    two once connected have met; only live ones are homes), `homes` the DM's open, confirmed
+    feelings held by an entry (`toward_id` or `toward_lineage`), `species` the entries' lineage
+    links, oldest first."""
+    out: dict[str, str] = {}
+    ties: dict[str, list[first_feeling.Tie]] = {}
+    met: set[frozenset[str]] = set()
+    for r in relations:
+        s_id, o_id = str(r["subject_id"]), str(r["object_id"])
+        met.add(frozenset((s_id, o_id)))
+        if r["to_session_at"] is not None:
+            continue
+        ties.setdefault(s_id, []).append(
+            first_feeling.Tie(str(r["predicate"]), o_id, str(r["detail"] or ""))
+        )
+    lineages: dict[str, str] = {}
+    for r in species:
+        lineages.setdefault(str(r["entity_id"]), first_feeling.lineage_key(str(r["name"])))
+    kept = [
+        first_feeling.Kept(
+            str(r["holder_id"]), str(r["toward_id"] or ""), str(r["toward_lineage"] or ""),
+            float(r["score"]),
+        )
+        for r in homes
+        if r["toward_id"] is not None or r["toward_lineage"] is not None
+    ]  # fmt: skip
+    shown = {str(e["id"]): str(e["name"]) for e in entities if e["status"] == CONFIRMED}
+    for claim_id, (a, b) in pairs.items():
+        if frozenset((a, b)) in met:  # (not a first meeting: they're already connected)
+            continue
+        said = first_feeling.line(a, b, ties, lineages, kept, shown)
+        if said:
+            out[claim_id] = said
+    return out
 
 
 class ClaimStore:
@@ -1149,9 +1285,32 @@ class ClaimStore:
                     lines_by_name.setdefault(name_key(n), set()).update(r["lines"])
             if lists:
                 logger.info("name lists split: %d", lists)  # a count, never a name
+
+            tracing = trace_note.active()
+
+            def traced(names_in: Sequence[str], why: str, rule: str = "") -> None:
+                """Where the story reader's own new names ended (#5123, dev tools: nothing unless
+                a trace is being collected). Only from claims whose speakers are all recorded:
+                `judge` checks consent first, so a stopped speaker's names never get here. A
+                person at the table (`skip`) is never written, as the session's trace never
+                writes one (#5107)."""
+                for n in names_in:
+                    if name_key(n) not in skip:
+                        trace_note.note(" ".join(n.split()), why, rule)
+
+            def traced_rest(names_in: Sequence[str], hit: Sequence[str], rule: str) -> None:
+                """The claim's other new names, which go with it (`why`: the rule)."""
+                traced([n for n in names_in if n not in hit], trace_note.CLAIM_DROPPED, rule)
+
             for claim in claims:  # (the limit was applied once, before the lists were split)
                 reason = judged(claim)
+                claim, reason = turned_companion(claim, reason, judged)
                 unknown: list[str] = []
+                if tracing and reason and reason not in (UNKNOWN_NAME_REASON, NO_SPEAKER_REASON,
+                                                         STOPPED_REASON):  # fmt: skip
+                    # (a claim dropped by a rule takes its new names with it, unless another
+                    # claim keeps them: a later row says so)
+                    traced(_unknown_names(claim, names), trace_note.CLAIM_DROPPED, reason)
                 # A pronoun is a name only where a cited line plainly says so ("My name is We").
                 cued = not_names.cued_in("\n".join((said or {}).get(r, "") for r in claim.lines))
                 if reason == UNKNOWN_NAME_REASON:
@@ -1160,10 +1319,20 @@ class ClaimStore:
                         unknown = []  # dropped below with its reason, not kept waiting
                     elif any(name_key(n) in refused_names for n in unknown):
                         reason = NAME_REJECTED_REASON
+                        if tracing:
+                            hit = [n for n in unknown if name_key(n) in refused_names]
+                            traced(hit, trace_note.DM_SAID_NO)
+                            traced_rest(unknown, hit, reason)
                         unknown = []  # never made into an entry again
                     elif any(name_key(n) in skip for n in unknown):
+                        if tracing:  # (the person at the table is never written)
+                            traced_rest(unknown, [], UNKNOWN_NAME_REASON)
                         unknown = []  # a person at the table: not a story name
                     elif not all(not_names.allowed(n, cued) for n in unknown):
+                        if tracing:
+                            hit = [n for n in unknown if not not_names.allowed(n, cued)]
+                            traced(hit, trace_note.ORDINARY)
+                            traced_rest(unknown, hit, UNKNOWN_NAME_REASON)
                         unknown = []  # a pronoun ("he", "we"): never made into a name (#2358)
                     elif any(
                         kinds := [
@@ -1183,14 +1352,29 @@ class ClaimStore:
                         for k in kinds:
                             if k:
                                 not_a_name[k] += 1
+                        if tracing:
+                            for n, k in zip(unknown, kinds, strict=True):
+                                # (a common noun is a plain word; any other kind is a shape:
+                                # a number, measure, time or address)
+                                if k:
+                                    plain = k == "common_noun"
+                                    traced([n], trace_note.ORDINARY if plain else trace_note.SHAPE)
+                            traced_rest(unknown, [n for n, k in zip(unknown, kinds, strict=True)
+                                                  if k], NOT_A_NAME_REASON)  # fmt: skip
                         reason = NOT_A_NAME_REASON
                         unknown = []
                     elif any(_a_kind_of_creature(n) for n in unknown):
+                        if tracing:
+                            hit = [n for n in unknown if _a_kind_of_creature(n)]
+                            traced(hit, trace_note.RULES)
+                            traced_rest(unknown, hit, RULES_REASON)
                         reason, unknown = RULES_REASON, []
                         rules_dropped += 1
                     elif _generic_items(onto, claim, unknown, said or {}):
                         # A new item that is clearly everyday gear is not made into an entry, so
                         # its claim goes with it (#3373): no owns, carries or kept-in is stored.
+                        if tracing:
+                            traced(unknown, trace_note.ITEM)
                         reason, unknown = ITEM_REASON, []
                     elif any(descriptions.is_described(n) for n in unknown):
                         # A person the story describes but never names ("the woman") is never
@@ -1201,6 +1385,9 @@ class ClaimStore:
                         # end beside a new name: the name goes to the names to check, and the
                         # claim waits on it like any claim with a new name.
                         named = [n for n in unknown if not descriptions.is_described(n)]
+                        if tracing:
+                            traced([n for n in unknown if descriptions.is_described(n)],
+                                   trace_note.DESCRIBED)  # fmt: skip
                         if condition_of(claim) is None and name_key(claim.subject) == name_key(
                             claim.object
                         ):
@@ -1276,6 +1463,16 @@ class ClaimStore:
             chosen_new, left_new = link.most_mentioned(
                 others, max(0, new_names - len(chosen_old) - len(for_players))
             )
+            # (#5055 A) the new names left past the limit, each once: a name already held from an
+            # earlier read is not counted again
+            held_before = set(old_mentions)
+            past = {m for m in others if m not in chosen_new and m not in held_before}
+            over_cap = len(past)
+            if tracing:  # (they wait for the next session's read, their claims held)
+                traced(
+                    [n for _, _, unknown in work for n in unknown if name_key(n) in past],
+                    trace_note.OVER_CAP,
+                )
             chosen_new = [*for_players, *chosen_new]
             chosen = [*chosen_old, *chosen_new]
             left = bool(left_old or left_new)
@@ -1294,6 +1491,13 @@ class ClaimStore:
                     continue
                 holders = [int(x) for x in r["speaker_ids"]]
                 reason = judge(kept, onto, names, holders, opted_in, tally, dms)
+                turned, reason = turned_companion(
+                    kept, reason, partial(judge, onto=onto, names=names, speakers=holders,
+                                          opted_in=opted_in, tally=None, dms=dms),
+                )  # fmt: skip
+                if turned is not kept:  # (named the wrong way round, asked turned: #5164)
+                    swap = {"subject": turned.subject, "object": turned.object}
+                    await w.update(CLAIMS, r["id"], swap)
                 if described_left and reason == UNKNOWN_NAME_REASON:
                     # its new name is made and the rest is described: asked now, and Keep makes
                     # the person (#3736), under the same per-session cap as this session's own
@@ -1343,6 +1547,8 @@ class ClaimStore:
                             ))  # fmt: skip
                         continue
                     reason = judged(claim)
+                    # (a hireling is often a new name: the turn waits until it is made, #5164)
+                    claim, reason = turned_companion(claim, reason, judged)
                     if reason == UNKNOWN_NAME_REASON and _only_described_unknown(claim, names):
                         reason = DESCRIBED_REASON  # (its new name is made: the rest is described)
                 key = _repeat_key(
@@ -1439,6 +1645,7 @@ class ClaimStore:
             described_dropped,
             rules_dropped,
             tidied,
+            over_cap,
         )
 
     @staticmethod
@@ -1532,6 +1739,8 @@ class ClaimStore:
                 try:
                     check_named(kind, name)
                 except MemoryRuleError:
+                    for key in group:  # (#5123, dev tools: each spelling it was heard as)
+                        trace_note.note(" ".join(spelling[key].split()), trace_note.STORE_REFUSED)
                     continue  # not a name DMbot can keep: its claims fail the name rules
                 row = await w.insert(
                     ENTITIES,
@@ -1556,17 +1765,24 @@ class ClaimStore:
                 home = str(row["id"])
                 waiting_keys[lead] = home
                 made.append(name)
+                trace_note.note(name, trace_note.STORED)  # (#5123: a name to check, for the DM)
             for key in group:
                 if key in waiting_keys:
                     continue  # the entry's own name, or a spelling it already has
                 try:
                     text = clean_text(spelling[key])
                 except MemoryRuleError:
+                    trace_note.note(" ".join(spelling[key].split()), trace_note.STORE_REFUSED)
                     continue
                 extra = _new_alias(w, home, text, "misheard", PROPOSED, False, None)
                 aliases.append(await w.insert(ALIASES, extra))
                 waiting_keys[key] = home
                 joined += 0 if fresh else 1
+                # (#5123: another spelling of a name the DM is asked about, `why` that name: the
+                # entry it joined, made now or already waiting from an earlier read)
+                if trace_note.active():
+                    into = next((str(e["name"]) for e in entities if str(e["id"]) == home), lead)
+                    trace_note.note(text, trace_note.FOLDED, into)
         return made, joined
 
     async def purge_stopped(
@@ -1743,6 +1959,45 @@ class ClaimStore:
         found = ready[:limit]  # the limit is after the split: waiting ones can't hide ready ones
         found.sort(key=lambda c: name_key(c.subject))  # stable: oldest first within a name
         return found
+
+    async def starting_feelings(
+        self, guild_id: int, campaign_id: str, claims: Sequence[Claim]
+    ) -> dict[str, str]:
+        """The "Starting feeling?" line for each question that would be the first `knows`
+        between two characters (#4229 slice 4b): worked out now, never stored, from the DM's
+        kept feelings only (`first_feeling`). A question whose names no longer mean one entry
+        each, or whose two already have a connection, gets none. The two pure steps
+        (`feeling_pairs`, `feeling_lines`) are the website's too (#4942)."""
+        if not claims:
+            return {}
+        async with self._store._read(guild_id, campaign_id) as scope:
+            onto = await _load_ontology(scope)
+            entities = await scope.select(
+                ENTITIES, " AND status IN ('proposed', 'confirmed') AND type <> 'person'"
+            )
+            aliases = await scope.select(ALIASES, " AND status <> 'rejected'")
+            pairs = feeling_pairs(onto, claims, entities, aliases)
+            if not pairs:
+                return {}
+            ids = sorted({i for pair in pairs.values() for i in pair})
+            # (every confirmed connection, ended ones too: two once connected have met; only the
+            # live ones are homes)
+            rows = await scope.select(
+                RELATIONS,
+                " AND status = %s AND (subject_id = ANY(%s) OR object_id = ANY(%s))",
+                [CONFIRMED, ids, ids],
+            )
+            holders = sorted({str(r["object_id"]) for r in rows if r["to_session_at"] is None})
+            homes = await scope.select(
+                ATTITUDES,
+                " AND status = 'confirmed' AND closed_at IS NULL AND holder_id = ANY(%s)",
+                [holders],
+            )
+            species = await scope.select(
+                RULE_LINKS, " AND entity_id = ANY(%s) AND kind = %s ORDER BY created_at, id",
+                [ids, SPECIES],
+            )  # fmt: skip
+        return feeling_lines(pairs, entities, rows, homes, species)
 
     @staticmethod
     def _split(
@@ -1967,7 +2222,9 @@ class ClaimStore:
             private_scene_store,
             reveal_proposals,
             secret_questions,
+            thread_progress,
             thread_suggestions,
+            trait_offers,
         )
 
         async with self._store._db.guild(guild_id) as conn:
@@ -1980,6 +2237,10 @@ class ClaimStore:
             readings += await deed_proposals.forget(conn, guild_id, user_id)
             readings += await reveal_proposals.forget(conn, guild_id, user_id)  # (#2996)
             readings += await met_store.forget_speaker(conn, guild_id, user_id)  # (#3172 slice 5)
+            # (the language questions heard in their lines, #4745)
+            readings += await trait_offers.forget_speaker(conn, guild_id, user_id)
+            # (the goodbye questions heard in their lines, #4537 slice 6b, 0574)
+            readings += await join_questions.forget_speaker(conn, guild_id, user_id)
             # (the private scenes they spoke in, #2996 rule 5)
             readings += await private_scene_store.forget_speaker(conn, guild_id, user_id)
             readings += await scenes.forget(conn, guild_id, user_id)
@@ -1989,6 +2250,8 @@ class ClaimStore:
             readings += await secret_questions.forget(conn, guild_id, user_id)
             # (the story threads read from a session that quote them, #4522)
             readings += await thread_suggestions.forget(conn, guild_id, user_id)
+            # (the progress on story threads read from a session that quotes them, #4522 5b)
+            readings += await thread_progress.forget(conn, guild_id, user_id)
             answers = await who_answers.forget(conn, guild_id, user_id)
             cur = await conn.execute(
                 "DELETE FROM memory_claims WHERE guild_id = %s AND %s = ANY(speaker_ids)"
@@ -2156,12 +2419,122 @@ class ClaimStore:
                 await w.delete(CLAIMS, claim_id)
                 await evidence.placeholder_claims(w.conn, guild_id, [claim_id])  # (#2662)
             raise MemoryRuleError(STOPPED_NOW)
-        async with self._store._read(guild_id, campaign_id) as scope:
-            onto = await _load_ontology(scope)
-            entities = await scope.select(
-                ENTITIES, " AND status IN ('proposed', 'confirmed') AND type <> 'person'"
+        # One transaction (#1301): the question is taken, the fact written and the claim told
+        # which fact it became, or none of it happens (`_confirm_in`). The campaign's write lock
+        # is held, so a second press waits and then finds the question gone.
+        # (the DM's 👥 pick may narrow a connection the players already see: that is the DM's own
+        # choice, so the guard of #4524 lets it through, #4534)
+        async with self._store._write(
+            guild_id, campaign_id, DM, dm_chose_secret=picked is not None
+        ) as w:
+            return await self._confirm_in(w, claim, secret=secret, picked=picked, before=before)
+
+    async def keep_dm_claims_in(self, w: Changes, entity_ids: Collection[str]) -> int:
+        """The DM's own words about names, kept once the names are (#4636, part 2, the owner's
+        "stop asking the obvious"; Supervisor's ruling): inside the write that keeps `entity_ids`
+        (`MemoryStore.confirm_entity`, `confirm_kinds`), each waiting claim about one of them is
+        kept, through `_confirm_in` and every rule it runs, when all hold:
+        - it is stated, not a reading, and the DM's (`dm_said`), never a player's or a plan;
+        - every line it cites was spoken by one of the campaign's DMs (read from `campaign_dms`
+          here, never trusting the reader's label);
+        - everyone it cites may still be recorded, read again inside this write;
+        - its other end is kept too (`_confirm_in` refuses one still waiting).
+        Each is kept in its own savepoint: one the rules refuse leaves nothing and stays a question.
+        Its batch is the names' own, so one Undo takes the names and these back together
+        (`MemoryStore.undo` asks them again). A described person's claim (it makes a person) stays
+        a question. A few statements for any number of names when nothing waits (#580). How many
+        were kept."""
+        from dmbot.consent import still_recorded
+
+        ids = set(entity_ids)
+        if not ids:
+            return 0
+        rows = await w.select(CLAIMS, " AND status = %s AND how = %s", [CLAIM_PROPOSED, HOW_DM])
+        if not rows:
+            return 0
+        cur = await w.conn.execute(
+            "SELECT user_id FROM campaign_dms WHERE guild_id = %s AND campaign_id = %s",
+            (w.guild_id, w.campaign_id),
+        )
+        dms = {int(r["user_id"]) for r in await cur.fetchall()}
+        if not dms:
+            return 0
+        keys = {
+            name_key(str(a["text"]))
+            for a in await w.select(
+                ALIASES, " AND entity_id = ANY(%s) AND status <> 'rejected'", [list(ids)]
             )
-            aliases = await scope.select(ALIASES, " AND status <> 'rejected'")
+        }
+        ready: list[Claim] = []
+        for row in rows:
+            claim = claim_of(row)
+            about = bool({claim.subject_picked, claim.object_picked} & ids) or bool(
+                {name_key(claim.subject), name_key(claim.object)} & keys
+            )
+            if (
+                not about
+                or claim.reading is not None
+                # (a name still waiting, a described person, or one that could be two entries:
+                # the DM's own answer is needed, DMbot never guesses which one)
+                or claim.reason in (WAITING_NAME_REASON, DESCRIBED_REASON, UNPLACED_REASON)
+                or not claim.speaker_ids
+                or not set(claim.speaker_ids) <= dms
+            ):
+                continue
+            wording = Extracted(
+                claim.subject, claim.relationship, claim.object, claim.details, claim.lines,
+                claim.how,
+            )  # fmt: skip
+            if not injection_like(wording):
+                ready.append(claim)
+        if not ready:
+            return 0
+        # (consent read once for everyone cited, inside this write)
+        allowed = await still_recorded(
+            w.conn, w.guild_id, w.campaign_id, sorted({s for c in ready for s in c.speaker_ids})
+        )
+        kept = 0
+        for claim in ready:
+            if not set(claim.speaker_ids) <= allowed:
+                continue  # (someone stopped: the sweep deletes it, never kept here)
+            saved = _held(w)
+            try:
+                async with w.conn.transaction():  # (a savepoint: a refusal leaves nothing)
+                    await self._confirm_in(w, claim)
+                kept += 1
+            except (MemoryRuleError, psycopg.Error) as exc:
+                # (the savepoint took back the rows; what the write holds in memory goes back too,
+                # so the name's keep and the next claim never build on a rolled-back row. A
+                # database error in one claim leaves it a question, never fails the DM's keep.)
+                _restore(w, saved)
+                if not isinstance(exc, MemoryRuleError):
+                    logger.warning("a DM claim was not kept with its name (%s)", type(exc).__name__)
+        return kept
+
+    async def _confirm_in(
+        self,
+        w: Changes,
+        claim: Claim,
+        *,
+        secret: bool = False,
+        picked: list[str] | None = None,
+        before: Callable[[Changes], Awaitable[None]] | None = None,
+    ) -> Confirmed:
+        """`confirm`'s work inside a write the caller holds (#4636: a name's keep keeps the DM's
+        own claims about it in its own change): the names are read and each end asked again
+        against what is known now, then the fact is written and the claim told which fact it
+        became. Most refusals raise before anything is written; one that comes after (a connection
+        rule) leaves the caller to roll back, as `keep_dm_claims_in` does with a savepoint. The
+        caller has made the checks that come before (a reading, a plan, an odd claim, consent)."""
+        claim_id = claim.id
+        wording = Extracted(
+            claim.subject, claim.relationship, claim.object, claim.details, claim.lines, claim.how
+        )
+        onto = await _load_ontology(w)
+        entities = await w.select(
+            ENTITIES, " AND status IN ('proposed', 'confirmed') AND type <> 'person'"
+        )
+        aliases = await w.select(ALIASES, " AND status <> 'rejected'")
         names = names_of(entities, aliases)
         described: list[str] = []
         if claim.reason == DESCRIBED_REASON:
@@ -2195,133 +2568,146 @@ class ClaimStore:
             resolved = place_relationship(
                 onto, claim.relationship, who[1], other[1], details=claim.details or ""
             )
-        # One transaction (#1301): the question is taken, the fact written and the claim told
-        # which fact it became, or none of it happens. The campaign's write lock is held, so a
-        # second press waits and then finds the question gone. A fact the rules refuse rolls
-        # the whole thing back and leaves the question waiting. The check at the top of
-        # `confirm` is only an early exit: this one, under the lock, is the one that counts.
-        async with self._store._write(guild_id, campaign_id, DM) as w:
-            current = await w.get(CLAIMS, claim_id)
-            if (
-                current is None
-                or current["status"] != CLAIM_PROPOSED
-                or current["reason"] == WAITING_NAME_REASON
-            ):
-                raise MemoryRuleError(GONE)
-            made: dict[str, tuple[str, str]] = {}  # stand-in -> the person, made or found
-            for i, end in enumerate(described):
-                kind = _unnamed_kind(end)  # (a person, or a particular group, #3736)
-                person_id = await self._same_session_person(w, claim, end, kind)
-                if person_id is None:
-                    added = await self._store._add_unnamed_in(
-                        w, end, None, "", None, seen_at=claim.session_started_at, kind=kind
-                    )
-                    person_id = added.entity.id
-                person = await w.update(ENTITIES, person_id, {"status": CONFIRMED})
-                made[f"{NEW_PERSON}:{i}"] = (str(person["id"]), kind)
-            who = made.get(who[0], who)
-            if other and not isinstance(other, str):
-                other = made.get(other[0], other)
-            if before is not None:
-                await before(w)
-            if (
-                picked is not None
-            ):  # each a confirmed, unmerged character of this campaign: a player
-                # character or an NPC with a point of view (`knowers.learn` gives an NPC its own)
-                real = await w.select(
-                    ENTITIES,
-                    " AND id = ANY(%s) AND status = %s AND type = 'character'"
-                    " AND merged_into IS NULL",
-                    [picked, CONFIRMED],
+        # (the check at the top of `confirm` is only an early exit: this one, under the write
+        # lock, is the one that counts; a fact the rules refuse leaves the question waiting)
+        current = await w.get(CLAIMS, claim_id)
+        if (
+            current is None
+            or current["status"] != CLAIM_PROPOSED
+            or current["reason"] == WAITING_NAME_REASON
+        ):
+            raise MemoryRuleError(GONE)
+        made: dict[str, tuple[str, str]] = {}  # stand-in -> the person, made or found
+        for i, end in enumerate(described):
+            kind = _unnamed_kind(end)  # (a person, or a particular group, #3736)
+            person_id = await self._same_session_person(w, claim, end, kind)
+            if person_id is None:
+                added = await self._store._add_unnamed_in(
+                    w, end, None, "", None, seen_at=claim.session_started_at, kind=kind
                 )
-                if len(real) != len(picked):
-                    raise MemoryRuleError(SOME_KNOW_WHO)
-            shown = held = split = False
-            scene = 0
-            if condition is not None:
-                state, flags = await self._store.set_condition_in(
-                    w, who[0], condition, claim.session_started_at
-                )
-                fact_id = who[0] if state is None else state.id
-            else:
-                assert resolved is not None and not isinstance(other, str)
-                term, from_object, label = resolved
-                subject_id, object_id = (other[0], who[0]) if from_object else (who[0], other[0])
-                # A claim the reader could only file under the catch-all, between two entries the
-                # story already holds a connection back for, may be that connection in other
-                # words: it is written held back too, never shown beside it (#3975). The DM
-                # decides when to show it; DMbot never guesses which one it means.
-                live = await live_between(w, subject_id, object_id)
-                hold = term.key == FALLBACK_PREDICATE and any(live.values())
-                # On the catch-all, the words it was said in are the fact's label and nothing
-                # else: the card sets `detail` between the two names, so side notes can't go there.
-                subject_kind = other[1] if from_object else who[1]
-                # Who was in the scene, when the game clock had the party split (#2996 rule 1),
-                # read BEFORE the write: a connection said in one group's scene is written held
-                # back from the start, so nothing a shown row sets off (a "met" upgrade, an item's
-                # whereabouts ended) reaches the other group (the reviewer).
-                in_scene = (
-                    tuple(picked)  # the DM's own pick, over any guess (#4534)
-                    if picked is not None
-                    else await split_scene(
-                        w, claim.session_started_at, claim.lines, claim.speaker_ids
-                    )
-                    if not secret and not hold
-                    else None
-                )
-                numbers = [int(n) for n in claim.lines if str(n).isdigit()]
-                w.said_line = (  # (to order this claim's visit, #4530; cleared right after)
-                    (claim.session_started_at, min(numbers))
-                    if numbers and claim.session_started_at is not None
-                    else None
-                )
-                try:
-                    relation, flags = await self._store.add_relation_in(
-                        w, subject_id, term.key, object_id, confidence=1.0, status=CONFIRMED,
-                        detail=label or self._detail(term.key, claim, subject_kind),
-                        from_session_at=claim.session_started_at,
-                        secret=secret,
-                        unrevealed=hold or in_scene is not None,
-                        # whether they've met, from the reader's own words for it (#3881)
-                        knows_how=knows_how.how_from(
-                            claim.relationship, claim.details, a=claim.subject, b=claim.object
-                        )
-                        if term.key == KNOWS_PREDICATE
-                        else "",
-                    )  # fmt: skip
-                finally:
-                    w.said_line = None
-                fact_id = relation.id
-                if relation.id in live:
-                    if not live[relation.id]:  # (False: it is already shown to the players)
-                        if picked is not None:
-                            raise MemoryRuleError(SOME_KNOW_SHOWN)  # never quietly left shown
-                        in_scene = None  # (one already shown stays as it is: nothing to learn)
-                    elif in_scene is None and not secret:
-                        # (the table said a connection the story holds back: the party's now,
-                        # #3963 c)
-                        shown = await reveal_stated_in(w, relation.id)
-                elif hold and not relation.unrevealed:
-                    # a twin the DM once turned down comes back as it was, shown: held back here
-                    await w.update(RELATIONS, relation.id, {"unrevealed": True})
-                elif in_scene is not None and not relation.unrevealed:
-                    # (a twin the DM once turned down, brought back shown: held back here too)
-                    await w.update(RELATIONS, relation.id, {"unrevealed": True})
-                if in_scene is not None:
-                    # only that group heard it: its characters learn it, nobody else. An unknown
-                    # group, or a connection the together rule wouldn't show either (a secret one,
-                    # an end the players haven't been shown): nobody, and the DM decides.
-                    split = True
-                    if picked is not None and not await learnable_in_scene(w, relation.id):
-                        raise MemoryRuleError(SOME_KNOW_HIDDEN)  # (the DM's word is not dropped)
-                    if in_scene and await learnable_in_scene(w, relation.id):
-                        scene = await _learn_in_scene(w, relation.id, in_scene)
-                # (a secret one is the DM's own choice, and says so already)
-                held = hold and not secret and relation.id not in live
-            row = await w.update(
-                CLAIMS,
-                claim_id,
-                {"status": CLAIM_CONFIRMED, "decided_at": w.now, "fact_id": fact_id},
+                person_id = added.entity.id
+            person = await w.update(ENTITIES, person_id, {"status": CONFIRMED})
+            made[f"{NEW_PERSON}:{i}"] = (str(person["id"]), kind)
+        who = made.get(who[0], who)
+        if other and not isinstance(other, str):
+            other = made.get(other[0], other)
+        if before is not None:
+            await before(w)
+        if picked is not None:  # each a confirmed, unmerged character of this campaign: a player
+            # character or an NPC with a point of view (`knowers.learn` gives an NPC its own)
+            real = await w.select(
+                ENTITIES,
+                " AND id = ANY(%s) AND status = %s AND type = 'character' AND merged_into IS NULL",
+                [picked, CONFIRMED],
             )
-            batch = w.batch
-        return Confirmed(claim_of(row), tuple(flags), batch, shown, held, split, scene)
+            if len(real) != len(picked):
+                raise MemoryRuleError(SOME_KNOW_WHO)
+        shown = held = split = narrowed = False
+        scene = 0
+        if condition is not None:
+            state, flags = await self._store.set_condition_in(
+                w, who[0], condition, claim.session_started_at
+            )
+            fact_id = who[0] if state is None else state.id
+        else:
+            assert resolved is not None and not isinstance(other, str)
+            term, from_object, label = resolved
+            subject_id, object_id = (other[0], who[0]) if from_object else (who[0], other[0])
+            # A claim the reader could only file under the catch-all, between two entries the
+            # story already holds a connection back for, may be that connection in other
+            # words: it is written held back too, never shown beside it (#3975). The DM
+            # decides when to show it; DMbot never guesses which one it means.
+            live = await live_between(w, subject_id, object_id)
+            hold = term.key == FALLBACK_PREDICATE and any(live.values())
+            # On the catch-all, the words it was said in are the fact's label and nothing
+            # else: the card sets `detail` between the two names, so side notes can't go there.
+            subject_kind = other[1] if from_object else who[1]
+            # Who was in the scene, when the game clock had the party split (#2996 rule 1),
+            # read BEFORE the write: a connection said in one group's scene is written held
+            # back from the start, so nothing a shown row sets off (a "met" upgrade, an item's
+            # whereabouts ended) reaches the other group (the reviewer).
+            in_scene = (
+                tuple(picked)  # the DM's own pick, over any guess (#4534)
+                if picked is not None
+                else await split_scene(w, claim.session_started_at, claim.lines, claim.speaker_ids)
+                if not secret and not hold
+                else None
+            )
+            numbers = [int(n) for n in claim.lines if str(n).isdigit()]
+            w.said_line = (  # (to order this claim's visit, #4530; cleared right after)
+                (claim.session_started_at, min(numbers))
+                if numbers and claim.session_started_at is not None
+                else None
+            )
+            try:
+                relation, flags = await self._store.add_relation_in(
+                    w, subject_id, term.key, object_id, confidence=1.0, status=CONFIRMED,
+                    detail=label or self._detail(term.key, claim, subject_kind),
+                    from_session_at=claim.session_started_at,
+                    secret=secret,
+                    unrevealed=hold or in_scene is not None,
+                    # whether they've met, from the reader's own words for it (#3881)
+                    knows_how=knows_how.how_from(
+                        claim.relationship, claim.details, a=claim.subject, b=claim.object
+                    )
+                    if term.key == KNOWS_PREDICATE
+                    else "",
+                )  # fmt: skip
+            finally:
+                w.said_line = None
+            fact_id = relation.id
+            if relation.id in live:
+                if not live[relation.id]:  # (False: it is already shown to the players)
+                    if picked is not None:
+                        # the DM's own narrowing: held back now, and only these know it
+                        await w.update(RELATIONS, relation.id, {"unrevealed": True})
+                        narrowed = True
+                    else:
+                        in_scene = None  # (one already shown stays as it is)
+                elif in_scene is None and not secret:
+                    # (the table said a connection the story holds back: the party's now,
+                    # #3963 c)
+                    shown = await reveal_stated_in(w, relation.id)
+            elif hold and not relation.unrevealed:
+                # a twin the DM once turned down comes back as it was, shown: held back here
+                await w.update(RELATIONS, relation.id, {"unrevealed": True})
+            elif in_scene is not None and not relation.unrevealed:
+                # (a twin the DM once turned down, brought back shown: held back here too)
+                await w.update(RELATIONS, relation.id, {"unrevealed": True})
+            if in_scene is not None:
+                # only that group heard it: its characters learn it, nobody else. An unknown
+                # group, or a connection the together rule wouldn't show either (a secret one,
+                # an end the players haven't been shown): nobody, and the DM decides.
+                split = True
+                if picked is not None and not await learnable_in_scene(w, relation.id):
+                    raise MemoryRuleError(SOME_KNOW_HIDDEN)  # (the DM's word is not dropped)
+                if narrowed:
+                    # exactly these characters: any other who knew it stops knowing
+                    scene = await _narrow_to(w, relation.id, picked or [])
+                elif in_scene and await learnable_in_scene(w, relation.id):
+                    scene = await _learn_in_scene(w, relation.id, in_scene)
+            # (a secret one is the DM's own choice, and says so already)
+            held = hold and not secret and relation.id not in live
+        row = await w.update(
+            CLAIMS,
+            claim_id,
+            {"status": CLAIM_CONFIRMED, "decided_at": w.now, "fact_id": fact_id},
+        )
+        return Confirmed(claim_of(row), tuple(flags), w.batch, shown, held, split, scene)
+
+
+# What a write holds in memory beside its rows (`Changes`): saved before a savepoint and put back
+# when it rolls back (#4636), since rolling back a savepoint takes back the rows only.
+_HELD = (
+    "version", "batch", "tables", "relation_changes", "entity_changes", "belief_additions",
+    "asked", "held_back", "revived", "deleted_items", "evidence", "player_views", "perspectives",
+)  # fmt: skip
+
+
+def _held(w: Changes) -> dict[str, Any]:
+    return {k: copy.copy(getattr(w, k)) for k in _HELD}
+
+
+def _restore(w: Changes, saved: dict[str, Any]) -> None:
+    for k, v in saved.items():
+        setattr(w, k, v)

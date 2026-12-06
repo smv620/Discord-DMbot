@@ -36,6 +36,30 @@ class Feature:
 
 FEATURES: tuple[Feature, ...] = (
     Feature(
+        "worker",
+        "Background work away from Discord",
+        "",
+        lambda s: s.worker_on,
+        ("worker_on",),
+        for_dms=False,  # for whoever runs DMbot: on only while dev1 tests the worker (#2128)
+    ),
+    Feature(
+        "worker names",
+        "The name step of a session's end, away from Discord",
+        "",
+        lambda s: s.worker_names_on,
+        ("worker_names_on",),
+        for_dms=False,  # (only while dev1 scores the sample against the in-bot step, #4905 4c)
+    ),
+    Feature(
+        "party join question",
+        "Catching up a new party member",
+        "When a character joins the party, DMbot asks you what they know about what came before.",
+        lambda s: s.party_join_on,
+        ("party_join_on",),
+        for_dms=False,  # (a server trial until dev1's check, like the other story switches)
+    ),
+    Feature(
         "handover by email",
         "Hand over by email",
         "A campaign is handed over by a link sent to an email address.",
@@ -144,7 +168,9 @@ FEATURES: tuple[Feature, ...] = (
         "Quick questions",
         "Ask DMbot a question in the game and get a short private answer.",
         lambda s: s.sidebar_on,
-        ("sidebar_on",),
+        # (map answers, #4670 4b, need the sidebar; the same switch also turns on World notes'
+        # road lengths and the road page's map line, 4c-1, which don't)
+        ("sidebar_on", "map_measure_on"),
     ),
     Feature(
         "sidebar recall",
@@ -174,8 +200,12 @@ FEATURES: tuple[Feature, ...] = (
             "story_reveals_precheck",
             "story_threads_on",
             "met_unnamed_on",
+            "session_languages_on",
+            "session_names_on",
+            "party_leaves_on",
             "private_scenes_on",
             "picture_names_on",
+            "picture_reading_on",
             "story_who_on",
             "story_who_apply_on",
             "story_family_only",
@@ -195,6 +225,14 @@ FEATURES: tuple[Feature, ...] = (
         "the short form stays one press away.",
         lambda s: s.wizard_link_on,
         ("wizard_link_on",),
+    ),
+    Feature(
+        "web calendar link",
+        "Build the game calendar on the website",
+        "📅 Game calendar offers a link to the website's calendar page, where a long calendar "
+        "is easier to type.",
+        lambda s: s.web_calendar_on,
+        ("web_calendar_on",),
     ),
     Feature(
         "live heads-up",
@@ -225,6 +263,14 @@ FEATURES: tuple[Feature, ...] = (
         lambda s: s.imports_on or bool(s.imports_servers),  # (on for all, or for chosen servers)
         ("imports_on", "imports_servers"),
         for_dms=False,
+    ),
+    Feature(
+        "character card lines",
+        "Who a character is",
+        "",
+        lambda s: s.card_summary_on,
+        ("card_summary_on",),
+        for_dms=False,  # off until dev1 reads ten cards on the sample campaign (#5050)
     ),
     Feature(
         "ai helpers",
@@ -267,6 +313,14 @@ FEATURES: tuple[Feature, ...] = (
         for_dms=False,  # not live until the consent wording is: for whoever runs DMbot
     ),
     Feature(
+        "map layers",
+        "What your maps show about places",
+        "",
+        lambda s: s.map_layers_on,
+        ("map_layers_on", "weather_notes_on"),  # (the weather check reads the kept climates)
+        for_dms=False,  # not live yet: on only after dev1's scored run on the sample map (#4259)
+    ),
+    Feature(
         "who is he",
         'Who "he" and "she" are in a document',
         "",
@@ -291,6 +345,30 @@ FEATURES: tuple[Feature, ...] = (
         for_dms=False,  # not live yet: on only after the before-and-after scores (#3172)
     ),
     Feature(
+        "remembered players",
+        "Pickers list the players you have played with first",
+        "",
+        lambda s: s.remembered_players_on,
+        ("remembered_players_on",),
+        for_dms=False,  # not live yet: on with the website's half (#4226)
+    ),
+    Feature(
+        "recap colour",
+        "Recaps use what the table knows of the places they visited",
+        "",
+        lambda s: s.recap_colour_on,
+        ("recap_colour_on",),
+        for_dms=False,  # not live yet: on only after the before-and-after scores (#4721)
+    ),
+    Feature(
+        "recap reveals",
+        "Recaps mention that someone learned something, without saying what",
+        "",
+        lambda s: s.recap_reveals_on,
+        ("recap_reveals_on",),
+        for_dms=False,  # not live yet: on only after the before-and-after scores (#4737)
+    ),
+    Feature(
         "test recordings",
         "Test recordings",
         "",
@@ -303,6 +381,9 @@ FEATURES: tuple[Feature, ...] = (
 # Settings that are not switches (a name, a number, a place), each with the reason. A setting
 # that is neither here nor in FEATURES fails the test, so a new switch cannot be forgotten.
 NOT_A_SWITCH: dict[str, str] = {
+    "ai_monthly_budget_usd": "a number of dollars, not a switch: it only warns the admins (#5270)",
+    "name_trace_dir": "a dev tool's folder on the test server, for the sample campaign only",
+    "name_trace_guild": "the test server the dev tool's trace is written for",
     "discord_token": "a secret, always needed",
     "ears_secret": "a secret, always needed",
     "ears_host": "where the voice service is",
@@ -323,6 +404,8 @@ NOT_A_SWITCH: dict[str, str] = {
     "cleaner_rank_max": "a number: the most ranking calls a session makes (0 is off)",
     "log_level": "how much is logged",
     "memory_keep_days": "a number of days",
+    "improvements_repo": "an address: with it or its secret key empty, nothing is posted (#3742)",
+    "improvements_token": "a secret key, never printed (#3742)",
     "free_users": "the owner's own accounts: never listed",
     "free_guilds": "the owner's own test server: never listed",
     "disk_warn_pct": "a percentage: where the disk check starts to warn (#4075)",
@@ -335,6 +418,8 @@ NOT_A_SWITCH: dict[str, str] = {
     "recap_audio_per_month": "a limit",
     "continuity": "tuning numbers",
     "thread_stalled_sessions": "a number",
+    "server_jobs_at_once": "a number: lore reads and imports at once on one server (#4551)",
+    "lore_reads_per_day": "a limit: document reads a server a day (#4582)",
     "table_images_per_day": "a limit",
     "picture_storage_mb": "a limit",
     "r2_account_id": "which storage account, a setting; never listed",

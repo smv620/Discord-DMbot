@@ -6,7 +6,7 @@
 // HOW IT TURNS ON: when the web door (migration 0288) and CloudDev's bot step (#3022) are deployed and dev1 has uploaded a
 // short text for a test campaign and seen the names arrive, the What's new entry "Upload lore" moves out of `held`
 // and LORE_LIVE becomes true in the same change; the server switch DMBOT_WEB_LORE=1 is set after the bot (docs/GO_LIVE.md).
-export const LORE_LIVE = false;
+export { LORE_LIVE } from "./lore-switch"; // (the switch is in its own file: #5324)
 
 /** Mirror the core limits (web/lore.py, the same as Discord's form): change them together. */
 export const LORE_TEXT_MAX = 262_144;
@@ -23,7 +23,7 @@ export const lorePage = {
   notFound: "We can't find that campaign. Go back to your campaigns and choose it.",
   notDm: "Only a campaign's game master can upload lore.",
   whereLegend: "How do you want to add it?",
-  sources: { paste: "Paste it here", file: "A text file", link: "A link" },
+  sources: { paste: "Paste it here", file: "A text file", link: "A link", pdf: "A PDF" },
   pasteLabel: "The words",
   pasteHelp: `Up to ${LORE_TEXT_MAX.toLocaleString("en-US")} characters.`,
   count: (n: number): string => `${n.toLocaleString("en-US")} of ${LORE_TEXT_MAX.toLocaleString("en-US")}`,
@@ -40,7 +40,7 @@ export const lorePage = {
   speakerLoading: "Loading the characters…",
   knownLegend: "Who knows it?",
   known: {
-    world: { label: "Everyone in the story", note: "Every player's character knows all of it. Good for common knowledge about the world." },
+    world: { label: "🌍 Common knowledge", note: "Everyone in the world knows this. Every player's character knows all of it." }, // (the owner's one name everywhere, #4559)
     spoilers: { label: "Only me (the DM)", note: "A secret. Players won't see any of it on the Story Graph." },
     smart: { label: "Let DMbot guess", note: "DMbot guesses for each fact: everyone knows it, or only you. It can be wrong. Fix any later with \"Who knows this?\" on the Story Graph." },
   },
@@ -54,6 +54,8 @@ export const lorePage = {
   stages: {
     waiting: "Waiting for DMbot to pick it up.",
     reading: "Reading it.",
+    finding_pictures: "Finding its pictures.",
+    reading_pictures: "Reading the words in its pictures.",
     lore_waiting: "Waiting for DMbot to pick it up.",
     lore_reading: "Reading it.",
     finding_names: "Finding names.",
@@ -63,9 +65,12 @@ export const lorePage = {
   } as Record<string, string>,
   unit: "parts",
   /** What the API's count is of, by its unit code (#3534). */
-  units: { parts: "parts", names: "names", checks: "checks" } as Record<string, string>,
+  units: { parts: "parts", names: "names", checks: "checks", pictures: "pictures" } as Record<string, string>,
   found: (names: number, links: number): string =>
     `DMbot found ${names} ${names === 1 ? "name" : "names"} and ${links} ${links === 1 ? "connection" : "connections"}.`,
+  /** Names past the limit of one document (#5072), the same words as Discord: the count first. */
+  cut: (n: number): string =>
+    `${n === 1 ? "1 more name was" : `${n} more names were`} left out. DMbot lists up to 200 names from one document. To get ${n === 1 ? "it" : "them"}, split the document and upload each part.`,
   foundNothing: "DMbot didn't find any names in that. Try a longer piece.",
   nextLead: "Nothing is kept until you check it:",
   checkNames: "Check the new names",
@@ -85,6 +90,8 @@ export const lorePage = {
   } as Record<string, string>,
   failedReasons: {
     not_taken: "DMbot didn't pick it up in time. Try again in a few minutes.",
+    file_gone: "DMbot deleted that PDF before reading it, because it was waiting too long. Choose it again.",
+    file_unreadable: "DMbot couldn't open that PDF. It may be damaged or locked with a password. Save a fresh copy, then choose it again.",
   } as Record<string, string>,
   failedFallback: "DMbot couldn't read it. Check the text or link, then try again.",
   genericProblem: "Something went wrong. Try again.",

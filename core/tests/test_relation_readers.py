@@ -19,6 +19,9 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "dmbot"
 CONFIRMED_ONLY = "reads confirmed connections only (and, for players, only those the party holds)"
 DM_ONLY = "DM-side by design"
 READERS = {
+    "maps/store.py": CONFIRMED_ONLY
+    + ": a stated road length between two kept places beats a measured one (#4670 4b), and a "
+    "kept road's length is checked against the DM's maps (4c, DM only); shows no connection",
     "lineage.py": "only names the table, on the list that carries the build's stamp (#3739)",
     "memory/recall.py": CONFIRMED_ONLY + ": the walk behind NPC pages, table answers and recaps",
     "memory/importance.py": CONFIRMED_ONLY,
@@ -36,6 +39,9 @@ READERS = {
     "item, for the DM's private question (#4115); ends a tie only on the DM's answer",
     "memory/story_chain_store.py": DM_ONLY + ": which places have a parent already, so where the "
     "story is never guesses twice (#4173 slice 4); shows nothing",
+    "memory/web_connection_reads.py": DM_ONLY
+    + ": the confirmed connection a DM is correcting, read "
+    "only to compare it with what the DM saw (#2940); shows nothing",
     "memory/worked_out.py": "proposes links; players see only confirmed ones, and a link from a "
     "secret, unrevealed or hidden source starts secret",
     "memory/exposures.py": DM_ONLY + ": secret connections said aloud (confirmed ones)",
@@ -76,6 +82,9 @@ READERS = {
     " rejected); a player is told a condition only on a confirmed road (`conditions_for`)",
     "memory/notify.py": DM_ONLY + ": what the DM is told",
     "memory/world_notes.py": DM_ONLY + ": the road a condition note is on, in the DM's World notes",
+    "memory/world_reveal.py": DM_ONLY
+    + ": a World read's reveals of connections it states, and the DM's 🌍 questions about them,"
+    " asked only of confirmed ones (#4524, #4590)",
     "memory/graph_review_run.py": DM_ONLY
     + ": the DM's own fixed connections and their lore quotes, read for the careful check (#3741); "
     "the report is DM-only and never shown to players",
@@ -113,8 +122,18 @@ STORE = {
     "_audience": CONFIRMED_ONLY + ": who may be told",
     "_live_led_to": CONFIRMED_ONLY + ': only live, confirmed "led to" links, for the loop check',
     "_take_off_branch": CONFIRMED_ONLY + ': a thread\'s live "branch of" link, taken off (#4471)',
+    "ask_world_reveals": CONFIRMED_ONLY
+    + ": asks the DM about a hidden confirmed connection a World read states (#4590)",
     "bigger_thread": CONFIRMED_ONLY + ": the bigger thread one is a branch of, for the DM (#4471)",
     "thread_card": CONFIRMED_ONLY + ": a thread's live branch links, on the DM's card (#4471)",
+    "_live_clue_tie": CONFIRMED_ONLY + ": a clue's live tie to a thread, for the DM (#4624)",
+    "set_clue_word": CONFIRMED_ONLY + ": the DM marks a live tie a false lead or not (#4624)",
+    "untie_clue": CONFIRMED_ONLY + ": the DM takes a live tie off (#4624)",
+    "thread_clues": CONFIRMED_ONLY + ": a thread's live clue ties; a player gets only the clues "
+    "their characters know, with no word (#4624)",
+    "thread_guesses": "reads a guess's own connection, proposed and secret as placing makes it, "
+    "only to word the guess on a thread's card; a player gets only their own characters' and the "
+    "party's guesses, never as fact (#4655)",
     "_recheck_led_to_after_undo": CONFIRMED_ONLY
     + ': re-checks a "led to" link an Undo made live again',
     "_relations_touching": DM_ONLY + ": the checks, which skip guess connections themselves",
@@ -125,10 +144,16 @@ STORE = {
     "shows players nothing",
     "_make_secret": "writes: the DM's own Make it secret or End the old one on a 🤫 question "
     "(#4524), through the store's own rules; shows players nothing",
+    "_merge_in": "writes: a kept hand-over's 'from whom' moves to the entry kept (#4170); "
+    "never shows anything",
+    "_reopen_after_hand_over_undo": "writes: an Undo of a kept sale reopens the seller's tie it "
+    "ended (#4170); never shows anything",
     "_met_back": "writes: moves the other's own knows up to met (#3881); never shows anything",
     "_has_parent": DM_ONLY + ": whether a place may be given an assumed parent (#4173 slice 3)",
     "_replace_assumed": "writes: a stated parent rejects the place's assumed one (#4173 slice 3)",
     "_not_assumed": DM_ONLY + ": refuses learning an assumed connection (#4173 slice 3)",
+    "_reopen_claims_after_undo": CONFIRMED_ONLY
+    + ": a claim whose connection an Undo took back is asked again (#4636)",
     "_reopen_moved": "writes: a link putting a place inside another reopens a moved tie (slice 5)",
     "confirm_assumed": "writes: the DM's ✅ That's right clears the assumed mark (#4173 slice 3)",
     "set_statement_knowers": DM_ONLY + ": the DM's who-knows list clears the assumed mark",
@@ -140,6 +165,10 @@ STORE = {
     + ": new words or a turn: the connection written anew, the old one ended (#4154)",
     "_recheck_companions": DM_ONLY
     + ": a merge or a change of kind refuses a companion link left invalid",
+    "_keep_kin_ties": "writes: keeps an unnamed relative's stated tie with it, as the backstory "
+    "keep does (#4636)",
+    "_kin_ties": DM_ONLY + ": counts an unnamed relative's stated ties (#4636)",
+    "_kin_hidden": DM_ONLY + ": whether a tie to a kept unnamed relative is secret (#4636)",
     "_let_go_of_anchored": DM_ONLY
     + ": only counts live connections, to decide a rejection (#2790)",
     "relations": "all live ones, without guess connections (they are not connections yet)",
@@ -225,6 +254,18 @@ CHECKS_ONLY = {
 }
 
 
+# DM-only doors that read an unproved connection on purpose: a table's guess sits on a connection
+# the DM has not confirmed (a theory or an accusation is not a fact, §7), and the DM's card shows
+# it to them in Discord. They answer NULL to anyone who is not a DM of the campaign.
+DM_ONLY_UNPROVED = {
+    "dmbot_web_thread_guesses": "0539: the guesses on a story thread's card (#4665), for a DM "
+    "only; a guess's connection is proposed, never confirmed, and a turned-down one is left out",
+    "dmbot_web_world_notes": "0593: World notes lists a known road's condition DMbot read (#5003), "
+    "for a DM only, as Discord's list does (`world_notes.read`): a proposed road is listed, a "
+    "rejected or ended one is left out, and nothing here reaches a player",
+}
+
+
 class TheDoors(DatabaseTest):
     async def test_every_door_that_reads_connections_filters_confirmed(self) -> None:
         """The doors as the database has them (the last definition of each, not a string in the
@@ -241,7 +282,7 @@ class TheDoors(DatabaseTest):
         keywords = {"where", "on", "join", "left", "inner", "set", "using", "as", "cross", "for"}
         loose: list[str] = []
         for name, src in doors.items():
-            if name in CHECKS_ONLY:
+            if name in CHECKS_ONLY or name in DM_ONLY_UNPROVED:
                 continue
             for found in re.finditer(r"memory_relations(?:\s+(?:AS\s+)?([A-Za-z_]\w*))?", src):
                 alias = found.group(1)

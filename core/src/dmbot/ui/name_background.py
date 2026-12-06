@@ -2,7 +2,9 @@
 and DMbot suggests the names in it for 📝 Check new names. Nothing is confirmed without the DM.
 
 The text is the DM's own, read once and never kept; only the names the DM says yes to, and each
-name's short quote until it is decided, are stored. A published book or adventure is a different
+name's short quote until it is decided, are stored. A PDF's maps, tables and handouts are the one
+exception, when kept pictures are set up: kept for the campaign's DMs alone, and the offer says so
+before the DM's yes (#4003 slice c). A published book or adventure is a different
 path (the Shared story switch, with its rights confirmation). Only the campaign's DMs; counted
 against the campaign's AI allowance like the other name features; the log has counts only.
 """
@@ -16,20 +18,21 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from functools import partial
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import discord
 
 from dmbot import credits
-from dmbot.ai import AIError
+from dmbot.ai import FEATURE_TIERS, AIError, Feature
 from dmbot.campaigns import Campaign
 from dmbot.campaigns.models import OWN_WRITING, CampaignError, fingerprint
 from dmbot.memory import background as bg
 from dmbot.memory import backstory_keep as keep
 from dmbot.memory import (
+    bias_read,
     descriptions,
     kin,
     lore_context,
@@ -38,16 +41,24 @@ from dmbot.memory import (
     lore_read,
     map_fact_store,
     map_facts,
+    name_reader,
+    name_trace,
+    party_icons,
+    pdf_pictures,
     picture_read,
+    picture_vision,
     place_levels,
     pronouns,
     route_condition,
     route_words,
     secret_questions,
     story_chain,
+    trace_note,
     traits_read,
     who_ask,
     who_resolve,
+    who_step,
+    world_reveal,
 )
 from dmbot.memory import reputation_words as feeling_words
 from dmbot.memory import spellings as place_spellings_mod
@@ -64,8 +75,8 @@ from dmbot.memory.backstory_links import (
     WhichWaiting,
 )
 from dmbot.memory.end_match import bare, usable_alias
-from dmbot.memory.link_words import link_words
-from dmbot.memory.lookup import CampaignLookup
+from dmbot.memory.link_words import TRAVELS_WITH_MEANS, link_words
+from dmbot.memory.lookup import CampaignLookup, NameEntry
 from dmbot.memory.models import BACKGROUND_NOTE as BACKGROUND
 from dmbot.memory.models import (
     BACKGROUND_SOURCE,
@@ -79,6 +90,9 @@ from dmbot.memory.models import (
     PROPOSED,
     REJECTED,
     SPECIES,
+    UPLOAD_OWN_WRITING,
+    Alias,
+    Entity,
     MemoryRuleError,
     MoreNames,
     NewName,
@@ -86,13 +100,24 @@ from dmbot.memory.models import (
     Trait,
     name_key,
 )
-from dmbot.memory.ontology import ACTIVE, DISGUISED_AS, FALLBACK_PREDICATE, check_named
+from dmbot.memory.ontology import ACTIVE, DISGUISED_AS, FALLBACK_PREDICATE, Ontology, check_named
 from dmbot.memory.pronouns import is_pronoun
-from dmbot.memory.store import MemoryStore, refusal_for_log
+from dmbot.memory.store import (
+    TRAVELS_WITH,
+    MemoryStore,
+    companion_end,
+    companion_order,
+    companion_refusal,
+    name_refusal,
+    refusal_for_log,
+)
 from dmbot.memory.which_else import COULD_NOT_KEEP, none_of_these
 from dmbot.mentions import NO_PINGS
+from dmbot.pictures.keeper import Context as PictureContext
 from dmbot.ui import logic, split_words
+from dmbot.ui import secret_questions as secret_questions_ui
 from dmbot.ui.check_everything import add_stop, next_part, progress
+from dmbot.ui.claims_review import knower_icon
 from dmbot.ui.dmbot_commands import VIEW_TIMEOUT_S, _bot, _Button, _Menu, _send, _tell
 from dmbot.ui.name_lists import (
     AI_AT_ONCE,
@@ -121,6 +146,9 @@ from dmbot.waiting import WaitingMessage, message_is_gone
 from dmbot.walk import Walk
 from dmbot.word_end import in_the_middle
 
+if TYPE_CHECKING:
+    from dmbot.memory import session_progress
+
 log = logging.getLogger(__name__)
 
 # No change for this long is named as a stall in the waiting message (#2564): a pass-1 call may
@@ -134,6 +162,10 @@ WHO_SUMMARY_MARGIN_S = 60.0
 # time, and is skipped with less than `PICTURES_MIN_S` left.
 PICTURES_UNTIL_S = lore_read.LORE_TIME_LIMIT_S - 240.0
 PICTURES_MIN_S = 60.0
+# Reading a PDF's pictures (#4003 slice b) runs beside the text read, from the same start, so it
+# never adds to the upload's one time limit; no call runs past this, and the names read from them
+# (`PICTURES_UNTIL_S`) come after.
+PICTURE_READ_UNTIL_S = 240.0
 
 
 NOT_A_BOOK = "your own notes or background, not a published book"
@@ -154,13 +186,23 @@ CONNECTIONS_NOTE = (
 )
 
 
-def rights_text() -> str:
+def rights_text(pictures: bool = False) -> str:
+    """What pressing 🤖 Find names agrees to. `pictures`: the file's maps, tables and handouts
+    will be kept for the DMs (#4003 slice c), so it must say so: the press is their yes."""
     return (
         f"Use this for {NOT_A_BOOK}. (For a book or adventure, use the **Shared story** "
         "switch.)\n**Pressing 🤖 Find names says this is your own writing, and you may use "
         "it.** The text is sent once to Anthropic (an AI company) to be read. DMbot does not "
-        "keep it, only a short line beside each name until you answer it."
+        "keep it. It keeps a short line beside each name until you answer it, and, for you alone, "
+        "the document's name and the heading each name was found under."
+        + (PICTURES_KEPT_NOTE if pictures else "")
     )
+
+
+PICTURES_KEPT_NOTE = (
+    " It does keep the file's maps, tables and handouts as pictures, for the DMs only (under"
+    " Pictures on the website)."
+)
 
 
 async def open_background(interaction: discord.Interaction, campaign_id: str) -> None:
@@ -278,24 +320,35 @@ class UploadBackground(discord.ui.Modal, title="Your background, from a file"):
             await _tell(interaction, "No file was added. Press 📎 Upload a file and pick one.")
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        got, problem = await read_attachment(upload.values[0])
+        reading = _reading_pictures(_bot(interaction))  # (both switches: never paid for and unused)
+        got, problem = await read_attachment(upload.values[0], pictures=reading)
         if got is None:
             await _tell(interaction, problem or "DMbot couldn't read that.")
             return
-        await offer(interaction, self.campaign_id, got)
+        # (its kept pictures' poster, and whether the offer says they are kept)
+        bot = _bot(interaction)
+        keeps = reading and getattr(bot, "picture_keeper", None) is not None
+        got = replace(got, uploader_id=interaction.user.id, keeps_pictures=keeps)
+        offered = False
+        try:
+            offered = await offer(interaction, self.campaign_id, got)
+        finally:
+            if not offered:
+                got.close()  # (no offer carries its pictures: their folder goes now)
 
 
-async def offer(interaction: discord.Interaction, campaign_id: str, upload: Upload) -> None:
-    """Say what reading it will do and cost, and wait for the DM's press."""
+async def offer(interaction: discord.Interaction, campaign_id: str, upload: Upload) -> bool:
+    """Say what reading it will do and cost, and wait for the DM's press. True when the offer was
+    sent, so its view now owns the upload (and closes its pictures' folder, #4003)."""
     campaign = await _campaign_for(interaction, campaign_id)
     if campaign is None:
-        return
+        return False
     if interaction.user.id not in campaign.dm_user_ids:  # on every path in
         await _tell(interaction, ONLY_DMS)
-        return
+        return False
     if _bot(interaction).background_ai is None:
         await _tell(interaction, NO_AI_FOR_DOCUMENTS)
-        return
+        return False
     memory = _memory(interaction)
     choices = (
         await characters(memory, campaign)
@@ -308,16 +361,17 @@ async def offer(interaction: discord.Interaction, campaign_id: str, upload: Uplo
         offer_text(upload, False, ask=bool(choices)) + (NO_CHARACTERS if lone else ""),
         BackgroundOffer(campaign.id, upload, choices),
     )
+    return True
 
 
 KNOWS_LABELS = {
     lore_knowledge.SPOILERS: "Players: don't know",
-    lore_knowledge.WORLD: "Players: all know it",
+    lore_knowledge.WORLD: "🌍 Common knowledge",  # (the owner's words everywhere, #4537)
     lore_knowledge.SMART: "Players: DMbot sorts",
 }
 KNOWS_TEXT = {
     lore_knowledge.SPOILERS: "**Players don't know it yet.** They find it out in play.",
-    lore_knowledge.WORLD: "**Everyone knows it.** Every character knows all of it. (Default)",
+    lore_knowledge.WORLD: "**🌍 Common knowledge.** Everyone in the world knows this. (Default)",
     lore_knowledge.SMART: "**DMbot sorts it.** It guesses what everyone would know. If unsure, "
     "players don't know it yet.",
 }
@@ -344,7 +398,15 @@ def offer_text(
     """The question before the AI reads a lore upload. Asked once per upload (#2447): lore that
     may change in play (the default), or 📌 100% truth, the DM's word, so DMbot tells the DM when
     a session goes against it."""
-    cost = credits.estimate_words("lore", credits.lore_estimate(len(upload.text)))
+    cost = (
+        credits.estimate_words(
+            "lore",
+            credits.lore_and_pictures(len(upload.text), upload.pictures_found),
+            what=credits.pictures_words(upload.pictures_found, more=upload.pictures_over > 0),
+        )
+        if upload.pictures_found
+        else credits.estimate_words("lore", credits.lore_estimate(len(upload.text)))
+    )
     how = (
         "📌 **100% truth.** Connections you keep are pinned, and DMbot tells you privately if a "
         "session goes against one."
@@ -364,8 +426,19 @@ def offer_text(
             "Tap the Players button to switch.\n\n"
         )
         + (whose_text(speaker) if ask else "")
-        + f"{rights_text()}"
+        + f"{rights_text(upload.keeps_pictures and upload.pictures_found > 0)}"
         + (f"\n\n{upload.note}" if upload.note else "")
+        + (f"\n\n{pictures_over_note(upload.pictures_over)}" if upload.pictures_over else "")
+    )
+
+
+def pictures_over_note(over: int) -> str:
+    """What the offer says about pictures past the limits (#4003: at most 30 an upload, 4 a page),
+    in counts only (the ux-critic's words: "skipped" is a limit, never a fault)."""
+    more = "1 more picture is" if over == 1 else f"{over:,} more pictures are"
+    return (
+        f"{more} skipped: DMbot reads up to {pdf_pictures.PER_UPLOAD} a file, and up to "
+        f"{pdf_pictures.PER_PAGE} a page."
     )
 
 
@@ -564,7 +637,14 @@ class BackgroundOffer(_Menu):
             f"🤖 Reading {_md(self.upload.label)}… this can take a few minutes for a long "
             "background."
         )
-        why_not = start_ai_read(guild, time.time())
+        # (the campaign is named so a website read of the same campaign sees this one running;
+        # `at_once` stays 1, so Discord's button still takes the whole server)
+        why_not = start_ai_read(
+            guild,
+            time.time(),
+            campaign.id,
+            per_day=int(getattr(_bot(interaction).settings, "lore_reads_per_day", 20)),
+        )
         if why_not == BUSY:
             await _tell(interaction, "DMbot is already reading a document for this server. "
                         "Try again when it's done.")  # fmt: skip
@@ -619,6 +699,10 @@ class BackgroundOffer(_Menu):
                             done,
                             total,
                         )
+                    elif stage == "seeing":  # (#4003 slice b: only once the text is read, counts)
+                        waiting.step("Finishing reading its pictures", done, total)
+                    elif stage == "keeping":  # (#4003 slice c)
+                        waiting.step("Keeping its pictures for the DMs", done, total)
                     elif stage == "pictures":  # (#4003)
                         waiting.step(
                             f"Step 2 of {steps}: reading the words in its pictures", done, total
@@ -667,7 +751,14 @@ class BackgroundOffer(_Menu):
                     knowledge_note=done.knowledge_note
                     + trait_questions_line(done.trait_questions)
                     + thread_suggestions_line(done.thread_suggestions, done.threads_short)
-                    + picture_held_line(len(done.picture_held)),
+                    + secret_questions_ui.count_line(done.secret_questions)
+                    + picture_held_line(len(done.picture_held))
+                    + pictures_unread_line(done.pictures_unread, done.unread_pages)
+                    + names_over_cap_line(done.dropped)
+                    + pictures_kept_line(
+                        done.pictures_kept, done.pictures_not_kept, done.pictures_undo
+                    )
+                    + maps_asked_line(done.maps_asked, done.maps_over, done.maps_unsent),
                     held=done.picture_held,
                 )
             # What waits for the DM also comes once to their private chat, like a live session's
@@ -697,13 +788,21 @@ class BackgroundOffer(_Menu):
                     "keeps happening, tell your server owner."
                 )
         finally:
-            end_ai_read(guild)
+            end_ai_read(guild, campaign.id)
+            # (the view's timeout ended with `stop()` above, so its pictures' folder goes here,
+            # whether the read finished, failed or was cancelled, #4003)
+            self.upload.close()
 
     async def _cancel(self, interaction: discord.Interaction) -> None:
         self.stop()
+        self.upload.close()  # (its pictures' folder, if it has one: never read now)
         await interaction.response.edit_message(
             content="Cancelled. Nothing was sent or added.", view=None
         )
+
+    async def on_timeout(self) -> None:
+        self.upload.close()  # (the offer was dropped: its pictures are never read)
+        await super().on_timeout()
 
 
 @dataclass(slots=True)
@@ -729,7 +828,7 @@ class BackgroundRead:
     notice: Any = None
     questions_left: int = 0
     # A lineage or class the lore gives a character the campaign has already (#3926): how many new
-    # questions it left, asked only in the DM's private chat ("🧬 Lineage and class").
+    # questions it left, asked only in the DM's private chat ("🧬 Character details").
     trait_questions: int = 0
     # A lore language a player character's sheet lacks (#4229 slice 1c, Supervisor's ruling): one
     # plain line on the note naming each, never a row or a question (the sheet is the truth).
@@ -738,9 +837,27 @@ class BackgroundRead:
     # waiting in the DM's Names to check with a note saying so, never added by themselves and
     # never in an "Add all".
     picture_held: frozenset[str] = frozenset()
+    # Pictures that weren't read in full (#4003 slice b: an answer cut short, a failed call, out
+    # of time or credits), counted on the DM's note, never dropped silently (Supervisor's ruling)
+    pictures_unread: int = 0
+    unread_pages: tuple[int, ...] = ()  # their pages, for the DM to look at (never their words)
+    # Its maps, tables and handouts newly kept for the campaign's DMs (#4003 slice c), those that
+    # couldn't be (no room, a storing problem), and whether its notice's Undo takes them back
+    pictures_kept: int = 0
+    pictures_not_kept: int = 0
+    pictures_undo: bool = False
+    # Its map pictures the DM was asked about, privately, and those over the limit (#4259)
+    maps_asked: int = 0
+    maps_over: int = 0
+    maps_unsent: bool = False  # (stopped: the DM's private messages are closed)
     # Story threads the lore holds (#4453): how many new suggestions wait in ❓ Questions for you
     thread_suggestions: int = 0
     threads_short: str = ""  # why the story threads weren't read in full, a `THREADS_SHORT` key
+    # What the players know that the read would have made secret (#4524): how many 🤫 questions
+    # it asked instead, answered on the 🤫 Known or secret? card, privately
+    secret_questions: int = 0
+    # What a World read revealed by itself, in words, for the DMs privately (#4590 B)
+    revealed_lines: tuple[str, ...] = field(default=(), repr=False)  # (never in a log line)
 
 
 async def read_background(
@@ -759,22 +876,168 @@ async def read_background(
     lore read is made because the DM added material, so it is the owner's to meter. Every way in
     (the 🤖 button, the website, the queue) comes through here, so none can forget the scope. A 🤫
     question the read asks (#4524) cites the upload as the DM sees it ("Tavin's backstory, 24
-    Oct")."""
+    Oct").
+
+    A PDF's pictures, when taken out (#4003, DMBOT_PICTURE_READING), are read first, each call
+    charged as the "picture" job the DM was shown the cost of; their words then reach the lore read
+    (`_read_pictures`, with DMBOT_PICTURE_NAMES on)."""
+    seeing: _Seeing | None = None
+    if upload.picture_files is not None and _reading_pictures(bot):
+        # (a task of its own, made inside the "picture" scope, so its calls are charged as the
+        # pictures the DM was shown the cost of while the text is read beside it as "lore")
+        seeing = _Seeing()
+        with credits.preparing(campaign.guild_id, campaign.id, "picture"):
+            seeing.task = asyncio.create_task(_see_pictures(bot, upload, seeing.tick, started))
+    # The per-name trace (#5106, dev tools): only on the test server named for it and for a sample
+    # campaign, as the session's (`name_trace.write` checks both again).
+    tracing = _tracing(bot, campaign)
     with (
         credits.preparing(campaign.guild_id, campaign.id, "lore"),
-        secret_questions.evidence(upload_label(upload.label, time.time())),
+        secret_questions.evidence(upload_label(upload.label, time.time())) as asked,
+        trace_note.collecting() if tracing else contextlib.nullcontext() as noted,
     ):
-        return await _read_background(
-            bot,
-            campaign,
-            upload,
-            truth=truth,
-            speaker=speaker,
-            known_by=known_by,
-            started=started,
-            progress=progress,
-            choice=choice,
+        ended = False
+        try:
+            done = await _read_background(
+                bot,
+                campaign,
+                upload,
+                truth=truth,
+                speaker=speaker,
+                known_by=known_by,
+                started=started,
+                progress=progress,
+                choice=choice,
+                seeing=seeing,
+            )
+            ended = True
+        finally:
+            if seeing is not None and seeing.task is not None:
+                seeing.task.cancel()  # (a no-op once it is done; else no call is left running)
+            if noted is not None:  # (also when the read failed: how far it got is the point)
+                await _write_lore_trace(bot, campaign, noted, stopped=not ended)
+    # (its 🤫 questions are counted on its note and open from its button: slice 2)
+    memory = bot.memory
+    if asked and memory is not None:
+        try:
+            n = await memory.secret_questions_still_waiting(campaign.guild_id, campaign.id, asked)
+        except Exception as exc:  # (the read is done: a count it can't make is left off its note)
+            log.warning("Secret questions: couldn't count an upload's (%s)", type(exc).__name__)
+            n = 0
+        done.secret_questions = n
+        done.questions_left += n
+    return done
+
+
+def _reading_pictures(bot: Any) -> bool:
+    """A PDF's pictures are read only when what they give is used: their names
+    (DMBOT_PICTURE_NAMES) as well as the reading itself (DMBOT_PICTURE_READING). Never paid for and
+    thrown away."""
+    settings = getattr(bot, "settings", None)
+    return bool(
+        getattr(settings, "picture_reading_on", False)
+        and getattr(settings, "picture_names_on", False)
+    )
+
+
+class _Seeing:
+    """The pictures' read, running beside the text read: its task, and its latest counts for the
+    wait's step once the text read is done and it is still going."""
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task[picture_vision.Seen | None] | None = None
+        self.done = 0
+        self.total = 0
+        self.forward: Callable[[str, int, int], None] | None = None
+
+    def tick(self, done: int, total: int) -> None:
+        self.done, self.total = done, total
+        if self.forward is not None:
+            self.forward("seeing", done, total)
+
+    async def result(
+        self, progress: Callable[[str, int, int], None] | None
+    ) -> picture_vision.Seen | None:
+        """Its result, showing its step while it is still going (the wait rule: what it is at,
+        how far along)."""
+        if self.task is None:
+            return None
+        if not self.task.done() and progress is not None:
+            self.forward = progress
+            progress("seeing", self.done, self.total)
+        return await self.task
+
+
+async def _see_pictures(
+    bot: Any,
+    upload: Upload,
+    tick: Callable[[int, int], None] | None,
+    started: float,
+) -> picture_vision.Seen | None:
+    """The upload's pictures read with the fast model (`picture_vision.read_pictures`), or None
+    without an AI client or a picture. Never raises: the text is the upload's reason, and is read
+    either way. `tick(done, total)`: counts only."""
+    files = upload.picture_files.files() if upload.picture_files is not None else []
+    client = getattr(bot, "ai_client", None)
+    if not files or client is None:
+        return None
+    try:
+        vision = client.tier(FEATURE_TIERS[Feature.IMAGE], Feature.IMAGE)
+        if tick is not None:
+            tick(0, len(files))
+        return await picture_vision.read_pictures(
+            vision, files, until=started + PICTURE_READ_UNTIL_S, progress=tick
         )
+    except Exception as exc:  # (a bug or a store failure: the pictures go, the text stays)
+        log.warning("An upload's pictures couldn't be read (%s)", type(exc).__name__)
+        return picture_vision.Seen(late=len(files))
+
+
+def _tracing(bot: Any, campaign: Campaign) -> bool:
+    settings = getattr(bot, "settings", None)
+    folder = getattr(settings, "name_trace_dir", "")
+    guild = getattr(settings, "name_trace_guild", 0)
+    return bool(folder) and guild == campaign.guild_id and name_trace.is_sample(campaign.name)
+
+
+async def _write_lore_trace(
+    bot: Any, campaign: Campaign, noted: Sequence[trace_note.Note], *, stopped: bool = False
+) -> None:
+    """The lore read's rows of the per-name trace (#5106): where each name the read listed ended,
+    in order, so `why_missed` takes the last one. A name the campaign has is told apart from one
+    the DM said isn't a name. `stopped`: the read raised or was cancelled, so a name whose last
+    row is still `listed` ends as `read_stopped`, never as "pass 2 gave no line". Never raises:
+    the read is done without it."""
+    try:
+        rejected: Collection[str] = set()
+        if bot.memory is not None and any(r == trace_note.KNOWN for _s, _n, r, _w in noted):
+            rejected = await bot.memory.rejected_keys(campaign.guild_id, campaign.id)
+        rows = [
+            name_trace.Row(
+                source,
+                name,
+                name_reader.NOT_A_NAME
+                if reason == trace_note.KNOWN and name_key(name) in rejected
+                else reason,
+                why,
+            )
+            for source, name, reason, why in noted
+        ]
+        if stopped:
+            last: dict[str, name_trace.Row] = {}
+            for row in rows:
+                last[row.key] = row
+            rows += [
+                name_trace.Row(row.source, row.name, trace_note.READ_STOPPED)
+                for row in last.values()
+                if row.reason == trace_note.LISTED
+            ]
+        name_trace.write(
+            bot.settings.name_trace_dir, campaign.name, campaign.id, "lore", rows,
+            guild_id=campaign.guild_id, test_guild=bot.settings.name_trace_guild,
+        )  # fmt: skip
+    except Exception as exc:  # (a dev tool)
+        log.warning("Lore name trace failed: %s", type(exc).__name__)
 
 
 async def _read_background(
@@ -788,6 +1051,7 @@ async def _read_background(
     started: float,
     progress: Callable[[str, int, int], None] | None = None,
     choice: str = lore_knowledge.DEFAULT,
+    seeing: _Seeing | None = None,
 ) -> BackgroundRead:
     """The read itself, with no Discord interaction: both passes over the text, the names stored
     as proposals and the connections queued for the DM's answers. Discord's 🤖 Find names and the
@@ -861,6 +1125,16 @@ async def _read_background(
         known_keys=known,
         players=player_keys,
     )
+    # (the pictures' read, beside the text's until now: its words for the names step, #4003)
+    unread = 0
+    unread_pages: tuple[int, ...] = ()
+    to_keep: picture_vision.Seen | None = None  # (kept for the DMs once the read is done, below)
+    if seeing is not None:
+        seen = await seeing.result(progress)
+        if seen is not None:
+            to_keep = seen
+            upload = replace(upload, pictures=seen.pictures)
+            unread, unread_pages = seen.unread, seen.unread_pages
     pictures = await _read_pictures(
         bot, upload, read, (read_ai, ai), own, known, aliases, player_keys,
         _picture_progress(progress, counted), until=started + PICTURES_UNTIL_S,
@@ -888,8 +1162,19 @@ async def _read_background(
     # One place written two ways (#3037): in this read ("Northhaven", "North Haven") it is one
     # waiting place; against a place the campaign has, the new spelling is offered as its other
     # name (below) and not made a second place. Counts only in the log.
+    before = {name_key(f.name): f.name for f in found}
     found, folded = place_spellings_mod.fold_in_read(found)
+    in_read = {name_key(f.name) for f in found}
+    into = {name_key(a): f.name for f in found for a in f.also}  # (where a folded place went)
     place_spellings, place_names, found = await _near_places(memory, campaign, found)
+    # (the trace, #5106: a place written two ways in the read folds; one the campaign has written
+    # another way becomes that place's other name, a suggestion)
+    left = {name_key(f.name) for f in found}
+    for key, name in before.items():
+        if key not in in_read:
+            trace_note.note(name, trace_note.FOLDED, into.get(key, ""))
+        elif key not in left:
+            trace_note.note(name, trace_note.PLACE_SPELLING)
     if folded or place_spellings:
         log.info(
             "Place spellings: %d folded in the read, %d offered as another name",
@@ -973,10 +1258,24 @@ async def _read_background(
             log.warning("World names were not made common knowledge (%s)", type(exc).__name__)
     # A name read from a picture that the text didn't plainly resolve (#4003): stored on its own,
     # after the text's names, with its note; never added by itself, and never in an "Add all".
-    held_ids = await _store_held(memory, campaign, pictures, known, found, stored, upload.label)
+    held_ids = await _store_held(
+        memory, campaign, pictures, known, found, stored, upload.label, read.stats.dropped
+    )
     if owner_of is not None:
         await _owners_learn(memory, campaign, found, made_ids, world_names, owner_of)
-    await _record_sources(memory, campaign, stored, upload, label)
+    # (the heading each new name was read under, while the text is still here: kept with the
+    # upload's label for the character card, #5050; the text itself is never kept, #2167)
+    # (off the event loop: a long upload with many names is many passes over its text)
+    headings = await asyncio.to_thread(
+        lore_knowledge.first_headings,
+        upload.text,
+        {
+            made_ids[name_key(f.name)]: (f.name, *f.also)
+            for f in found
+            if name_key(f.name) in made_ids
+        },
+    )
+    await _record_sources(memory, campaign, stored, upload, label, headings)
     # ... and again for the people this read made ("Tran" for a new Tran Vosk), whatever the AI
     # listed (#3880).
     if short is not None:
@@ -1002,6 +1301,9 @@ async def _read_background(
     questions: list[str] = []
     keys: set[tuple[str, str, str]] = set()
     made_unnamed: list[str] = []
+    # What this text states that the campaign keeps from the players (#4524 slice 1b): filled by a
+    # World read only, and revealed below as one of the upload's own changes.
+    revealable: list[Relation] | None = [] if everyone and not speaker else None
     # Which NPCs and groups know each name and connection, DMbot's guess (#2959 slice 3): the
     # names' wait for their yes, the connections' ride on their waiting rows. Off by default.
     link_guesses: dict[tuple[str, str, str], dict[str, float]] = {}
@@ -1040,6 +1342,7 @@ async def _read_background(
         made_unnamed=made_unnamed,
         npc_guesses=link_guesses,
         owner_of=owner_of,
+        revealable=revealable,
     )
     # (the people the read could not name, made while queueing: the same upload, #3675)
     await _record_sources(memory, campaign, {"unnamed": made_unnamed}, upload, label)
@@ -1083,20 +1386,79 @@ async def _read_background(
         stored, queued, read.cut, read.stats.links_listed, ready, changes,
         read.stats.dropped, questions, suggested, note,
         picture_held=frozenset(held_ids),
+        # (pictures not read in full, and those read whose names step was skipped for time)
+        pictures_unread=unread + (len(upload.pictures) if pictures is None else 0),
+        unread_pages=(*unread_pages, *(p.page for p in upload.pictures if pictures is None)),
     )  # fmt: skip
+    items: _WorldItems | None = None
+    if revealable is not None:  # (a World read: what it states plainly, #4524 slice 1b)
+        try:
+            items = await _world_items(memory, campaign, read, revealable)
+        except Exception as exc:  # the read is kept whatever happens to this
+            log.warning("A World read's hidden things weren't matched (%s)", type(exc).__name__)
+    # (reveals by itself only where the upload's notice can be kept: its ↩️ Undo is what takes a
+    # reveal back; otherwise, and for a lone secret name always, it asks: #4590)
+    by_itself = (
+        items is not None
+        and not campaign.ask_before_adding
+        and not read.cut
+        and getattr(bot, "upload_notices", None) is not None
+    )
+    if items is not None:
+        await _ask_world(memory, campaign, items, everything=not by_itself)
     if not campaign.ask_before_adding and not read.cut:
         # (a read that was cut off is not finished: nothing is added until the DM has seen it)
         from dmbot.ui.upload_notice import add_sure
 
+        shown = (
+            await _reveal_world(memory, campaign, items)
+            if by_itself and items is not None
+            else world_reveal.Revealed()
+        )
         added = await add_sure(
             bot,
             campaign,
             not_held(stored, held_ids),
             label,
             source=("lore", upload.source_id) if upload.source_id else None,
+            earlier=shown.batches,
+            revealed=shown.total,
+            revealed_ids={
+                "entries": shown.entry_ids,
+                "links": shown.link_ids,
+                "aliases": shown.alias_ids,
+            },
         )
+        if added is None and shown.batches and items is not None:
+            # no notice, so no Undo for the reveals: they are taken back now (ruling C on #4524),
+            # and asked instead (#4590 C)
+            await world_reveal.take_back(memory, campaign.guild_id, campaign.id, shown.batches)
+            await _ask_world(memory, campaign, items, everything=True)
         if added is not None:
             done.notice, done.questions_left = added
+            if shown.total:  # (which ones: to the DMs privately, #4590 B)
+                try:
+                    done.revealed_lines = tuple(
+                        await secret_questions_ui.revealed_names(
+                            memory, campaign.guild_id, campaign.id, shown
+                        )
+                    )
+                except Exception as exc:  # (the count on the notice stands)
+                    log.warning("Revealed names weren't read (%s)", type(exc).__name__)
+    if to_keep is not None and upload.keeps_pictures:
+        # Kept only now that the read is done, so a stop or a failure before here keeps none; then
+        # tied to its notice, whose Undo takes them back too (#4003 slice c).
+        kept_ids, done.pictures_not_kept, map_ids = await _keep_pictures(
+            bot, campaign, upload, to_keep, progress
+        )
+        done.pictures_kept = len(kept_ids)
+        if kept_ids and done.notice is not None:
+            done.pictures_undo = await _tie_pictures(bot, campaign, kept_ids, done.notice.id)
+        # (asked once tied, so a yes makes a map its upload's Undo takes back too, #4259; with
+        # no notice, or a tie that failed, a yes makes a map no Undo removes, as any other)
+        done.maps_asked, done.maps_over, done.maps_unsent = await _ask_about_maps(
+            bot, campaign, map_ids, upload.label
+        )
     if trait_offers:
         notice_id = done.notice.id if done.notice is not None else None
         done.trait_questions = await ask_traits(memory, campaign, trait_offers, label, notice_id)
@@ -1111,11 +1473,104 @@ async def _read_background(
         done.trait_questions += asked
         done.questions_left += asked
     await store_place_facts(memory, campaign, upload.text)  # land, climate, ruler (#4256)
+    await store_biases(memory, campaign, upload.text)  # "Mithral Hall distrusts orcs" (#4229)
     # the story threads it holds (#4453, quests slice 1): suggestions for the DM, never added
     done.thread_suggestions, done.threads_short = await store_thread_suggestions(
         bot, campaign, upload.text, label, read_ai, progress, until=started + THREADS_UNTIL_S
     )
     return done
+
+
+@dataclass
+class _WorldItems:
+    """What a World read states plainly about hidden things (#4524 slice 1b, #4590): the entries
+    it names word for word, the connections it states, the secret other names it gives with
+    their person, and the secret other names it gives on their own (`lone`, #4590 A)."""
+
+    entries: list[str] = field(default_factory=list)
+    links: list[Relation] = field(default_factory=list)
+    aliases: list[Alias] = field(default_factory=list)
+    lone: list[str] = field(default_factory=list)
+
+
+async def _world_items(
+    memory: MemoryStore,
+    campaign: Campaign,
+    read: lore_read.LoreRead,
+    links: Sequence[Relation],
+) -> _WorldItems:
+    """`_WorldItems` for a World read (`links` from `queue_links`). A name line whose name is only
+    one person's secret other name, with nothing on it giving that person's own name, is `lone`:
+    it may be someone else, so it is only ever asked about."""
+    lookup = CampaignLookup.build(await memory.lookup_data(campaign.guild_id, campaign.id))
+
+    def public(name: str) -> str | None:
+        ids = {
+            e.entity_id
+            for e in lookup.by_key.get(name_key(name), ())
+            if not e.secret and not e.person
+        }
+        return next(iter(ids)) if len(ids) == 1 else None
+
+    out = _WorldItems(links=list(links))
+    out.entries = [i for i in map(public, read.known_named) if i is not None]
+    wanted: dict[str, set[str]] = {}  # entry -> its secret names the text gives with it
+    for main, spellings in read.known_spellings.items():
+        owner = public(main)
+        if owner is None:
+            continue
+        for sp in spellings:
+            for e in lookup.by_key.get(name_key(sp), ()):
+                if e.secret and e.entity_id == owner:
+                    wanted.setdefault(owner, set()).add(e.alias_id)
+    given = {a for ids in wanted.values() for a in ids}
+    for name in read.known_named:
+        hits = list(lookup.by_key.get(name_key(name), ()))
+        secret = {e.alias_id for e in hits if e.secret and e.alias_id}
+        if hits and len(secret) == 1 and all(e.secret for e in hits) and not secret & given:
+            out.lone.extend(secret - set(out.lone))
+    out.aliases = [
+        a
+        for owner, ids in wanted.items()
+        for a in await memory.aliases(
+            campaign.guild_id, campaign.id, entity_id=owner, include_secret=True
+        )
+        if a.id in ids
+    ]
+    return out
+
+
+async def _reveal_world(
+    memory: MemoryStore, campaign: Campaign, items: _WorldItems
+) -> world_reveal.Revealed:
+    """What a World read reveals by itself (#4524 slice 1b, `world_reveal`). Never stops the
+    read: a failure is logged and nothing is revealed."""
+    try:
+        return await world_reveal.reveal(
+            memory, campaign.guild_id, campaign.id,
+            entries=items.entries, links=items.links, aliases=items.aliases,
+        )  # fmt: skip
+    except Exception as exc:  # the read is kept whatever happens to this
+        log.warning("A World read's reveals were not made (%s)", type(exc).__name__)
+        return world_reveal.Revealed()
+
+
+async def _ask_world(
+    memory: MemoryStore, campaign: Campaign, items: _WorldItems, *, everything: bool
+) -> None:
+    """Ask instead of revealing (#4590): `everything` when this read may not reveal by itself
+    (C), else only the lone secret names (A). Each is a 🤫 question in the upload's own evidence,
+    counted on its note. Never stops the read."""
+    try:
+        await memory.ask_world_reveals(
+            campaign.guild_id, campaign.id,
+            entries=items.entries if everything else (),
+            links=[r.id for r in items.links] if everything else (),
+            aliases=[a.id for a in items.aliases] if everything else (),
+            lone=items.lone,
+        )  # fmt: skip
+    except Exception as exc:
+        log.warning("A World read's questions were not asked (%s)", type(exc).__name__)
 
 
 def not_held(stored: Mapping[str, Sequence[str]], held: Collection[str]) -> dict[str, list[str]]:
@@ -1133,22 +1588,34 @@ async def _store_held(
     found: Sequence[bg.Found],
     stored: dict[str, list[str]],
     label: str,
+    dropped: Counter[str] | None = None,
 ) -> set[str]:
     """Store the held picture names (#4003) as names to check, each with its own note, and add their
     ids to `stored` (the summary counts them). One the campaign or this reading already has is left
     alone. They go in exactly as read, one name each: never split as a list, folded into a text
-    place or matched as a connection's end. Returns their entry ids."""
+    place or matched as a connection's end. They pass the same filters as the text's names
+    (`bg.passes`, `merge`'s: ordinary words and game terms, what the rules hold, the item judge),
+    so a held item stored `unique` was judged like any other (#5056 point 4); what a filter left
+    out is counted in `dropped`. Returns their entry ids."""
     if pictures is None or not pictures.held:
         return set()
     taken = set(known) | {name_key(n) for f in found for n in (f.name, *f.also, *f.secret)}
+    # (for the trace: which of this read's names already holds a key)
+    held_by = {name_key(n): f.name for f in found for n in (f.name, *f.also, *f.secret)}
     held: list[bg.Found] = []
     notes: dict[str, str] = {}
     for h in pictures.held:
         key = name_key(h.found.name)
         if not key or key in taken or key in notes:
+            if key in held_by:  # (this read has it: the trace says which name, #5106)
+                trace_note.note(h.found.name, trace_note.FOLDED, held_by[key])
+            elif key in taken:  # (the campaign has it)
+                trace_note.note(h.found.name, trace_note.KNOWN)
             continue
         held.append(bg.Found(h.found.name, h.found.kind, (), (), "", ""))
         notes[key] = picture_read.held_note(h)
+    rules = (campaign.target_ruleset, campaign.fallback_ruleset)
+    held = [f for f in held if bg.passes(f, taken, rules=rules, dropped=dropped)]
     if not held:
         return set()
     made: dict[str, str] = {}
@@ -1177,6 +1644,118 @@ def _picture_progress(
             progress("pictures", 0, 0)  # (reading or looking: movement, with no parts yet)
 
     return told
+
+
+async def _keep_pictures(
+    bot: Any,
+    campaign: Campaign,
+    upload: Upload,
+    seen: picture_vision.Seen,
+    progress: Callable[[str, int, int], None] | None = None,
+) -> tuple[tuple[int, ...], int, tuple[tuple[int, int], ...]]:
+    """Keep the upload's maps, tables and handouts for the campaign's DMs alone (#4003 slice c;
+    Supervisor's ruling on #4003), as the offer the DM said yes to told them: each read picture
+    through the picture keeper, as a DM-only picture whose poster is the DM who uploaded it, never
+    at the cost of the table's own pictures (one that doesn't fit is not kept). Returns the ids of
+    those newly kept, for the notice's Undo, how many couldn't be kept, and the new ones the read
+    called a map, each with its page (#4259, for its question); a file the campaign keeps already
+    is left as it is, never taken over. Without kept pictures set up, or no uploader, nothing is
+    kept. `progress("keeping", done, total)`: counts only. Never raises: the
+    read stands either way. Counts only in the log."""
+    keeper = getattr(bot, "picture_keeper", None)
+    pairs = list(zip(seen.pictures, seen.files, strict=False))
+    if keeper is None or not upload.uploader_id or not pairs:
+        return (), 0, ()
+    new: list[Any] = []  # (the kept pictures themselves, to take back on a stop)
+    maps: list[tuple[int, int]] = []  # (new ones the read called a map, and their pages)
+    missed = 0
+    try:
+        for n, (text, file) in enumerate(pairs, start=1):
+            if progress is not None:
+                progress("keeping", n - 1, len(pairs))
+            try:
+                data = await asyncio.to_thread(file.path.read_bytes)
+                result = await keeper.keep(
+                    PictureContext(
+                        guild_id=campaign.guild_id, campaign_id=campaign.id,
+                        poster_id=upload.uploader_id, session_id="", line_id=None, message_id=0,
+                        description=text.shows, dm_only=True,
+                    ),
+                    data,
+                )  # fmt: skip
+            except Exception as exc:  # (one picture not kept: the rest are tried)
+                log.warning("A file's picture wasn't kept (%s)", type(exc).__name__)
+                result = None
+            if result is None or result.picture is None:
+                missed += 1
+            elif result.new:
+                new.append(result.picture)
+                if text.where == "map":
+                    maps.append((result.picture.id, text.page))
+    except asyncio.CancelledError:  # (stopped midway: none is left kept with no note or Undo)
+        for picture in new:
+            with contextlib.suppress(Exception):
+                await keeper.discard(campaign.guild_id, campaign.id, picture)
+        raise
+    if progress is not None:
+        progress("keeping", len(pairs), len(pairs))
+    log.info(
+        "File pictures: %d kept for the DMs, %d already kept, %d not kept",
+        len(new), len(pairs) - missed - len(new), missed,
+    )  # fmt: skip
+    return tuple(p.id for p in new), missed, tuple(maps)
+
+
+MAPS_ASKED_AT_MOST = 10  # map questions from one file (Supervisor's ruling on #4259)
+
+
+async def _ask_about_maps(
+    bot: Any, campaign: Campaign, maps: Sequence[tuple[int, int]], label: str
+) -> tuple[int, int, bool]:
+    """The map question (#4259; `ui/map_question.py`, §3 of the design) for each of the file's new
+    map pictures (`maps`: id and page), to the DM who uploaded it, privately, at most
+    `MAPS_ASKED_AT_MOST`: a DM's own writing carries no right-to-use yes for a map, so each map asks
+    once, as one found in chat does, naming its file and page, and nothing is read from it as a map
+    before the yes. Only with the map layers on and maps kept. Returns (asked, over the limit, and
+    whether it stopped at one that couldn't be sent: closed private messages, the DMs told once).
+    Never raises."""
+    settings = getattr(bot, "settings", None)
+    store = getattr(bot, "picture_store", None)
+    if not maps or store is None or getattr(bot, "map_store", None) is None:
+        return 0, 0, False
+    if not getattr(settings, "map_layers_on", False):
+        return 0, 0, False
+    from dmbot.ui import map_question
+
+    asked = 0
+    for picture_id, page in maps[:MAPS_ASKED_AT_MOST]:
+        try:
+            picture = await store.get(campaign.guild_id, campaign.id, picture_id)
+            if picture is None or picture.gone:
+                continue
+            about = f"🗺️ From **{_md(label)}**, page {page}."
+            if not await map_question.ask(bot, campaign.guild_id, campaign, picture, about):
+                return asked, max(0, len(maps) - MAPS_ASKED_AT_MOST), True
+            asked += 1
+        except Exception as exc:  # (one question not sent: the picture stays a DM-only picture)
+            log.warning("A file's map question wasn't sent (%s)", type(exc).__name__)
+    return asked, max(0, len(maps) - MAPS_ASKED_AT_MOST), False
+
+
+async def _tie_pictures(
+    bot: Any, campaign: Campaign, picture_ids: Sequence[int], notice_id: str
+) -> bool:
+    """The upload's kept pictures tied to its notice, so its Undo takes them back; whether they
+    were. Never raises: untied, they stay with the DMs, who can delete them on the Pictures page."""
+    store = getattr(bot, "picture_store", None)
+    if store is None:
+        return False
+    try:
+        await store.tag_notice(campaign.guild_id, campaign.id, picture_ids, notice_id)
+    except Exception as exc:
+        log.warning("A file's pictures weren't tied to its notice (%s)", type(exc).__name__)
+        return False
+    return True
 
 
 async def _read_pictures(
@@ -1214,24 +1793,30 @@ async def _read_pictures(
         return None
     read_ai, ai = models
     try:
-        async with asyncio.timeout(left):
-            seen = await lore_read.read_lore(
-                read_ai,
-                ai,
-                words,
-                own,
-                AI_AT_ONCE,
-                skip_name=lambda name: name_key(name) in known,
-                progress=progress,
-                aliases=aliases,
-                known_keys=known,
-                players=player_keys,
-            )
+        # (its rows are the pictures' read's: its pass 1 lists names the text read already ended)
+        with trace_note.from_source(trace_note.LORE_PICTURE):
+            async with asyncio.timeout(left):
+                seen = await lore_read.read_lore(
+                    read_ai,
+                    ai,
+                    words,
+                    own,
+                    AI_AT_ONCE,
+                    skip_name=lambda name: name_key(name) in known,
+                    progress=progress,
+                    aliases=aliases,
+                    known_keys=known,
+                    players=player_keys,
+                )
     except TimeoutError:
         log.info("Picture names: out of time, %d pictures not read", len(upload.pictures))
         return None
-    sorted_names = picture_read.sort(seen.names, read.names, upload.text, upload.pictures)
+    with trace_note.from_source(trace_note.LORE_PICTURE):
+        sorted_names = picture_read.sort(seen.names, read.names, upload.text, upload.pictures)
     read.names.extend(sorted_names.kept)
+    # (a picture slice that failed loses its names too: counted with the text's, #5056 point 3)
+    if lost := seen.stats.dropped.get(bg.NAMES_UNREAD, 0):
+        read.stats.dropped[bg.NAMES_UNREAD] += lost
     # (a held one never joins the text's names: the caller stores it on its own, see
     # `_store_held`, so no list split, place fold or connection end can carry it off)
     log.info(
@@ -1298,8 +1883,8 @@ async def _owners_learn(
         return 0
     try:
         written = await memory.learn_statements(
-            campaign.guild_id, campaign.id, "entry", pairs, source=DM
-        )
+            campaign.guild_id, campaign.id, "entry", pairs, source=DM, backstory=True
+        )  # (each name from its own character's backstory: never copied to another, #4795)
     except Exception as exc:  # the type only: a database error can quote a row
         log.warning("Backstory names couldn't be given to their character (%s)", type(exc).__name__)
         return 0
@@ -1320,6 +1905,118 @@ async def _party_keys(memory: MemoryStore, campaign: Campaign) -> set[str]:
     except Exception as exc:  # the type only: a database error can quote a row
         log.warning("The party's names couldn't be read (%s)", type(exc).__name__)
         return set()
+
+
+PAGES_SHOWN = 5  # pages named in the note; more are counted ("and 3 more")
+
+
+def maps_asked_line(asked: int, over: int = 0, unsent: bool = False) -> str:
+    """The note's line for the file's maps (#4259; the ux-critic's words): the DM was asked about
+    each, privately, how many weren't (the limit a file), and when the questions couldn't be sent.
+    Counts only. Pure."""
+    if not asked and not over and not unsent:
+        return ""
+    parts = []
+    if asked == 1:
+        parts.append("DMbot asked you about 1 map in it, in your private chat with DMbot.")
+    elif asked:
+        parts.append(
+            f"DMbot asked you about {asked} maps in it, one question each, in your private chat"
+            " with DMbot."
+        )
+    if unsent:
+        parts.append(
+            "DMbot couldn't send you its map questions. Open your private messages to DMbot and"
+            " upload it again."
+        )
+    if over:
+        more = "more " if asked else ""
+        what = f"1 {more}map wasn't" if over == 1 else f"{over} {more}maps weren't"
+        stay = "It stays" if over == 1 else "They stay"
+        parts.append(
+            f"{what} asked about (DMbot asks about {MAPS_ASKED_AT_MOST} a file). {stay} under"
+            " Pictures, for the DMs only."
+        )
+    return "\n🗺️ " + " ".join(parts)
+
+
+def pictures_kept_line(n: int, missed: int = 0, undo: bool = False) -> str:
+    """The note's line for the file's maps, tables and handouts kept for the DMs (#4003 slice c):
+    where to find them, how they go, and how many couldn't be kept. Counts only. Pure."""
+    if not n and not missed:
+        return ""
+    line = "\n🖼️ "
+    if n:
+        what = "1 picture" if n == 1 else f"{n} pictures"
+        line += f"Kept {what} from this file for the DMs only. See Pictures on the website."
+        gone = "it" if n == 1 else "them"
+        line += (
+            f" ↩️ Undo this upload removes {gone} too."
+            if undo
+            else (" Delete any you don't want there.")
+        )
+    if missed:
+        more = "more " if n else ""
+        what = f"1 {more}picture" if missed == 1 else f"{missed} {more}pictures"
+        line += (" " if n else "") + (
+            f"{what} couldn't be kept: no room left for pictures, or a storage problem. Delete "
+            "some under Pictures on the website to make room."
+        )
+    return line
+
+
+def names_over_cap_line(dropped: Mapping[str, int]) -> str:
+    """The note's lines for names past the one-document limit (#5055 A, #5056 point 2; Supervisor's
+    ruling) and for names in a part of the list that couldn't be read (#5056 point 3), so a shorter
+    list is never a silent one. Counts only, never a name. Pure."""
+    out = ""
+    if n := dropped.get(bg.NAMES_OVER_CAP, 0):
+        more = "1 more name was" if n == 1 else f"{n} more names were"
+        out += (
+            f"\n📄 {more} left out. DMbot lists up to {bg.MAX_NAMES} names from one document. To "
+            f"get {'it' if n == 1 else 'them'}, split the document and upload each part."
+        )
+    if n := dropped.get(bg.NAMES_UNREAD, 0):  # (#5056 point 3: a part of the list not read)
+        what = "1 name" if n == 1 else f"{n} names"
+        out += (
+            f"\n📄 {what} couldn't be read in full, so {'it was' if n == 1 else 'they were'} left "
+            "out. Upload the document again to read the rest: names you already have are skipped."
+        )
+    return out
+
+
+def pictures_unread_line(n: int, pages: Sequence[int] = ()) -> str:
+    """The note's line for pictures that weren't read in full (#4003 slice b): how many, and on
+    which pages, so the DM can look at them (the ux-critic's words). Counts and page numbers
+    only. Pure."""
+    if not n:
+        return ""
+    shown = sorted(set(pages))
+    if not shown:  # (the whole read failed: every picture was missed)
+        what = "1 picture" if n == 1 else f"{n} pictures"
+        verb = "its" if n == 1 else "their"
+        return (
+            f"\n🖼️ {what} couldn't be read in full, so {verb} words may be missing. Check the "
+            "file's maps and handouts yourself."
+        )
+    named = [str(p) for p in shown[:PAGES_SHOWN]]
+    more = len(shown) - len(named)
+    if more:
+        where = f"pages {', '.join(named)} and {more} more"
+    elif len(named) == 1:
+        where = f"page {named[0]}"
+    else:
+        where = f"pages {', '.join(named[:-1])} and {named[-1]}"
+    if n == 1:
+        return (
+            f"\n🖼️ 1 picture ({where}) couldn't be read in full, so its words may be missing. "
+            "Check it yourself."
+        )
+    ending = "Check that page yourself." if len(shown) == 1 else "Check those pages yourself."
+    return (
+        f"\n🖼️ {n} pictures ({where}) couldn't be read in full, so their words may be missing. "
+        + ending
+    )
 
 
 def picture_held_line(n: int) -> str:
@@ -1356,6 +2053,29 @@ def trait_questions_line(n: int) -> str:
 
 
 SHEET_LANGUAGES_SHOWN = 5  # the note names a few; the rest are counted
+
+
+def heard_sheet_languages(campaign: str, session: str, found: Sequence[tuple[str, str]]) -> str:
+    """The DM's private message for languages a session heard a player character speak that their
+    sheet lacks (#4229 1d; the ux-critic's words): the campaign and the session first, what was
+    heard in the past tense (it can be misheard), and what to do. "" for none."""
+    if not found:
+        return ""
+    shown = found[:SHEET_LANGUAGES_SHOWN]
+    lines = [
+        f"• **{_md(who)}** spoke **{_md(lang)}**, which isn't on their sheet."
+        for who, lang in shown
+    ]
+    more = len(found) - len(shown)
+    if more > 0:
+        lines.append(f"…and {more} more.")
+    return "\n".join(
+        [
+            f"🗣️ **{_md(campaign)}**, {session}: DMbot heard",
+            *lines,
+            "If that's right, the player can add it to their sheet. Nothing was changed.",
+        ]
+    )
 
 
 def sheet_languages_line(found: Sequence[tuple[str, str]]) -> str:
@@ -1505,6 +2225,47 @@ async def store_place_facts(
     return written.value["written"]
 
 
+async def store_biases(memory: MemoryStore, campaign: Campaign, text: str) -> int:
+    """A place's, group's or people's feeling toward a lineage or a named culture, from set phrases
+    in the lore (`bias_read`, #4229 slice 4), written as DMbot's read for the DM to check in World
+    notes. Lore only (Supervisor's ruling: sessions come after the sample scores). A name two
+    entries share is skipped (DMbot can't tell which). Never raises; the log gets counts only."""
+    try:
+        lookup = CampaignLookup.build(await memory.lookup_data(campaign.guild_id, campaign.id))
+        onto = await memory.ontology(campaign.guild_id, campaign.id)
+        cultures = {
+            name: culture_id
+            for culture_id, name, _status in await memory.map_cultures(
+                campaign.guild_id, campaign.id
+            )
+        }
+    except Exception as exc:  # the type only: a database error can quote a row
+        log.warning("Biases couldn't be read (%s)", type(exc).__name__)
+        return 0
+    holders: dict[str, set[str]] = {}
+    for entry in lookup.names:
+        who = lookup.entities.get(entry.entity_id)
+        if who is None or who.status == REJECTED or entry.secret:
+            continue
+        # (a place, a group or a people: a person's own dislike is no bias, the owner's rule)
+        if any(onto.is_a(who.type, kind) for kind in ("place", "faction", "people")):
+            holders.setdefault(entry.text, set()).add(who.id)
+    unique = {name: next(iter(ids)) for name, ids in holders.items() if len(ids) == 1}
+    # (off the event loop: a long upload with many names takes a moment, and voice must not wait)
+    found = await asyncio.to_thread(bias_read.read, text, unique, cultures)
+    if not found:
+        return 0
+    try:
+        written = await memory.add_read_biases(
+            campaign.guild_id, campaign.id, found, source=BACKGROUND_SOURCE
+        )
+    except Exception as exc:  # the type only
+        log.warning("Biases couldn't be kept (%s)", type(exc).__name__)
+        return 0
+    log.info("Biases read: %d found, %d new", len(found), written.value)
+    return written.value
+
+
 async def _road_conditions(
     memory: MemoryStore,
     campaign: Campaign,
@@ -1575,7 +2336,9 @@ async def thread_inputs(
     known: list[str] = []
     for t in await memory.threads(guild_id, campaign_id):
         have.append((name_key(t.thread.name), frozenset(i.who.id for i in t.involved)))
-        if t.state in LIVE_STATES:
+        # (by its condition: comparing the state row itself never matched, so the session reader
+        # was told no thread at all; found in #4522 5b)
+        if t.state is not None and t.state.condition in LIVE_STATES:
             known.append(t.thread.name)
     rows = []
     for entry in lookup.names:
@@ -1591,6 +2354,104 @@ async def thread_inputs(
     entries = thread_read.entries_by_name(rows)
     names = {i: e.name for i, e in lookup.entities.items()}
     return have, entries, names, known
+
+
+async def open_mysteries(memory: Any, guild_id: int, campaign_id: str) -> list[tuple[str, str]]:
+    """The open mysteries a session's theories may answer (#4655, quests slice 7b), as (thread id,
+    name): kept mysteries that are live (a hint, not started or happening now), the ones touched
+    most recently first, at most `readings.MYSTERIES_SHOWN`. The DM's view, as the reading is."""
+    from dmbot.memory.models import CONFIRMED
+    from dmbot.memory.readings import MYSTERIES_SHOWN
+    from dmbot.memory.threads import LIVE_STATES
+
+    live = [
+        t
+        for t in await memory.threads(guild_id, campaign_id)
+        if t.thread.type == "mystery"
+        and t.thread.status == CONFIRMED
+        and t.state is not None
+        and t.state.condition in LIVE_STATES
+    ]
+    live.sort(key=lambda t: -t.last_touch)
+    return [(t.thread.id, t.thread.name) for t in live[:MYSTERIES_SHOWN]]
+
+
+async def progress_inputs(memory: Any, guild_id: int, campaign_id: str) -> list[Any]:
+    """The open threads and their standing parts, for the session reader's progress lines (#4522
+    5b; `session_progress.KnownThread`): the DM's view, as the reading is the DM's. Live threads
+    only (a hint, not started or happening now), the ones touched most recently first, so the
+    model's list keeps the busiest when it is cut."""
+    from dmbot.memory import session_progress
+    from dmbot.memory.gate import Viewer
+    from dmbot.memory.threads import LIVE_STATES
+
+    live = [
+        t
+        for t in await memory.threads(guild_id, campaign_id)
+        if t.state is not None and t.state.condition in LIVE_STATES
+    ]
+    live.sort(key=lambda t: -t.last_touch)
+    live = live[: session_progress.KNOWN_MAX]
+    if not live:
+        return []
+    parts = await memory.parts_of_threads(
+        guild_id, campaign_id, [t.thread.id for t in live], Viewer.the_dm()
+    )
+    standing: dict[str, list[session_progress.KnownPart]] = {}
+    for p in parts:
+        if p.closed is None and p.status == CONFIRMED:
+            standing.setdefault(p.thread_id, []).append(
+                session_progress.KnownPart(p.id, p.kind, p.words, p.state)
+            )
+    # (each thread's tied clues, the DM's view, so a "clue found" can name one: #4624 6c; a thread
+    # with none costs one short read)
+    clues = {
+        t.thread.id: tuple(
+            session_progress.KnownClue(c.clue_id, c.name)
+            for c in await memory.thread_clues(guild_id, campaign_id, t.thread.id, Viewer.the_dm())
+        )
+        for t in live
+    }
+    return [
+        session_progress.KnownThread(
+            t.thread.id,
+            t.thread.name,
+            tuple(standing.get(t.thread.id, ())),
+            t.state.condition if t.state is not None else "",
+            clues.get(t.thread.id, ()),
+        )
+        for t in live
+    ]
+
+
+async def clue_finders(memory: Any, guild_id: int, campaign_id: str) -> session_progress.Finders:
+    """Who may have found a clue in a session (#4624 6c; `session_progress.Finders`): the
+    campaign's player characters, by each of their kept names (a name two share is left out), and
+    by the player who plays each. Only player characters: an NPC holding a clue has not found it
+    (Supervisor's ruling 2 on #4624)."""
+    from dmbot.memory import session_progress
+    from dmbot.memory.models import PLAYER_CHARACTER, name_key
+
+    pcs = [
+        e
+        for e in await memory.entities(guild_id, campaign_id, statuses=(CONFIRMED,))
+        if e.role == PLAYER_CHARACTER and not e.party
+    ]
+    ids = {e.id for e in pcs}
+    by_name: dict[str, set[str]] = {}
+    for e in pcs:
+        by_name.setdefault(name_key(e.name), set()).add(e.id)
+    for alias in await memory.aliases(guild_id, campaign_id):
+        if alias.entity_id in ids and alias.status == CONFIRMED:
+            by_name.setdefault(name_key(alias.text), set()).add(alias.entity_id)
+    by_player: dict[int, set[str]] = {}
+    for e in pcs:
+        if e.played_by is not None:
+            by_player.setdefault(int(e.played_by), set()).add(e.id)
+    return session_progress.Finders(
+        {k: next(iter(v)) for k, v in by_name.items() if len(v) == 1},
+        {k: next(iter(v)) for k, v in by_player.items() if len(v) == 1},
+    )
 
 
 async def store_thread_suggestions(
@@ -1658,13 +2519,15 @@ async def ask_languages(
     spoken: Sequence[traits_read.Spoken],
     upload: str,
     notice_id: str | None,
+    session_id: str | None = None,
 ) -> tuple[int, list[tuple[str, str]]]:
     """The languages the lore gives characters the campaign already had (#4229 slice 1c,
     Supervisor's ruling): one with no sheet that doesn't know it yet gets a question, as #3926 does
     for a lineage ("Does Brewner speak Giant?"); a player character whose sheet lacks it is named
     to the DM alone instead (a private line after the upload's note), with nothing stored. Only a
     confirmed character, and never a name two entries share. Returns the new questions and the
-    sheet lines. Never raises."""
+    sheet lines. Never raises. `session_id`: heard in that session (#4229 1d), so the question goes
+    with its transcript and its speakers' "delete my data" (#4745)."""
     offers: list[trait_offers_mod.Offer] = []
     on_sheets: list[tuple[str, str]] = []
     try:
@@ -1699,7 +2562,12 @@ async def ask_languages(
                 continue
             offers.append(
                 trait_offers_mod.Offer(
-                    entity_id, Trait(LANGUAGE, s.language, "", None, False), s.quote, upload
+                    entity_id,
+                    Trait(LANGUAGE, s.language, "", None, False),
+                    s.quote,
+                    upload,
+                    speaker_ids=s.speakers,
+                    session_id=session_id,
                 )
             )
     except Exception as exc:  # the type only: a database error can quote a row
@@ -1967,6 +2835,7 @@ async def store(
     traits: Mapping[str, Sequence[Trait]] | None = None,
     made: dict[str, str] | None = None,
     notes: Mapping[str, str] | None = None,
+    refused: Counter[str] | None = None,
 ) -> dict[str, list[str]]:
     """Each name as a suggestion with its quote (never confirmed), its other spellings with it and
     a disguise kept as a secret name. One change for the whole list: one reload of the live names,
@@ -1979,6 +2848,8 @@ async def store(
     `fold_secret`: only when the DM chose "everyone knows it", a disguise the text gives is just
     another public name. `traits` (#2959 item 3): a new character's lineage and classes, by its
     name's key, written in the same change as the name.
+    `refused` (#5056): counted by the rule's fixed label, each name a rule refuses; it is left out
+    alone while the others are stored.
     `known_by` (the uploader's player character, #2935): a secret name the upload gives starts as
     known by that character, as a kept connection does; with none, it is the DM's alone. That is
     set after the names, in changes of its own: Undo of the names removes the name and, with it,
@@ -1987,9 +2858,12 @@ async def store(
     items: list[bg.Found] = []
     for item in found:
         try:
-            check_named(item.kind, item.name)  # one refused name must not stop the others
+            # one refused name must not stop the others; kept although `name_refusal` below checks
+            # this too: it runs before each name's note and place level are worked out
+            check_named(item.kind, item.name)
         except MemoryRuleError as exc:
             log.info("Skipped a name from a background: %s", exc)
+            trace_note.note(item.name, trace_note.STORE_REFUSED)
             continue
         note = f'{BACKGROUND}: "{item.quote}"' if item.quote else BACKGROUND
         if notes and name_key(item.name) in notes:  # (its own note: read from a picture, #4003)
@@ -2026,6 +2900,30 @@ async def store(
         )
         items.append(item)
     stored: dict[str, list[str]] = {}
+    # Each name checked as `add_names` will check it (#5056): one that a rule refuses is left out
+    # alone and counted by its rule, where it used to make the whole call raise and lose every
+    # name of the upload. (A stand-in store without the campaign's kinds skips this: `add_names`
+    # still checks, as before. The kinds are read before the write: one the DM switches off in
+    # between still makes `add_names` refuse the whole call, as before, and is logged below.)
+    ontology = getattr(memory, "ontology", None)
+    if names and ontology is not None:
+        onto = await ontology(campaign.guild_id, campaign.id)
+        refusals = [name_refusal(onto, n) for n in names]
+        left_out = Counter(r for r in refusals if r)
+        if left_out:
+            # (fixed labels and counts only: never a name from the DM's text)
+            log.info(
+                "Left out %d name(s) a rule refused: %s",
+                sum(left_out.values()),
+                ", ".join(f"{k}={v}" for k, v in sorted(left_out.items())),
+            )
+            if refused is not None:
+                refused.update(left_out)
+            for item, why in zip(items, refusals, strict=True):
+                if why:  # (the rule's fixed label)
+                    trace_note.note(item.name, trace_note.STORE_REFUSED, why)
+            keep = [i for i, r in enumerate(refusals) if not r]
+            names, items = [names[i] for i in keep], [items[i] for i in keep]
     if not names:
         return stored
     try:
@@ -2034,8 +2932,14 @@ async def store(
         )
     except MemoryRuleError as exc:
         log.info("Skipped the names from a background: %s", exc)
+        for item in items:
+            trace_note.note(item.name, trace_note.STORE_REFUSED)
         return stored
     for name, item, entity_id in zip(names, items, written.value, strict=False):
+        # (None: its key was taken meanwhile, or the entry is gone)
+        trace_note.note(
+            item.name, trace_note.STORE_REFUSED if entity_id is None else trace_note.STORED
+        )
         if entity_id is not None:
             stored.setdefault(name.type, []).append(entity_id)
             if made is not None:  # (each new name's key to its entry, for the NPC guesses)
@@ -2065,18 +2969,25 @@ async def _record_sources(
     stored: Mapping[str, Sequence[str]],
     upload: Upload,
     label: str,
+    headings: Mapping[str, str] | None = None,
 ) -> None:
     """Which upload made the names just stored (#3675 Part B), for the Names page's filter: the
     website's upload id when there is one, else the dated label the DM sees. Only names this read
     made (a name another entry already had is not this upload's). Never a reason to lose a name:
-    a failed write is logged by its type and the names stay."""
+    a failed write is logged by its type and the names stay. `headings`: by entry id, the section
+    each was read under (#5050), kept beside the label."""
     made = [i for ids in stored.values() for i in ids]
     record = getattr(memory, "record_name_sources", None)  # (a stand-in store may not have it)
     if not made or record is None:
         return
     try:
         await record(
-            campaign.guild_id, campaign.id, made, upload_key=upload.source_id or label, label=label
+            campaign.guild_id,
+            campaign.id,
+            made,
+            upload_key=upload.source_id or label,
+            label=label,
+            **({"headings": dict(headings)} if headings else {}),
         )
     except Exception as exc:  # the type only: a database error can quote a row
         log.warning("Couldn't record which upload the names came from (%s)", type(exc).__name__)
@@ -2218,6 +3129,8 @@ async def _secret_names_known_by(
                 [known_by],
                 source=DM,
                 dm_chose_secret=False,
+                backstory_of=known_by,  # (from that character's backstory, #4795)
+                adding=True,  # (everyone the DM told already keeps knowing it, #4977)
             )
         except MemoryRuleError:
             log.info("A secret name's first knowers were refused")
@@ -2454,8 +3367,13 @@ async def announce(
         from dmbot.ui.thread_questions import ThreadQuestionsButton
 
         asks.append(partial(ThreadQuestionsButton, campaign.id))
+    if done.secret_questions:  # (the card opens privately, for a DM: #4524)
+        from dmbot.ui.secret_questions import SecretQuestionsButton
+
+        asks.append(partial(SecretQuestionsButton, campaign.id))
+    private = secret_questions_ui.revealed_text(list(done.revealed_lines))
     posted: discord.Message | None = await bot.post_upload_notice(
-        campaign, notice, done.questions_left, asks
+        campaign, notice, done.questions_left, asks, private=private
     )
     text = notice_text(notice.label, notice.counts, done.questions_left)
     if posted is not None:
@@ -2466,6 +3384,13 @@ async def announce(
         view = notice_view(notice, site_url=bot.settings.site_url, asks=[m() for m in asks])
     if done.knowledge_note:
         card += done.knowledge_note
+    # (#4003 slice b: on the DM's own card)
+    card += pictures_unread_line(done.pictures_unread, done.unread_pages)
+    card += names_over_cap_line(done.dropped)
+    card += pictures_kept_line(done.pictures_kept, done.pictures_not_kept, done.pictures_undo)
+    card += maps_asked_line(done.maps_asked, done.maps_over, done.maps_unsent)
+    if interaction.user.id in campaign.dm_user_ids:  # (a manager who isn't a DM: counts only)
+        card += private
     with contextlib.suppress(discord.HTTPException):
         await interaction.edit_original_response(content=card, view=view, allowed_mentions=NO_PINGS)
     return posted
@@ -2538,6 +3463,29 @@ def upload_label(label: str, now: float) -> str:
     return logic.shorten(label, UPLOAD_MAX - len(when)) + when  # (the date is never cut off)
 
 
+def _kept_thing(lookup: CampaignLookup, onto: Ontology, e: NameEntry) -> bool:
+    """A kept item's or place's own main name in small letters ("wolf figurine") is an end too
+    (#4923; Supervisor's ruling): only its main name, never another spelling; only an item or a
+    place (people and groups keep #3431's rule: "the guard"); the only entry with that name key
+    (any spelling of any entry, secret or waiting too), so two are never a guess; and never one
+    starting "the", "a" or "an". The caller checks it is confirmed, not secret and no person at the
+    table, and matches it only whole (`background.keep_connections`'s `whole_only`). `by_key` holds
+    story names only (the table's people are `people_by_key`), so a person never counts here."""
+    entity = lookup.entities[e.entity_id]
+    return (
+        e.text == entity.name
+        and (onto.is_a(entity.type, "item") or onto.is_a(entity.type, "place"))
+        and descriptions.kept_thing_alone(e.text)
+        and len({x.entity_id for x in lookup.by_key.get(e.key, ())}) == 1
+    )
+
+
+def _pronoun_ends(ends: Mapping[str, str], whole_only: Collection[str]) -> list[str]:
+    """The names an open pronoun may be settled to: the ends, without the small-letter things
+    #4923 let in, which reach only connections that name them whole."""
+    return [n for n in ends.values() if n not in whole_only]
+
+
 async def queue_links(
     bot: Any,
     memory: MemoryStore,
@@ -2568,6 +3516,7 @@ async def queue_links(
     made_unnamed: list[str] | None = None,
     npc_guesses: Mapping[tuple[str, str, str], Mapping[str, float]] | None = None,
     text: str = "",
+    revealable: list[Relation] | None = None,
 ) -> int:
     """Keep the reading's connections for later (`BackstoryLinks`), as entry IDs. An end is a
     name of this reading or a confirmed public name of the campaign; a pair the campaign has
@@ -2588,25 +3537,28 @@ async def queue_links(
     `world_links` (#2959): the connections (their two names' keys and the kind) the players know
     once kept, by the upload's choice; `world_all`: all of them (the DM said everything is known),
     which also covers the ones made from a settled pronoun, a "Which one?" question and an unnamed
-    person. `world_level`: how they are known (`lore_knowledge.SURE`, or `GUESS` for the AI's)."""
+    person. `world_level`: how they are known (`lore_knowledge.SURE`, or `GUESS` for the AI's).
+    `revealable` (#4524 slice 1b): with `world_all`, filled with the connections the campaign keeps
+    from the players that this text states itself, for the read to reveal."""
     store = getattr(bot, "backstory_links", None)
     # (an upload with places and no connections still has a chain of where the story is: #4173)
     if store is None or not (any(answers) or unsettled or unnamed or text):
         return 0
     lookup = CampaignLookup.build(await memory.lookup_data(campaign.guild_id, campaign.id))
+    onto = await memory.ontology(campaign.guild_id, campaign.id)
     ends: dict[str, str] = {}
+    whole_only: set[str] = set()  # (the names `_kept_thing` let in: matched whole only, #4923)
     for key, entries in lookup.by_key.items():
         for e in entries:
             # (a description such as "the woman" is no end of a connection: #3431; the lookup does
             # not carry who typed a name, so only a name with a capital counts here, and the
             # Cleaner, which only fixes spelling, still reads every spelling)
-            if (
-                e.confirmed
-                and not e.secret
-                and not e.person
-                and descriptions.matches_alone(e.text, e.kind, "")
-            ):
-                ends.setdefault(key, lookup.entities[e.entity_id].name)
+            if e.confirmed and not e.secret and not e.person:
+                if descriptions.matches_alone(e.text, e.kind, ""):
+                    ends.setdefault(key, lookup.entities[e.entity_id].name)
+                elif _kept_thing(lookup, onto, e):
+                    ends.setdefault(key, lookup.entities[e.entity_id].name)
+                    whole_only.add(lookup.entities[e.entity_id].name)
     owners: dict[str, set[str]] = {}
     for main, spellings in (known_spellings or {}).items():
         for sp in spellings:
@@ -2649,21 +3601,47 @@ async def queue_links(
         if r.predicate == "knows" and r.to_session_at is None
     }
 
+    by_triple = {(r.subject_id, r.predicate, r.object_id): r for r in live if not r.assumed}
+    to_reveal: set[str] = set()
+
+    def note_reveal(c: bg.Connection, triple: tuple[str, str, str]) -> None:
+        """A World read that states a connection the campaign keeps from the players reveals it
+        (#4524 slice 1b): only one it states itself (never DMbot's inference), never one it writes
+        through a secret name (`c.secret`: that would tie the disguise to the person in public),
+        and only when its kept words are the text's own or there are none: the reveal shows no
+        more than the text says (a "knows" the text says with no word keeps a stored feeling)."""
+        if revealable is None or not world_all or c.inferred or c.secret:
+            return
+        r = by_triple.get(triple)
+        if r is None or not (r.secret or r.unrevealed) or r.id in to_reveal:
+            return
+        if r.detail and name_key(r.detail) != name_key(c.words):
+            return
+        to_reveal.add(r.id)
+        revealable.append(r)
+
     def known(c: bg.Connection) -> bool:
         a, b = entry(c.a), entry(c.b)
         if a is None or b is None:
             return True  # an end that is no entry of the campaign (a name that was refused)
         if c.how == "knows" and (a, "knows", b) in have:
             # the same way round: known only when it says the same about the feeling (#3175)
-            return feeling_words.sign_of(knows_feeling.get((a, b), "")) == feeling_words.sign_of(
+            same = feeling_words.sign_of(knows_feeling.get((a, b), "")) == feeling_words.sign_of(
                 c.words
             )
+            if same:
+                note_reveal(c, (a, "knows", b))
+            return same
         how = (
             f"{c.how}:{route_words.canonical(c.words)}"
             if c.how == route_words.ROUTE_TO and route_words.canonical(c.words)
             else c.how
         )
-        if (a, how, b) in have or (c.how in symmetric and (b, how, a) in have):
+        # (a companion link named the wrong way round is asked turned, #5164: the kept one, either
+        # way round, is the same fact)
+        both = c.how in symmetric or c.how == TRAVELS_WITH
+        if (a, how, b) in have or (both and (b, how, a) in have):
+            note_reveal(c, (a, how, b) if (a, how, b) in have else (b, how, a))
             return True
         # A friendship or enmity stored the old way (ally_of, enemy_of) is the same fact as
         # "knows" with the feeling that matches it (#3175): not offered a second time.
@@ -2673,14 +3651,23 @@ async def queue_links(
     settled = who_resolve.Settled()
     if unsettled:
         if who_ai is not None:
-            names = [*dict.fromkeys([*ends.values(), *(f.name for f in found)])]
+            names = [*dict.fromkeys([*_pronoun_ends(ends, whole_only), *(f.name for f in found)])]
+            # The AI is offered the best five by the "Who is this?" ranking (#2790 slice 2): one
+            # ranker. Entries the players don't know yet are candidates too (nearly every entry a
+            # lore read meets); only the read's own `names`, which hold no secret name, may be
+            # offered, and what is kept goes through the same secrecy as before.
+            pool = who_resolve.pool_for(
+                who_step.candidates_from(lookup, include_hidden=True),
+                [(f.name, f.kind) for f in found],
+                lookup.confirmed_neighbours,
+            )
             settled = await who_resolve.settle(
-                unsettled, who_ai, names, until=until, progress=on_who, players=players
+                unsettled, who_ai, names, until=until, progress=on_who, players=players, pool=pool
             )
         else:
             # (the check was switched off: left out and counted, as before it existed, except an
             # open pronoun that names a player character, which waits for the DM: #3238)
-            names = [*dict.fromkeys([*ends.values(), *(f.name for f in found)])]
+            names = [*dict.fromkeys([*_pronoun_ends(ends, whole_only), *(f.name for f in found)])]
             settled = who_resolve.pc_picks(unsettled, names, players)
         if dropped is not None:
             dropped["not_in_text"] += settled.unresolved
@@ -2697,7 +3684,7 @@ async def queue_links(
     kept = bg.keep_connections(
         answers, found, ends, cap=bg.MAX_CONNECTIONS, skip=known, dropped=dropped,
         questions=questions, speaker=speaker, picks=picks,
-        secret_keys={*secret_spellings, *campaign_secrets},
+        secret_keys={*secret_spellings, *campaign_secrets}, whole_only=whole_only,
     )  # fmt: skip
     # A pronoun-resolved question or unnamed person is secret as a connection would be: when its
     # named end is a secret spelling, of this reading or of the campaign (`keep_connections` does
@@ -2735,10 +3722,6 @@ async def queue_links(
         """The kind this connection may have between these two entries (#3035): its own when the
         ends fit it, "is in" for a place in a place that the AI called a membership, else None.
         A campaign's own kind and the catch-all take any ends."""
-        if c.how == "travels_with":
-            b = lookup.entities[b_id]
-            if not (b.type == "character" and b.role == "player_character"):
-                return None  # a document names the player character, never the party (#3176)
         term = onto.predicates.get(c.how)
         if term is None or not term.core or c.how == FALLBACK_PREDICATE:
             return c.how
@@ -2764,10 +3747,27 @@ async def queue_links(
         for ka, how, kb in world_links
         if (x := entry(ka)) is not None and (y := entry(kb)) is not None
     }
-    rows = []
+    rows: list[NewLink] = []
     for c in kept:
         if (a := entry(c.a)) is None or (b := entry(c.b)) is None:
             continue
+        said = (a, b)  # (the read's own order: the world-link check below goes by it)
+        if c.how == TRAVELS_WITH:
+            # The store's one check, before the DM is asked (#5164): a pair named the wrong way
+            # round is asked the right way round, and two player characters are never asked.
+            turned = companion_order(
+                companion_end(lookup.entities[a]),
+                companion_end(lookup.entities[b]),
+                BACKGROUND_SOURCE,
+            )
+            if turned is None:
+                if dropped is not None:
+                    dropped["bad_kind"] += 1
+                continue
+            if turned:
+                a, b = b, a
+            if any((r.subject_id, r.predicate, r.object_id) == (a, TRAVELS_WITH, b) for r in rows):
+                continue  # (said both ways round in one read: one question, #5164)
         how = fitted(c, a, b)
         if how is None:  # the ends do not fit the kind: counted, never stored
             if dropped is not None:
@@ -2776,8 +3776,8 @@ async def queue_links(
         world = (
             world_level
             if world_all
-            or (a, c.how, b) in world_ids
-            or (c.how in symmetric and (b, c.how, a) in world_ids)
+            or (said[0], c.how, said[1]) in world_ids
+            or (c.how in symmetric and (said[1], c.how, said[0]) in world_ids)
             else 0
         )
         if how == DISGUISED_AS:  # a disguise is a plot secret by nature, under every choice (#3091)
@@ -2803,6 +3803,7 @@ async def queue_links(
                 or known_by,
                 world,
                 inferred=c.inferred,  # (DMbot's inference waits for the DM's own press, #2959)
+                inferred_sure=c.inferred_sure,  # (a region's listed town, #4636 part 3)
                 # (who DMbot guesses knows it, written once it is kept: #2959 slice 3)
                 npc_guesses=dict(
                     (npc_guesses or {}).get((name_key(c.a), c.how, name_key(c.b)), {})
@@ -2822,6 +3823,7 @@ async def queue_links(
             )
         )
     if settled.unnamed:  # (nothing here runs when the check is off: the rows are as they were)
+        settled.unnamed = _companions_fit(settled.unnamed, entry, lookup.entities, dropped)
         room = max(0, bg.MAX_CONNECTIONS - len(rows))
         if len(settled.unnamed) > room and dropped is not None:
             dropped["over_cap"] += len(settled.unnamed) - room  # (counted; no entry is made)
@@ -2926,6 +3928,35 @@ async def _assumed_rows(
         NewLink(place, "located_in", parent, "", upload=upload, assumed=True)
         for place, parent in story_chain.assumed_parents(text, list(chained.values()), stated)
     ]
+
+
+def _companions_fit(
+    links: Sequence[who_resolve.UnnamedLink],
+    entry: Callable[[str], str | None],
+    entities: Mapping[str, Entity],
+    dropped: bg.Dropped | None,
+) -> list[who_resolve.UnnamedLink]:
+    """A companion link with a person the read could not name, put through the store's one check
+    before any unnamed entry is made for it (#5164): the unnamed end is a new character or group,
+    never a player character, so it may only be the companion. One the store would refuse (the
+    named end is no player character, or the unnamed one is a group) is counted, never asked."""
+    out: list[who_resolve.UnnamedLink] = []
+    for u in links:
+        named = entry(u.fixed)
+        if u.how == TRAVELS_WITH and named is not None and named in entities:
+            kind = "faction" if descriptions.is_described_group(u.what) else "character"
+            unnamed = {"type": kind, "role": None, "party": False}
+            named_end = companion_end(entities[named])
+            first, second = (named_end, unnamed) if u.fixed_is_a else (unnamed, named_end)
+            order = companion_order(first, second, BACKGROUND_SOURCE)
+            if order is None:
+                if dropped is not None:
+                    dropped["bad_kind"] += 1
+                continue
+            if order:
+                u = replace(u, fixed_is_a=not u.fixed_is_a)
+        out.append(u)
+    return out
 
 
 async def _unnamed_rows(
@@ -3360,6 +4391,11 @@ HAND_OVER_KEEP = {
 HAND_OVER_SECRET = "**{a}** stays as they know them."
 SHOW_PLAYERS = "👁️ Let players see it"
 HIDE_PLAYERS = "🤫 Hide from players"
+SOME_KNOW = "👥 Some know"
+SOME_KNOW_REFUSED = (
+    "That one can't be limited to some characters: it uses a secret name, or it changes what "
+    "someone else holds. Keep it as secret, or keep it for everyone."
+)
 SECRET_NAME_LINE = "🤫 Hidden from players: it uses a secret name."
 
 
@@ -3472,6 +4508,10 @@ class ConnectionOffer(_Menu):
         self.add_item(self.no_button)
         self.toggle = _Button(self._toggle, label=HIDE_PLAYERS, style=grey, row=1)
         self.add_item(self.toggle)
+        # 👥 Some know (#4534): only the ticked player characters learn it; the rest of the table
+        # hears it when it is said. The picker's Save hands its ticks straight to `_answer`.
+        self.some = _Button(self._some, label=SOME_KNOW, style=grey, row=1)
+        self.add_item(self.some)
         self.add_item(_Button(self._skip, label="⏭️ Skip the rest", style=grey, row=2))
         self.all_button = _Button(self._keep_all, label="✅ Keep all", style=grey, row=2)
         self.add_item(self.all_button)
@@ -3492,7 +4532,10 @@ class ConnectionOffer(_Menu):
         waiting = await store.waiting(campaign.guild_id, campaign.id, symmetric=symmetric)
         ready = [w for w in waiting if w.ready]
         self.changes = await keep.changes_among(memory, campaign.guild_id, campaign.id, ready)
-        if any(w.hand_over for w in ready):  # (what the players see decides a hand-over's line)
+        # What the players see decides a hand-over's line and whether a world connection "waits to
+        # be said" (#4827: it was read only for a hand-over, so every world connection said "waits"
+        # while ✅ saved it as the players' own)
+        if any(w.hand_over or w.world for w in ready):
             self.shown_ids = await keep.shown_entry_ids(memory, campaign.guild_id, campaign.id)
         return ready
 
@@ -3538,6 +4581,8 @@ class ConnectionOffer(_Menu):
             view = self._players(c)
             self.toggle.label = view.label or HIDE_PLAYERS
             self.toggle.disabled = not view.label
+            # (a secret spelling can only be kept as secret; a hand-over ends what another holds)
+            self.some.disabled = not self.characters or view.secret or c.secret or bool(c.hand_over)
 
     async def load(self, interaction: discord.Interaction) -> bool:
         campaign = await _campaign_for(interaction, self.campaign_id)
@@ -3585,12 +4630,13 @@ class ConnectionOffer(_Menu):
             return plain
         return link_words(r.predicate, r.detail, r.directional, feeling=True, knows_how=r.knows_how)
 
-    def text(self) -> str:
-        """The card, with the walk's part line above it when this is inside "Check everything"."""
+    def text(self, note: str = "") -> str:
+        """The card, with the walk's part line above it when this is inside "Check everything",
+        and `note` (who the last 👥 Some know saved it for, #4682) above both."""
         if self.walk is None or self.current is None:
-            return self._card()
+            return note + self._card()
         done = self.kept + self.left_out + 1
-        return progress(self.walk, done, max(self.total, done)) + self._card()
+        return note + progress(self.walk, done, max(self.total, done)) + self._card()
 
     def _card(self) -> str:
         c = self.current
@@ -3604,13 +4650,17 @@ class ConnectionOffer(_Menu):
         )  # fmt: skip
         if how == c.predicate.replace("_", " "):
             how = self.words.get(c.predicate, how)
+        # (what a companion link means, said on the card itself, #5164)
+        means = f": {TRAVELS_WITH_MEANS}." if c.predicate == TRAVELS_WITH else ""
         view = self._players(c)
         who = self.characters.get(c.known_by)
         mine = ""
         if who is not None:
             name = _md(who[:40])
+            # (DMbot's guess shown before the answer: the icon says how many, #4682; it writes
+            # nothing, 👥 Some know opens the picker with it ticked)
             mine = (
-                f"👥 **{name}**'s character will know it.\n"
+                f"{knower_icon(1)} DMbot thinks only {name} knows this.\n"
                 if not (view.secret or c.secret)
                 else f"👥 **{name}**'s character won't know it: it is hidden.\n"
             )
@@ -3637,7 +4687,7 @@ class ConnectionOffer(_Menu):
             proposed = bold_what_changed(now, f"{_md(c.subject)} {how} {_md(c.object)}")
             return (
                 f"📜 **Connection {n} of {self.total}**\n"
-                + f"🙋❓ **PROPOSED:** {proposed}{handed[0]}\n"
+                + f"🙋❓ **PROPOSED:** {proposed}{handed[0]}{means}\n"
                 + f"Now: {now}\n"
                 + mine
                 + source
@@ -3648,7 +4698,8 @@ class ConnectionOffer(_Menu):
             )
         return (
             f"📜 **Connection {n} of {self.total}**\n"
-            + f"🙋❓ **PROPOSED:** **{_md(c.subject)}** {how} **{_md(c.object)}**{handed[0]}\n"
+            + f"🙋❓ **PROPOSED:** **{_md(c.subject)}** {how} **{_md(c.object)}**"
+            + f"{handed[0]}{means}\n"
             + mine
             + source
             + checked
@@ -3697,13 +4748,16 @@ class ConnectionOffer(_Menu):
             f"{others}: {decide}.\n"
         )
 
-    async def _show(self, interaction: discord.Interaction, ready: list[Waiting]) -> None:
+    async def _show(
+        self, interaction: discord.Interaction, ready: list[Waiting], note: str = ""
+    ) -> None:
         self._set(ready)
         if self.current is None:
             self.stop()
+        text = self.text(note)  # (the note is said once, with the card that follows the save)
         with contextlib.suppress(discord.HTTPException):
             await interaction.edit_original_response(
-                content=self.text(),
+                content=text,
                 view=self if self.current else None,
                 allowed_mentions=NO_PINGS,
             )
@@ -3757,7 +4811,31 @@ class ConnectionOffer(_Menu):
                     content=self.text(), view=self, allowed_mentions=NO_PINGS
                 )
 
-    async def _answer(self, interaction: discord.Interaction) -> None:
+    async def _some(self, interaction: discord.Interaction) -> None:
+        """👥 Some know: swap the card for the picker of the party's characters (nothing is
+        written until the picker's Save)."""
+        await interaction.response.defer()
+        async with self.busy:
+            campaign = await self._dm(interaction)
+            if campaign is None or self.current is None:
+                return
+            c = await self._same(interaction, campaign)
+            if c is None:
+                return
+            if self._players(c).secret or c.secret or c.hand_over or not self.characters:
+                await _tell(interaction, SOME_KNOW_REFUSED)
+                return
+            picker = SomeKnowPicker(self, c)
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.edit_original_response(
+                    content=picker.text(), view=picker, allowed_mentions=NO_PINGS
+                )
+
+    async def _answer(
+        self, interaction: discord.Interaction, knowers: list[str] | None = None
+    ) -> None:
+        """✅ Add it / Update it; with `knowers` (the picker's Save) held back with exactly
+        those characters knowing it. A press that finds the card changed writes nothing."""
         await interaction.response.defer()
         async with self.busy:
             campaign = await self._dm(interaction)
@@ -3774,24 +4852,43 @@ class ConnectionOffer(_Menu):
             old = self._old(c)
             view = self._players(c)
             secret = view.secret
+            if knowers is not None and (secret or c.secret or c.hand_over):
+                await _tell(interaction, SOME_KNOW_REFUSED)
+                return
+            if knowers is not None:
+                known_by: Sequence[str] = knowers
+            elif c.known_by and not (secret or c.secret):
+                known_by = [c.known_by]
+            else:
+                known_by = ()
             now = int(time.time())
             start = keep.change_start(old, now)
             ended: list[int | None] = []
             held: list[str] = []
             try:
                 shown = await keep.shown_entry_ids(memory, campaign.guild_id, campaign.id)
-                await keep.end_replaced(
-                    memory, campaign.guild_id, campaign.id, old, start, ended, held=held, link=c,
-                    hidden=secret or c.secret
+                hidden = (
+                    secret or c.secret or knowers is not None
                     or ((
                         view.unrevealed
                         if view.unrevealed is not None
                         else keep.kept_unrevealed(c, secret or c.secret, shown)
                     )
-                    and not view.reveal),
+                    and not view.reveal)
+                )  # fmt: skip
+                # (the same upload's sale kept first took the item already, #4170)
+                late_at, late_why, late_ask = keep.late_end(
+                    c,
+                    await memory.relations(campaign.guild_id, campaign.id, include_secret=True),
+                    hidden=hidden,
+                    start=start if old else None,
+                )
+                await keep.end_replaced(
+                    memory, campaign.guild_id, campaign.id, old, start, ended, held=held, link=c,
+                    hidden=hidden,
                     # (only the DM's own Players toggle on this card is their choice to hide, #4524:
                     # a secret name in the text or the card's default is DMbot's, and asks)
-                    dm_chose_secret=self.choice is True,
+                    dm_chose_secret=self.choice is True or knowers is not None,
                 )  # fmt: skip
                 kept = await memory.add_relation(
                     campaign.guild_id, campaign.id, c.subject_id, c.predicate, c.object_id,
@@ -3801,18 +4898,25 @@ class ConnectionOffer(_Menu):
                     # a backstory connection waits to be said at the table (#2404), unless the
                     # upload said the players know it and both its ends are shown (#2959)
                     unrevealed=(
-                        view.unrevealed
+                        True
+                        if knowers is not None  # (held back: only the ticked ones know it)
+                        else view.unrevealed
                         if view.unrevealed is not None
                         else keep.kept_unrevealed(c, secret or c.secret, shown)
                     ),
                     # ✅ Keep: the uploader's character knows it from the start; 🤫 Keep as secret
-                    # is the DM's alone (#2935)
-                    known_by=[c.known_by] if c.known_by and not (secret or c.secret) else (),
+                    # is the DM's alone (#2935); 👥 Some know: exactly the ticked characters
+                    known_by=known_by,
+                    # (from the uploader's character's own backstory, never a 👥 pick, #4795)
+                    backstory_of=c.known_by if knowers is None and c.known_by else None,
                     from_session_at=start if old else None,  # (starts as the old one ends)
+                    to_session_at=late_at if late_why else None, end_reason=late_why,
+                    hand_over=c.hand_over, hand_over_from=c.hand_over_from,
                     # a secret SPELLING in the text never hides what the players were shown (#3025);
                     # the DM's own 🤫 button is their word and does
-                    keep_flags=not secret and not view.reveal,
-                    dm_chose_secret=self.choice is True,  # (the DM's own toggle, #4524)
+                    keep_flags=not secret and not view.reveal and knowers is None,
+                    # (the DM's own toggle, #4524; and their own 👥 pick)
+                    dm_chose_secret=self.choice is True or knowers is not None,
                     # whether they've met, from the quote's own words (#3881)
                     knows_how=keep.kept_how(c, old),
                 )  # fmt: skip
@@ -3828,10 +4932,15 @@ class ConnectionOffer(_Menu):
                     refusal_for_log(exc),
                     c.predicate,
                 )
-                # (the card says what to do, not the rule's own words: those are for the log)
+                # (the card says what to do, not the rule's own words: those are for the log; a
+                # companion refusal says why, in words the DM can act on, #5164)
+                why = companion_refusal(str(exc))
                 await _tell(
                     interaction,
-                    "DMbot couldn't keep that one. Press the ❌ button to move on, or try again.",
+                    f"DMbot can't keep that one. {why} Press {self.no_button.label} to move on."
+                    if why
+                    else "DMbot couldn't keep that one. Press the ❌ button to move on, or try"
+                    " again.",
                 )
                 return
             made = kept.value[0]
@@ -3839,13 +4948,19 @@ class ConnectionOffer(_Menu):
                 memory, campaign.guild_id, campaign.id, held, by=made.id, start=start,
                 label=c.upload or "", batch=kept.batch,
             )  # fmt: skip
+            if late_ask is not None and late_at is not None:
+                await keep.ask_held(
+                    memory, campaign.guild_id, campaign.id, [made.id], by=late_ask.id,
+                    start=late_at, label=c.upload or "", batch=kept.batch,
+                )  # fmt: skip
             # Where it came from, for the DM's "Why?" (#2946, and #2959 item 5's "DMbot inferred
             # this"): only a connection made just now, and never a reason to lose it.
             if c.upload and made.created_at >= now:
                 try:
+                    # (this read is the DM's own lore or backstory, confirmed as own writing)
                     await memory.record_link_source(
                         campaign.guild_id, campaign.id, made.id, c.upload, c.quote,
-                        inferred=c.inferred,
+                        inferred=c.inferred, kind=UPLOAD_OWN_WRITING,
                     )  # fmt: skip
                 except Exception as exc:
                     log.warning(
@@ -3867,8 +4982,13 @@ class ConnectionOffer(_Menu):
                     log.info("A kept connection could not be pinned")
             changed(interaction, campaign)
             await store.remove(campaign.guild_id, campaign.id, c)
+            saved = ""
+            if knowers is not None and any(k in self.characters for k in knowers):
+                # (who knows it, by §7's rule against the current party, #4537 slice 3a)
+                party = list(self.characters.items())
+                saved = party_icons.line(knowers, party, escape=_md) + "\n"
             self.kept += 1
-            await self._show(interaction, await self._ready(interaction, campaign))
+            await self._show(interaction, await self._ready(interaction, campaign), saved)
 
     async def _no(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
@@ -3979,6 +5099,71 @@ class ConnectionOffer(_Menu):
             await store.remove_all(campaign.guild_id, campaign.id, gone)
             self.left_out += len(gone)
             await self._show(interaction, [])
+
+
+class SomeKnowPicker(_Menu):
+    """👥 Some know, on a backstory connection's card (#4534): the party's characters to tick (the
+    uploader's character ticked already, DMbot's guess), Save and Back. Save keeps the connection
+    held back from the players with exactly these characters knowing it: one change, one Undo, the
+    DM's own choice. Back returns to the card; nothing is written until Save."""
+
+    MAX_OPTIONS = 25  # what a menu holds; a party is a handful
+
+    def __init__(self, card: ConnectionOffer, waiting: Waiting) -> None:
+        super().__init__()
+        self.card, self.waiting = card, waiting
+        self.party = list(card.characters.items())[: self.MAX_OPTIONS]  # (id, name)
+        ids = {i for i, _ in self.party}
+        self.chosen: list[str] = [waiting.known_by] if waiting.known_by in ids else []
+        self.select: discord.ui.Select[Any] = discord.ui.Select(
+            placeholder="Who knows it?",
+            min_values=1,
+            max_values=len(self.party),
+            options=self._options(),
+            row=0,
+        )
+        # (a Select's callback is set after it is made: discord.py has no argument for it)
+        self.select.callback = self._ticked  # type: ignore[method-assign]
+        self.add_item(self.select)
+        self.add_item(_Button(self._save, label="Save", style=discord.ButtonStyle.success, row=1))
+        self.add_item(_Button(self._back, label="Back", style=discord.ButtonStyle.secondary, row=1))
+
+    def _options(self) -> list[discord.SelectOption]:
+        return [
+            discord.SelectOption(label=name[:100], value=i, default=i in self.chosen)
+            for i, name in self.party
+        ]
+
+    def text(self) -> str:
+        return (
+            f"{SOME_KNOW} **Who knows this?**\n{self.card.text()}\n"
+            "Tick the characters who know it, then Save. Players won't see this until it is said; "
+            "the others find out then."
+        )
+
+    async def _ticked(self, interaction: discord.Interaction) -> None:
+        if await self.card._dm(interaction) is None:  # a DM, on every press
+            return
+        self.chosen = [str(v) for v in self.select.values]
+        self.select.options = self._options()
+        await interaction.response.edit_message(content=self.text(), view=self)
+
+    async def _save(self, interaction: discord.Interaction) -> None:
+        if await self.card._dm(interaction) is None:  # (`_answer` asks again, after its defer)
+            return
+        if not self.chosen:
+            await _tell(interaction, "Tick at least one character, or press Back.")
+            return
+        await self.card._answer(interaction, knowers=list(self.chosen))
+        self.stop()  # (after: a refused Save leaves the picker usable, with Back)
+
+    async def _back(self, interaction: discord.Interaction) -> None:
+        if await self.card._dm(interaction) is None:
+            return
+        self.stop()
+        await interaction.response.edit_message(
+            content=self.card.text(), view=self.card, allowed_mentions=NO_PINGS
+        )
 
 
 class BulkConfirm(_Menu):

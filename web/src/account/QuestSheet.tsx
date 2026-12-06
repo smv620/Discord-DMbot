@@ -5,7 +5,12 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { questSheetWords as w } from "../content/quest-sheet-words";
+import { QUEST_EDIT_LIVE } from "../content/quest-edit-switch";
+import { THREAD_CLUES_LIVE } from "../content/thread-clues-switch";
+import { THREAD_GUESSES_LIVE } from "../content/thread-guesses-switch";
 import type { AccountApi, ThreadCard, ThreadCardPart } from "./api";
+import LazyPanel from "./LazyPanel";
+import QuestSheetEdit from "./QuestSheetEdit";
 
 type Load = { kind: "loading" } | { kind: "card"; card: ThreadCard } | { kind: "none" };
 
@@ -33,10 +38,11 @@ export default function QuestSheet({
   // Each thread gets its own answer; an answer for a thread picked before is dropped.
   const latest = useRef(0);
 
-  useEffect(() => {
+  // Reads the sheet again. A reload after a change keeps the sheet on screen while it reads (no "Loading…" flash).
+  const fetchCard = (showLoading: boolean): Promise<void> => {
     const mine = ++latest.current;
-    setLoad({ kind: "loading" });
-    api
+    if (showLoading) setLoad({ kind: "loading" });
+    return api
       .threadCard!(refId, thread.id)
       .then((card) => {
         if (mine === latest.current) setLoad({ kind: "card", card });
@@ -45,6 +51,9 @@ export default function QuestSheet({
         // a refused or failed sheet: nothing is shown, and the pane is as it was
         if (mine === latest.current) setLoad({ kind: "none" });
       });
+  };
+  useEffect(() => {
+    void fetchCard(true);
   }, [api, refId, thread.id]);
 
   if (load.kind === "none") return null;
@@ -87,6 +96,8 @@ export default function QuestSheet({
     if (p.kind === "complication") return `${w.inTheWay}${p.words}${p.state === "overcome" ? w.overcome : p.state === "no_longer_matters" ? w.noLongerMatters : ""}`;
     const end = p.dated ? w.dated : "";
     const state = p.state === "met" ? w.met : p.state === "lifted" ? w.lifted : "";
+    // A dated limit reads its countdown after its words, as Discord's card does ("Before the new moon · 3 days left (due Day 10)").
+    if (p.dateWords !== "") return `${w.timeLimit}${p.words}${state} · ${p.dateWords}`;
     return `${w.timeLimit}${p.words}${end}${state}`;
   };
 
@@ -149,6 +160,15 @@ export default function QuestSheet({
         <p class="small">
           <a href="/account/questions">{w.questionsWaiting(card.waiting)}</a>
         </p>
+      )}
+      {QUEST_EDIT_LIVE && api.changeThreadParts !== undefined && (
+        <QuestSheetEdit api={api} refId={refId} threadId={thread.id} card={card} reload={() => fetchCard(false)} />
+      )}
+      {THREAD_CLUES_LIVE && api.threadClues !== undefined && (
+        <LazyPanel load={() => import("./ThreadClues")} what="the clues" props={{ api, refId, thread: thread.id }} />
+      )}
+      {THREAD_GUESSES_LIVE && api.threadGuesses !== undefined && (
+        <LazyPanel load={() => import("./ThreadGuesses")} what="the guesses" props={{ api, refId, thread: thread.id }} />
       )}
     </section>
   );
