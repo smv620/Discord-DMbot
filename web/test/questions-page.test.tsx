@@ -143,22 +143,25 @@ describe("the Questions page", () => {
   it("a kind that links goes to the page that answers it, and one that can't says how in Discord", async () => {
     render(<Questions api={mockApi("table")} />);
     await screen.findByRole("heading", { name: "The Ashen Road" });
+    // (never a link to a page whose panel is off, #5225: names say Discord while their cards are off)
     const names = screen.getByText(`${kindWords("names").label} · 3`).closest("li") as HTMLElement;
-    expect(within(names).getByRole("link").getAttribute("href")).toBe("/account/recaps?campaign=100.cmp1");
+    expect(within(names).queryByRole("link")).toBeNull();
+    expect(within(names).getByText(w.discord)).toBeTruthy();
     const heard = screen.getByText(`${kindWords("heard").label} · 2`).closest("li") as HTMLElement;
     expect(within(heard).queryByRole("link")).toBeNull();
     expect(within(heard).getByText(w.discord)).toBeTruthy();
     expect(screen.getByText(w.discordWhere)).toBeTruthy(); // (said once, under the list)
   });
 
-  it("shows Family ties now that the Story Graph can answer them (#3463), with a link to it", async () => {
+  it("shows Family ties answered on the page now that the waiting list is on (#3463, #5225)", async () => {
+    lists.waiting = true;
     const api = mockApi("table");
     api.myQuestions = async () =>
       counts({ total: 7, kinds: [{ kind: "names", count: 5, oldest: now - 100 }, { kind: "family", count: 2, oldest: now - 50 }] });
     render(<Questions api={api} />);
     await screen.findByText(`${kindWords("names").label} · 5`);
     const ties = screen.getByText(`${kindWords("family").label} · 2`).closest("li") as HTMLElement;
-    expect(within(ties).getByRole("link")).toBeTruthy();
+    expect(within(ties).getByRole("button", { name: new RegExp(w.showHere) })).toBeTruthy();
     expect(screen.getByText(w.campaignLine(7))).toBeTruthy();
   });
 
@@ -330,14 +333,16 @@ describe("new names to check, answered on the page (#3438)", () => {
     names.on = false;
     render(<Questions api={mockApi("table")} />);
     const line = (await screen.findByText(`${kindWords("names").label} · 3`)).closest("li") as HTMLElement;
-    expect(within(line).getByRole("link").getAttribute("href")).toBe("/account/recaps?campaign=100.cmp1");
+    expect(within(line).queryByRole("link")).toBeNull();
+    expect(within(line).getByText(w.discord)).toBeTruthy();
     expect(within(line).queryByRole("button")).toBeNull();
     cleanup();
     names.on = true;
     const { campaignNameChecks: _gone, ...old } = mockApi("table");
     render(<Questions api={old} />);
     const again = (await screen.findByText(`${kindWords("names").label} · 3`)).closest("li") as HTMLElement;
-    expect(within(again).getByRole("link")).toBeTruthy();
+    expect(within(again).queryByRole("link")).toBeNull();
+    expect(within(again).getByText(w.discord)).toBeTruthy();
   });
 });
 
@@ -375,8 +380,21 @@ describe("connections, Which one? and readings, answered on the page (#3438)", (
     const first = line("connections", 4);
     fireEvent.click(within(first).getByRole("button", { name: `${w.showHere}: ${kindWords("connections").label}` }));
     await waitFor(() => expect(api.calls.some((c) => c.startsWith("webWaiting:100.cmp1"))).toBe(true));
-    expect(within(line("which", 2)).getByText(w.answeredWith(kindWords("connections").label))).toBeTruthy();
-    expect(within(line("which", 2)).queryByRole("button")).toBeNull();
+    // (once the list has reported, a kind line says how many of its count are in the list: the pretend list holds one of this kind)
+    const which = (await screen.findByText(w.kindLineSplit(kindWords("which").label, 2, 1))).closest("li") as HTMLElement;
+    expect(within(which).getByText(w.answeredWith(kindWords("connections").label))).toBeTruthy();
+    expect(within(which).queryByRole("button")).toBeNull();
+  });
+
+  it("a kind line says how many of its count are in the open list and how many in the lists below, and the list says what it holds (#5356)", async () => {
+    const api = await show();
+    fireEvent.click(within(line("connections", 4)).getByRole("button", { name: `${w.showHere}: ${kindWords("connections").label}` }));
+    await waitFor(() => expect(api.calls.some((c) => c.startsWith("webWaiting:100.cmp1"))).toBe(true));
+    // the pretend list holds 3 connections of the bot's 4: the other one is in a list below
+    const held = (await screen.findAllByText(/\(\d+ here, \d+ in the lists below\)/)).length;
+    expect(held).toBeGreaterThan(0);
+    expect(await screen.findByText(/waiting here: connections, facts and “Which one\?”/)).toBeTruthy();
+    expect(screen.queryByText(/things are waiting for you/)).toBeNull();
   });
 
   it("opens what people believe as its own list", async () => {
@@ -390,14 +408,40 @@ describe("connections, Which one? and readings, answered on the page (#3438)", (
     expect(within(line("heard", 1)).getByText(w.discord)).toBeTruthy();
   });
 
-  it("falls back to the link while the lists are switched off", async () => {
+  it("says Discord, never a link to an empty page, while the lists are switched off (#5225)", async () => {
     const api = mockApi("table");
     api.myQuestions = async () => many();
     render(<Questions api={api} />);
     await screen.findByText(`${kindWords("connections").label} · 4`);
-    expect(within(line("connections", 4)).getByRole("link").getAttribute("href")).toBe("/account/web/100.cmp1");
-    expect(within(line("readings", 3)).getByRole("link")).toBeTruthy();
+    expect(within(line("connections", 4)).queryByRole("link")).toBeNull();
+    expect(within(line("connections", 4)).getByText(w.discord)).toBeTruthy();
+    expect(within(line("readings", 3)).queryByRole("link")).toBeNull();
+    expect(within(line("readings", 3)).getByText(w.discord)).toBeTruthy();
+  });
+
+  it("says Discord, never a link to an empty page, while the API can't read the lists (#5225)", async () => {
+    lists.waiting = true;
+    lists.readings = true;
+    const { webWaiting: _w, webReadings: _r, ...old } = mockApi("table");
+    const api = { ...old, myQuestions: async () => many() };
+    render(<Questions api={api} />);
+    await screen.findByText(`${kindWords("connections").label} · 4`);
+    expect(within(line("connections", 4)).queryByRole("link")).toBeNull();
+    expect(within(line("connections", 4)).getByText(w.discord)).toBeTruthy();
+    expect(within(line("readings", 3)).queryByRole("link")).toBeNull();
+    expect(within(line("readings", 3)).getByText(w.discord)).toBeTruthy();
     expect(screen.queryByText(w.answeredWith(kindWords("connections").label))).toBeNull();
+  });
+
+  it("answers connections here while the lists are on, with Answer them here", async () => {
+    lists.waiting = true;
+    lists.readings = true;
+    const api = mockApi("table");
+    api.myQuestions = async () => many();
+    render(<Questions api={api} />);
+    await screen.findByText(`${kindWords("connections").label} · 4`);
+    expect(within(line("connections", 4)).getByRole("button", { name: new RegExp(w.showHere) })).toBeTruthy();
+    expect(within(line("connections", 4)).queryByRole("link")).toBeNull();
   });
 });
 
@@ -678,5 +722,95 @@ describe("the names part reports from every recap (#4740)", () => {
     await waitFor(() => expect(onLeft).toHaveBeenCalledWith(0));
     expect(onLeft.mock.calls.every(([n]) => n === 0)).toBe(true);
     names.on = false;
+  });
+});
+
+describe("what was answered here comes off the counts (#5356)", () => {
+  const facts = kindWords("claims").label;
+  const link = kindWords("connections").label;
+  // The bot counted 2 facts and 3 connections; the waiting list holds them, then (after one answer) no facts.
+  const counted = (): QuestionCounts => ({
+    serverNow: now,
+    campaigns: [
+      {
+        ref: "100.cmp1",
+        name: "The Ashen Road",
+        total: 5,
+        countedAt: now - 30,
+        kinds: [
+          { kind: "claims", count: 2, oldest: now - 500 },
+          { kind: "connections", count: 3, oldest: now - 400 },
+        ],
+      },
+    ],
+  });
+  async function openFacts(after: (got: Awaited<ReturnType<NonNullable<ReturnType<typeof mockApi>["webWaiting"]>>>) => unknown) {
+    const api = mockApi("table");
+    api.myQuestions = async () => counted();
+    const real = api.webWaiting!.bind(api);
+    let reads = 0;
+    api.webWaiting = async (ref) => {
+      const got = await real(ref);
+      reads += 1;
+      return reads === 1 ? got : (after(got) as typeof got);
+    };
+    lists.waiting = true;
+    render(<Questions api={api} />);
+    await screen.findByText(`${facts} · 2`);
+    fireEvent.click(screen.getByRole("button", { name: `${w.showHere}: ${facts}` }));
+    return api;
+  }
+
+  it("answering every fact takes the Facts to check line away, and the campaign's total goes down with it", async () => {
+    await openFacts((got) => ({ ...got, claims: [] }));
+    expect(screen.getByText(w.campaignLine(5))).toBeTruthy();
+    fireEvent.click(await screen.findAllByRole("button", { name: /Not right/ }).then((b) => b[0] as HTMLElement));
+    // the line goes at once; its list moves to the next line of the group, which still has connections waiting
+    await waitFor(() => expect(screen.queryByText(/^Facts to check · /)).toBeNull());
+    expect(screen.getByText(w.campaignLine(3))).toBeTruthy();
+    expect(await screen.findByRole("button", { name: `${w.hideHere}: ${link}` })).toBeTruthy();
+    expect(screen.queryByText(w.kindDone(facts))).toBeNull(); // (the group is not all answered)
+  });
+
+  it("the whole group answered closes its list and says so, and the heading takes focus", async () => {
+    const api = mockApi("table");
+    api.myQuestions = async () => ({
+      serverNow: now,
+      campaigns: [{ ref: "100.cmp1", name: "The Ashen Road", total: 2, countedAt: now - 30, kinds: [{ kind: "claims", count: 2, oldest: now - 500 }] }],
+    });
+    const real = api.webWaiting!.bind(api);
+    let reads = 0;
+    api.webWaiting = async (ref) => {
+      const got = await real(ref);
+      reads += 1;
+      return reads === 1 ? { ...got, backstory: [], which: [] } : { ...got, claims: [], backstory: [], which: [] };
+    };
+    lists.waiting = true;
+    render(<Questions api={api} />);
+    await screen.findByText(`${facts} · 2`);
+    fireEvent.click(screen.getByRole("button", { name: `${w.showHere}: ${facts}` }));
+    fireEvent.click(await screen.findAllByRole("button", { name: /Not right/ }).then((b) => b[0] as HTMLElement));
+    expect(await screen.findByText(w.kindDone(facts))).toBeTruthy();
+    expect(screen.queryByText(/^Facts to check · /)).toBeNull();
+    expect(screen.queryByRole("button", { name: `${w.hideHere}: ${facts}` })).toBeNull();
+    await waitFor(() => expect(document.activeElement?.tagName).toBe("H2"));
+  });
+
+  it("one answer takes one off, and the other kinds are left alone", async () => {
+    await openFacts((got) => got); // (the pretend API itself takes the answered fact off its list)
+    fireEvent.click(await screen.findAllByRole("button", { name: /Not right/ }).then((b) => b[0] as HTMLElement));
+    expect(await screen.findByText(`${facts} · 1`)).toBeTruthy();
+    expect(screen.getByText(w.campaignLine(4))).toBeTruthy();
+    expect(screen.getByText(`${link} · 3`)).toBeTruthy();
+  });
+
+  it("a list that fails to read takes nothing off", async () => {
+    await openFacts(() => {
+      throw new Error("down");
+    });
+    fireEvent.click(await screen.findAllByRole("button", { name: /Not right/ }).then((b) => b[0] as HTMLElement));
+    await waitFor(() => expect(screen.getAllByText(/./).length).toBeGreaterThan(0));
+    expect(screen.getByText(`${facts} · 2`)).toBeTruthy();
+    expect(screen.getByText(w.campaignLine(5))).toBeTruthy();
   });
 });

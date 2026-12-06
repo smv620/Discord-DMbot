@@ -38,8 +38,9 @@ from dmbot.memory.link_words import (
     reads_both_ways,
 )
 from dmbot.memory.standing import dm_line_word
+from dmbot.memory.store import COMPANION_CODES
 from dmbot.memory.voice import split_effect_note
-from dmbot.memory.web_actions import RETAKE_AFTER_S
+from dmbot.memory.web_actions import COMPANION_ERROR, RETAKE_AFTER_S
 from dmbot.memory.who_resolve import checked_line
 from dmbot.web import (
     all_names,
@@ -571,15 +572,72 @@ def know_lines(
     return entries, links
 
 
+def preview_line(
+    known: dict[str, Any], characters: Collection[str], *, common: bool = False
+) -> str:
+    """The one line `party_icons.line` gives for a statement these characters would know, against
+    the party as it is now: the preview of a pick before the DM presses (#5332), worded by the
+    same function as the line on every other surface, so the two cannot differ. Only characters
+    the door lists are counted (an id it does not know is ignored, never named)."""
+    data, _who = _knowers(known)
+    viewers = {str(v["id"]): (str(v["name"]), str(v.get("kind", "npc"))) for v in known["viewers"]}
+    members = [
+        (c, viewers[c][0]) for c in party_ids(known, set(data.player_characters)) if c in viewers
+    ]
+    why = {str(k): str(v) for k, v in dict(known.get("leftWhy", {})).items()}
+    left = {
+        str(c): (viewers[str(c)][0], why.get(str(c), "left"))
+        for c in known.get("leftParty", ())
+        if str(c) in viewers
+    }
+    npcs = {c: v[0] for c, v in viewers.items() if v[1] == "npc"}
+    outsiders = party_icons.ordered_outsiders(left, npcs)
+    holders = [str(c) for c in characters if str(c) in viewers]
+    return party_icons.line(holders, members, common=common, outsiders=outsiders)
+
+
+async def know_line_of(db: Database, session: Session, ref: str, body: object) -> dict[str, Any]:
+    """`{"characters": [ids], "common": bool}` in, `{"line": "✅ The whole party knows"}` out: what
+    the one line would say if exactly these characters knew a statement (or, with `common`,
+    everyone, 🌍). For a DM of the campaign only (`not_found` for anyone else), at most 50 ids.
+    Nothing is read but the party and the names, and nothing is stored or logged."""
+    characters = body.get("characters", []) if isinstance(body, dict) else None
+    common = body.get("common", False) if isinstance(body, dict) else None
+    if (
+        not isinstance(characters, list)
+        or len(characters) > 50
+        or not all(isinstance(c, str) and ID_PATTERN.fullmatch(c) for c in characters)
+        or not isinstance(common, bool)
+    ):
+        raise RecapError("bad_target")
+    guild_id, campaign_id = _parse(ref)
+    _guild_of(session, guild_id)
+    async with db.user(session.user_id, session=session.id_hash) as conn:
+        await _scoped(conn, guild_id)
+        cur = await conn.execute(
+            "SELECT dmbot_web_knowers_data(%s, %s) AS k", (guild_id, campaign_id)
+        )
+        found = await cur.fetchone()
+    if found is None or found["k"] is None or not dict(found["k"])["isDm"]:
+        raise RecapError("not_found")
+    return {"line": preview_line(dict(found["k"]), characters, common=common)}
+
+
 def link_holders(
     known: dict[str, Any],
     shared: tuple[gate.Statements, Callable[[str, str], set[str]]] | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """For each connection, the characters who know it, player characters and NPCs alike, as
-    {id, name} by name (the DM's own view, so the campaign's own names): the "Who knows this?"
-    control's current answer (#2999). Only characters the door lists as confirmed are named."""
+    {id, name, status} (the DM's own view, so the campaign's own names): the "Who knows this?"
+    control's current answer (#2999). Only characters the door lists as confirmed are named. The
+    order is Discord's (`who_knows.pick_choices`, #5332): the party now first in the party list's
+    order, then characters who left (by name; `status` "left"), then everyone else (NPCs, by name;
+    "npc"); `status` is "party" for the first group."""
     data, who = shared or _knowers(known)
     names = {str(v["id"]): str(v["name"]) for v in known["viewers"]}
+    party = party_ids(known, set(data.player_characters))
+    in_party = {c: n for n, c in enumerate(party)}
+    gone = {str(c) for c in known.get("leftParty", ())} - set(in_party)
     out: dict[str, list[dict[str, str]]] = {}
     for link in data.connections:
         raw = data.knowers.get((gate.CONNECTION, str(link)), {})
@@ -588,7 +646,11 @@ def link_holders(
         for c in who(gate.CONNECTION, str(link)):
             if c not in names:
                 continue
-            holder = {"id": c, "name": names[c]}
+            holder = {
+                "id": c,
+                "name": names[c],
+                "status": "party" if c in in_party else "left" if c in gone else "npc",
+            }
             # DMbot's guess (#3940, #4968): an NPC's own row below 1.0 (never a player character's,
             # and never a character who knows only through a group's row), "sure" at the guess's
             # top step and "likely" below it. A DM's save of the list that showed it keeps it.
@@ -596,7 +658,15 @@ def link_holders(
             if sure is not None and sure < 1.0 and c not in data.player_characters:
                 holder["guess"] = "sure" if sure >= knowers.GUESS_SURE else "likely"
             holders.append(holder)
-        out[str(link)] = sorted(holders, key=lambda h: (h["name"].casefold(), h["id"]))
+        out[str(link)] = sorted(
+            holders,
+            key=lambda h: (
+                0 if h["status"] == "party" else 1 if h["status"] == "left" else 2,
+                in_party.get(h["id"], 0),  # (the party's own order; the rest by name below)
+                h["name"].casefold(),
+                h["id"],
+            ),
+        )
     return out
 
 
@@ -1325,6 +1395,7 @@ async def read_answer(db: Database, session: Session, ref: str, answer: str) -> 
             "deed-",
             "continuity-",
             "names-more",
+            "lookalike-",
         )
     ):
         raise RecapError("not_found")
@@ -1371,9 +1442,10 @@ async def read_answer(db: Database, session: Session, ref: str, answer: str) -> 
         if got["action"] == "maps-add":  # (a sent map: the new map's id, for the page's list)
             out["mapId"] = str(got.get("resultId") or "") if done else None
         return out
-    if str(got["action"]).startswith(("route-", "road-")):
-        # a route's length or a road's condition (#4392, #4451): how it ended and the change it
-        # made, for the page's Undo (none when it changed nothing); no edge to draw
+    if str(got["action"]).startswith(("route-", "road-", "lookalike-")):
+        # a route's length, a road's condition or a look-alike merge (#4392, #4451, #5259): how it
+        # ended and the change it made, for the page's Undo (none when it changed nothing); no
+        # edge to draw
         made = got.get("resultBatches") or []
         return {
             "state": got["state"],
@@ -1483,9 +1555,13 @@ async def read_answer(db: Database, session: Session, ref: str, answer: str) -> 
         # how far it has got while it works (#2921: the stage, the wait and "12 of 50")
         total = int(got.get("progressTotal") or 0)
         keeping = got["action"] == "backstory-keep-all"
+        # a keep the companion rule refused (#5165 part 3): the error is the one word `companion`
+        # and `why` is the store's own sentence for that rule, never the raw refusal
+        error, why = companion_refusal_words(str(got["error"] or ""))
         return {
             "state": got["state"],
-            "error": got["error"],
+            "error": error or got["error"],
+            **({"why": why} if why else {}),
             "edge": None,
             "removed": False,
             "kept": int(got["resultId"]) if keeping and got["resultId"] else None,
@@ -1679,6 +1755,14 @@ def _can_be_secret(row: dict[str, Any]) -> bool:
         split_effect_note(str(row.get("details") or ""))[0], (), str(row["how"]),
     )  # fmt: skip
     return condition_of(said) is None
+
+
+def companion_refusal_words(error: str) -> tuple[str, str]:
+    """(`companion`, the rule's sentence) for an answer row's `companion_<rule>` error, else
+    ("", "")."""
+    code = error.removeprefix(COMPANION_ERROR) if error.startswith(COMPANION_ERROR) else ""
+    words = COMPANION_CODES.get(code, "")
+    return ("companion", words) if words else ("", "")
 
 
 def companion_means(*, predicate: str = "", relationship: str = "") -> dict[str, str]:

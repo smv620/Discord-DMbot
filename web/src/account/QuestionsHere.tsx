@@ -8,10 +8,11 @@ import { useEffect, useState } from "preact/hooks";
 
 import { HAND_OVER_LIVE } from "../content/hand-over-switch";
 import { type AccountApi } from "./api";
+import { waitingWords } from "../content/web-waiting";
 import LazyPanel from "./LazyPanel";
 import QuestionsNames from "./QuestionsNames";
 
-export type HereGroup = "names" | "waiting" | "readings" | "traits" | "secrets" | "joins" | "leaves" | "reveals" | "heard" | "deeds";
+export type HereGroup = "names" | "waiting" | "readings" | "traits" | "secrets" | "joins" | "leaves" | "reveals" | "heard" | "deeds" | "lookalikes";
 
 /** The panel a kind opens, or null when it is not answered on this page. Kinds in one group share one panel. */
 export function groupOf(kind: string): HereGroup | null {
@@ -25,6 +26,7 @@ export function groupOf(kind: string): HereGroup | null {
   if (kind === "deeds") return "deeds";
   if (kind === "reveals") return "reveals";
   if (kind === "heard") return "heard";
+  if (kind === "lookalikes") return "lookalikes";
   return null;
 }
 
@@ -34,6 +36,7 @@ export default function QuestionsHere({
   group,
   id,
   onLeft,
+  onKinds,
   waiting,
 }: {
   api: AccountApi;
@@ -41,6 +44,8 @@ export default function QuestionsHere({
   group: HereGroup;
   id: string;
   onLeft?: (left: number) => void;
+  /** What the waiting list holds of each kind now (#5356); only that group says. */
+  onKinds?: (kinds: { claims: number; family: number; which: number; connections: number }) => void;
   waiting?: number;
 }) {
   // The waiting group has two panels; each reports apart, and the group tells the sum once both mounted panels have (#4740).
@@ -69,6 +74,8 @@ export default function QuestionsHere({
     return <LazyPanel load={() => import("./LeaveQuestions")} what="the still in the party questions" props={{ api, campaignRef, id, onLeft: report }} />;
   if (group === "heard")
     return <LazyPanel load={() => import("./HeardQuestions")} what="the Did they mean questions" props={{ api, campaignRef, id, onLeft: report }} />;
+  if (group === "lookalikes")
+    return <LazyPanel load={() => import("./LookAlikes")} what="the look-alike names" props={{ api, campaignRef, id, onLeft: report, heading: false }} />;
   if (group === "secrets")
     return (
       <LazyPanel load={() => import("./SecretQuestions")} what="the known or secret questions" props={{ api, campaignRef, id, onLeft: report }} />
@@ -77,7 +84,7 @@ export default function QuestionsHere({
     <div id={id} class="stack">
       {group === "waiting" ? (
         <>
-          <LazyPanel load={() => import("./WebWaiting")} what="the waiting connections" props={{ api, campaignRef, onLeft: setWaitingLeft }} />
+          <LazyPanel load={() => import("./WebWaiting")} what="the waiting connections" props={{ api, campaignRef, onLeft: setWaitingLeft, countLine: waitingWords.countHere, ...(onKinds ? { onKinds } : {}) }} />
           {handMounted && (
             <LazyPanel
               load={() => import("./HandOverQuestions")}

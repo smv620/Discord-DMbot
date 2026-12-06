@@ -86,7 +86,7 @@ import type {
   RuleSharingAnswer,
   RuleSharingChoice,
 } from "./api";
-import type { RevealProposal, WorldFeelingNote, PartyRecordCharacter, ThreadClue, ThreadClues, ThreadCluesChange, ThreadProgressThread, StoryThreadSuggestion, ThreadCardPart, WorldLanguageNote, WorldPlaceNote, WorldRoadNote, CleanupView, ImportClock, TraitOffer, HandOverQuestion, NameAnswerResult, NameGroupHint, SecretQuestion, PlotThreads, LeaveGroup } from "./api";
+import type { AdventureApi, CalendarBody, CalendarDayOne, CalendarDef, RevealProposal, WorldFeelingNote, PartyRecordCharacter, ThreadClue, ThreadClues, ThreadCluesChange, ThreadProgressThread, StoryThreadSuggestion, ThreadCardPart, WorldLanguageNote, WorldPlaceNote, WorldRoadNote, CleanupView, ImportClock, TraitOffer, HandOverQuestion, NameAnswerResult, NameGroupHint, SecretQuestion, PlotThreads, LeaveGroup } from "./api";
 import { ApiError, type WaitingClaim, type HouseFileRequest, type HouseFileState, type AiFeedRead, type LoreUpload, type LorePdf, type RecapStyle, type RecapStyleAction, type WebLinkKind, type FixAnswer, type FixMode, type PlotIssue, type PlotMessage, type PlotProposal, type WaitingLook, type IconChoice } from "./api";
 import { NAME_LIMIT } from "../content/names-words";
 import { FEELINGS, type Feeling } from "../content/knows-feeling-words";
@@ -880,6 +880,10 @@ function pretendTraitOffers(): TraitOffer[] {
 /** The pretend list of what waits for the DM, a fresh copy for each campaign the page opens. A campaign ref ending
  * `.shown-held` also has two claims: a yes on one the bot shows to the players, and one it keeps hidden (#3974, #3986). */
 function pretendWaiting(ref = ""): Waiting {
+  // A companion claim (#5348), only for a campaign whose ref ends `.companion`: its keep is refused by the companion rule.
+  const companion: WaitingClaim[] = ref.endsWith(".companion")
+    ? [{ id: "c-companion", statement: "Glyph travels with Cerric", canSecret: false, means: "a companion who goes along, like a hireling, a familiar or a rescued prisoner" }]
+    : [];
   const shownHeld: WaitingClaim[] = ref.endsWith(".shown-held")
     ? [
         { id: "c3-shown", statement: "Tavin is Mira's cousin", canSecret: false },
@@ -890,6 +894,7 @@ function pretendWaiting(ref = ""): Waiting {
     : [];
   return {
     claims: [
+      ...companion,
       {
         id: "c1",
         statement: "Mira Voss knows Far Hall",
@@ -1013,6 +1018,20 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
   let houseFileNow: HouseFileRequest | null = null;
   let houseFileLooks = 0;
   let loreLooks = 0;
+  const adventureRemovals = new Map<string, { document: string; looks: number }>(); // (removing a file of the adventure, #3694 slice C)
+  const adventureGone = new Set<string>();
+  const adventureMatches = new Map<string, { ref: string; body: Parameters<AdventureApi["adventureMatch"]>[1]; looks: number }>(); // (match names, #3694 slice G1)
+  const adventureMatched = new Set<string>();
+  const adventureUndoers = new Map<string, () => void>();
+  const adventureLinks = new Map<string, Set<string>>(); // (one name's links to the adventure, #3694 slice G2)
+  const adventureGuides = new Map<string, { ref: string; job: "read" | "pick" | "clear"; document: string; looks: number }>(); // (Guide me, #3694 slice F)
+  const adventurePick = new Map<string, string>();
+  const adventureStarts = new Map<string, { ref: string; document: string; looks: number }>(); // (starting a read, #3694 slice E)
+  const adventureReading = new Map<string, number>(); // (a started read's progress: it moves each time the list is read)
+  const adventureGives = new Map<string, { ref: string; name: string; size: number; looks: number }>(); // (giving a file, #3694 slice D)
+  const adventureGiven: { ref: string; name: string; size: number }[] = [];
+  const saidJobs = new Map<string, { text: string; looks: number; job: "read" | "use" | "undo"; edit?: string | undefined; partly?: boolean }>(); // (say a connection in words, #5293)
+  let quickLooks = 0; // (the half-second counts reads of a running job, #3534 part 3)
   let aiFeedLooks = 0;
   // DMbot's own matches (#3602): two waiting in the table scenario, answered one at a time.
   let metNow: MetItem[] = [
@@ -1298,7 +1317,8 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
   // Player character icons (#3621, #3622): in a campaign reference ending ".icons" the first three names are player
   // characters: the first has a Discord avatar and a dndbeyond.com portrait, the second only a portrait, the third none.
   const pcChoice = new Map<string, IconChoice>();
-  const pcHas = (id: string): { discord: boolean; dndbeyond: boolean } => ({ discord: id === "n1", dndbeyond: id === "n1" || id === "n2" });
+  const pcHas = (id: string): { discord: boolean; dndbeyond: boolean; pictures: boolean } => ({ discord: id === "n1", dndbeyond: id === "n1" || id === "n2", pictures: true });
+  const pcPicture = new Map<string, number>(); // the picture a `custom` choice points at, by campaign and character
   const pretendIcons = (ref: string, n: WebNode, dm: boolean): WebNode => {
     if (!["n1", "n2", "n3"].includes(n.id)) return n;
     const choice = pcChoice.get(`${ref}:${n.id}`) ?? "default";
@@ -1307,6 +1327,8 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
     const shown: WebNode["icon"] =
       choice === "hidden"
         ? { kind: "hidden", url: null }
+        : choice === "custom" && pcPicture.has(`${ref}:${n.id}`)
+          ? { kind: "picture", url: picture("P") }
         : (choice === "discord" || (choice === "default" && has.discord)) && has.discord
           ? { kind: "discord", url: picture("D") }
           : (choice === "dndbeyond" || choice === "default") && has.dndbeyond
@@ -1503,6 +1525,30 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
     { group: "e2".repeat(16), answer: "waiting" as const, names: ["Tavin", "Oskar"], kind: "join" as const },
   ];
   // The kept pictures (#3275): five pretend pictures, each 100 MB; the permanent ones count toward the limit.
+  // The pretend game calendars (#5364): by campaign, what was last saved.
+  const calendars = new Map<string, { kind: "days" | "harptos" | "custom"; def: CalendarDef | null; dayOne: CalendarDayOne | null }>();
+  const calendarAsked = new Map<string, { ref: string; body: CalendarBody }>();
+  let calendarSaves = 0;
+  const ordinal = (n: number): string => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+  function calendarProblems(body: CalendarBody): string[] {
+    if (body.kind !== "custom") return [];
+    const def = body.def;
+    if (!def || def.parts.length === 0) return ["The year needs at least one part."];
+    const bad: string[] = [];
+    if (def.parts.some((p) => p.name.trim() === "" || /^\d+$/.test(p.name.trim()))) bad.push("A part needs a name that is not only a number.");
+    if (new Set(def.parts.map((p) => p.name.toLowerCase())).size !== def.parts.length) bad.push("No two parts can have the same name.");
+    if (def.parts.some((p) => !Number.isInteger(p.days) || p.days < 1)) bad.push("Every part needs at least one day.");
+    if (!body.dayOne || !def.parts.some((p) => p.name === body.dayOne?.part)) bad.push("Day 1 needs a part of the year.");
+    return bad;
+  }
+  function calendarLine(kind: "days" | "harptos" | "custom", def: CalendarDef | null, one: CalendarDayOne | null): string | null {
+    if (kind === "days" || one === null) return null;
+    const label = kind === "custom" && def?.yearLabel ? ` ${def.yearLabel}` : kind === "harptos" ? " DR" : "";
+    const day = one.day === null ? "" : ` ${ordinal(one.day)}`;
+    return `Day 1 is ${one.part}${day}, ${one.year}${label}`;
+  }
+  // How many times each waiting picture action has been looked at (#3355).
+  const pictureLooks = new Map<string, number>();
   const pictureRows = [
     { code: "pic-1", at: 1791004000, sessionNumber: 2, poster: "Mira", description: "A map of the Brass Ford", permanent: false, isPublic: true },
     { code: "pic-2", at: 1791003000, sessionNumber: 2, poster: "Cerric", description: "Cerric's oath scroll", permanent: true, isPublic: true },
@@ -1647,7 +1693,26 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
   const made = new Map<number, string>();
   const staleSeen = new Set<string>(); // recaps whose scene 3 already answered `stale` (#2577)
   const namesUndone = new Set<string>(); // name fixes undone (#2645), by recap and id
+  const importWaitingNow: Record<string, number> = { place: 5, character: 7 }; // an import's names still waiting, by kind (#5276)
   const moreNamesPressed = new Set<string>(); // campaigns whose 📝 More names was pressed (#5081)
+  // 🔗 Look-alikes (#5259): two groups; a merge or None are the same takes one away, and Undo of batch 21 puts the merged one back.
+  const lookAlikeGroups = new Map<string, { id: string; name: string; kind: string; heard: number }[][]>();
+  const mergedLookAlikes = new Map<number, { ref: string; group: { id: string; name: string; kind: string; heard: number }[] }>();
+  const lookAlikesOf = (ref: string) =>
+    lookAlikeGroups.get(ref) ??
+    lookAlikeGroups
+      .set(ref, [
+        [
+          { id: "l1".repeat(16), name: "Bel-Eros", kind: "NPC", heard: 7 },
+          { id: "l2".repeat(16), name: "Beleros", kind: "NPC", heard: 2 },
+          { id: "l3".repeat(16), name: "Baleros", kind: "place", heard: 1 },
+        ],
+        [
+          { id: "m1".repeat(16), name: "Harrow's Keep", kind: "place", heard: 4 },
+          { id: "m2".repeat(16), name: "Harrows Keep", kind: "place", heard: 1 },
+        ],
+      ])
+      .get(ref)!;
   // The after-session report (#2661) the pretend API keeps by campaign and session.
   const reports = new Map<string, { made: boolean; failed?: boolean; tries: number; answers: Map<string, ReportAnswer>; looks?: number }>();
   const reportItems = (): { contradictions: ReportContradiction[]; differences: SessionReport["differences"] } => {
@@ -1855,6 +1920,11 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         if (/\.mc-refused$/.test(ref)) return { ...base, state: "failed", error: "refused" };
         return { ...base, state: "done" };
       }
+      // Rules cards (#5155): a refusal is `.rc-refused`, with nothing changed; every other campaign says done at once.
+      if (asked.setting === "rules_cards") {
+        if (/\.rc-refused$/.test(ref)) return { ...base, state: "failed", error: "refused" };
+        return { ...base, state: "done" };
+      }
       if (asked.setting === "share_improve") {
         if (/\.ss-failed$/.test(ref)) return { ...base, state: "failed", error: "refused" };
         return { ...base, state: "done" };
@@ -1890,8 +1960,237 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         asked.setting === "retention" ? `Saved. Sessions older than ${asked.value} days are deleted every night.` : "";
       return { ...base, state: "done", note };
     };
+  // The Shared story adventure's calls (#3694), apart from the rest as in the real client: `adventureApi` hands them out.
+  const adventureMock: AdventureApi = {
+    // The Shared story adventure (#3694 slices A and B): made-up files and chapters only. A reference ending ".no-adventure" is a campaign with
+    // none, ".adventure-off" has Shared story off, ".player" is not a DM (404).
+    async adventure(ref) {
+      calls.push(`adventure:${ref}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      const at = Math.floor(Date.now() / 1000);
+      const none = ref.includes(".no-adventure");
+      const built = {
+        mode: ref.includes(".adventure-off") ? "off" : ref.includes(".adventure-watch") ? "watch" : "guide",
+        documents: none
+          ? []
+          : [
+              { id: "d1", name: "The Glass Orchard.pdf", characters: 120000, restored: false, addedAt: at - 9000, read: { status: "done" as const, nextChunk: 40, totalChunks: 40, stopReason: "", skippedParts: 2, updatedAt: at - 8000 }, found: { chapters: 12, places: 1, people: 30, links: 4 } },
+              { id: "d2", name: "Second Book.docx", characters: 40000, restored: false, addedAt: at - 800, read: { status: "stopped" as const, nextChunk: 5, totalChunks: 20, stopReason: "month_cap", skippedParts: 0, updatedAt: at - 300 }, found: { chapters: 0, places: 0, people: 0, links: 0 } },
+              { id: "d3", name: "Notes.txt", characters: 3000, restored: true, addedAt: at - 100, read: null, found: { chapters: 0, places: 0, people: 0, links: 0 } },
+            ],
+        documentsMax: 20,
+        charactersMax: 2000000,
+        charactersHeld: none ? 0 : 163000,
+      };
+      const added = adventureGiven.filter((g) => g.ref === ref).map((g, i) => ({ id: `g${i + 1}`, name: g.name, characters: 5000, restored: false, addedAt: Math.floor(Date.now() / 1000), read: null, found: { chapters: 0, places: 0, people: 0, links: 0 } }));
+      const sentence = "Reading this file costs about 12 AI credits. You have 480 left this month.";
+      const docs = [...built.documents, ...added].map((d) => {
+        const step = adventureReading.get(`${ref}:${d.id}`);
+        if (step === undefined) return { ...d, estimate: d.read === null && !d.restored ? sentence : d.read?.status === "stopped" ? sentence : null };
+        adventureReading.set(`${ref}:${d.id}`, step + 1);
+        const done = step >= 3;
+        return {
+          ...d,
+          estimate: null,
+          read: { status: done ? ("done" as const) : ("reading" as const), nextChunk: done ? 20 : 5 + step * 5, totalChunks: 20, stopReason: "", skippedParts: 0, updatedAt: Math.floor(Date.now() / 1000) },
+          found: done ? { chapters: 3, places: 2, people: 9, links: 1 } : d.found,
+        };
+      });
+      return { ...built, documents: docs.filter((d) => !adventureGone.has(`${ref}:${d.id}`)) };
+    },
+    // Guide me (#3694 slice F): a made-up answer; the DM's pick is kept per campaign until cleared.
+    async adventureGuide(ref, document, job, chapter) {
+      calls.push(`adventureGuide:${ref}:${document}:${job}:${chapter ?? "-"}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      if (ref.includes(".not-guide")) throw new ApiError("not-on");
+      const id = `guide-${adventureGuides.size + 1}`;
+      if (job === "pick" && chapter) adventurePick.set(ref, chapter);
+      if (job === "clear") adventurePick.delete(ref);
+      adventureGuides.set(id, { ref, job, document, looks: 0 });
+      return { guide: id };
+    },
+    async adventureGuiding(ref, guide) {
+      calls.push(`adventureGuiding:${ref}:${guide}`);
+      await reachable();
+      signedIn();
+      const got = adventureGuides.get(guide);
+      if (!got) throw new ApiError("not-found");
+      got.looks += 1;
+      const at = Math.floor(Date.now() / 1000);
+      const base = { error: "", job: got.job, documentId: got.document, createdAt: at - got.looks, updatedAt: at, serverNow: at };
+      if (got.looks < 2) return { ...base, state: "working" as const, answer: null };
+      const chapters = [
+        { id: "c1", name: "Made-up chapter one" },
+        { id: "c2", name: "Made-up chapter two" },
+        { id: "c3", name: "Made-up chapter three" },
+      ];
+      const picked = adventurePick.get(ref);
+      const chosen = chapters.find((c) => c.id === picked) ?? null;
+      return {
+        ...base,
+        state: "done" as const,
+        answer: {
+          text: chosen ? `The table is in ${chosen.name} (you said so).\nAhead: a made-up place.` : "The table seems to be in Made-up chapter two.\nAhead: a made-up place.",
+          picked: chosen !== null,
+          chapter: chosen,
+          chapters,
+        },
+      };
+    },
+    // Match names (#3694 slice G1): two made-up pairs; answers are kept per campaign, and a save of a pair named "Gate" is refused as already linked.
+    async adventureMatch(ref, body) {
+      calls.push(`adventureMatch:${ref}:${body.job}${body.job === "decide" ? `:${body.picks.map((p) => `${p[0]}>${p[1]}=${p[2]}`).join(",")}` : ""}${body.job === "undo" ? `:${body.source}` : ""}${body.job === "options" ? `:${body.skip}` : ""}${body.job === "pick" || body.job === "unpick" ? `:${body.plan}` : ""}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      if (ref.includes(".match-busy")) throw new ApiError("slow-down");
+      const id = `match-${adventureMatches.size + 1}`;
+      adventureMatches.set(id, { ref, body, looks: 0 });
+      return { match: id };
+    },
+    async adventureMatching(ref, match) {
+      calls.push(`adventureMatching:${ref}:${match}`);
+      await reachable();
+      signedIn();
+      const got = adventureMatches.get(match);
+      if (!got) throw new ApiError("not-found");
+      got.looks += 1;
+      const at = Math.floor(Date.now() / 1000);
+      const base = { error: "", job: got.body.job, canUndo: false, createdAt: at - got.looks, updatedAt: at, serverNow: at };
+      if (got.looks < 2) return { ...base, state: "working" as const, answer: null };
+      // One name's own links (#3694 slice G2): thirty made-up entries in the book, up to twenty-five a page; a name "Taken" refuses a pick.
+      if (got.body.job === "options" || got.body.job === "pick" || got.body.job === "unpick") {
+        const body = got.body;
+        const key = `${ref}:${body.entity}`;
+        const mine = adventureLinks.get(key) ?? new Set<string>();
+        const entry = (n: number) => ({ planId: `p${n}`, name: `Entry ${n}`, kind: n % 2 ? "character" : "place", chapter: n % 3 ? `Chapter ${n % 3}` : "" });
+        const all = Array.from({ length: ref.includes(".link-none") ? 0 : 30 }, (_, i) => entry(i + 1));
+        if (body.job === "options") {
+          const rest = all.filter((e) => !mine.has(e.planId));
+          return { ...base, state: "done" as const, answer: { entity: { id: body.entity, name: "Mira" }, linked: all.filter((e) => mine.has(e.planId)), options: rest.slice(body.skip, body.skip + 25), total: rest.length, offset: body.skip, pageSize: 25 } };
+        }
+        if (body.job === "pick" && ref.includes(".link-taken")) return { ...base, state: "done" as const, answer: { written: 0, refusal: "taken_book", at: 0 } };
+        const had = mine.has(body.plan);
+        if (body.job === "pick") mine.add(body.plan);
+        else mine.delete(body.plan);
+        adventureLinks.set(key, mine);
+        const wrote = body.job === "pick" ? !had : had;
+        if (wrote) adventureUndoers.set(match, () => (body.job === "pick" ? mine.delete(body.plan) : mine.add(body.plan)));
+        return { ...base, state: "done" as const, canUndo: wrote, answer: { written: wrote ? 1 : 0, refusal: "", at: null } };
+      }
+      if (got.body.job === "suggest") {
+        const left = [
+          { planId: "b1", planName: "Captain Varn", planKind: "character", entityId: "e1", entityName: "Varn" },
+          { planId: "b2", planName: "The Salt Gate", planKind: "place", entityId: "e2", entityName: "Gate" },
+        ].filter((p) => !adventureMatched.has(`${ref}:${p.planId}`));
+        return { ...base, state: "done" as const, answer: { pairs: ref.includes(".match-none") ? [] : left } };
+      }
+      if (got.body.job === "decide") {
+        const picks = got.body.picks;
+        const stopAt = picks.findIndex((p) => p[0] === "b2" && p[2] === "same" && ref.includes(".match-taken"));
+        const written = stopAt === -1 ? picks.length : stopAt;
+        for (const p of picks.slice(0, written)) adventureMatched.add(`${ref}:${p[0]}`);
+        return { ...base, state: "done" as const, canUndo: written > 0, answer: { written, refusal: stopAt === -1 ? "" : "taken_book", at: stopAt === -1 ? null : stopAt } };
+      }
+      if (got.body.job === "undo") adventureUndoers.get(got.body.source)?.(); // (a link change taken back)
+      for (const key of [...adventureMatched].filter((k) => k.startsWith(`${ref}:`))) adventureMatched.delete(key);
+      return { ...base, state: "done" as const, answer: { undone: 1, note: ref.includes(".match-late") ? "too_late" : "" } };
+    },
+    async adventureStartRead(ref, document) {
+      calls.push(`adventureStartRead:${ref}:${document}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      if (document === "d1") throw new ApiError("not-readable");
+      if (document === "d3") throw new ApiError("not-readable");
+      const id = `read-${adventureStarts.size + 1}`;
+      adventureStarts.set(id, { ref, document, looks: 0 });
+      return { read: id };
+    },
+    async adventureStarting(ref, read) {
+      calls.push(`adventureStarting:${ref}:${read}`);
+      await reachable();
+      signedIn();
+      const got = adventureStarts.get(read);
+      if (!got) throw new ApiError("not-found");
+      got.looks += 1;
+      const at = Math.floor(Date.now() / 1000);
+      const base = { error: "", documentId: got.document, createdAt: at - got.looks, updatedAt: at, serverNow: at };
+      if (got.looks < 2) return { ...base, state: "working" as const };
+      adventureReading.set(`${ref}:${got.document}`, 0); // (the read has started: its progress is in the list from now)
+      return { ...base, state: "done" as const };
+    },
+    async adventureGive(ref, file, name) {
+      calls.push(`adventureGive:${ref}:${name}:${file.size}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      if (name.includes("badfile")) throw new ApiError("bad-file");
+      if (name.includes("busyfile")) throw new ApiError("slow-down");
+      const id = `give-${adventureGives.size + 1}`;
+      adventureGives.set(id, { ref, name, size: file.size, looks: 0 });
+      return { give: id };
+    },
+    async adventureGiving(ref, give) {
+      calls.push(`adventureGiving:${ref}:${give}`);
+      await reachable();
+      signedIn();
+      const got = adventureGives.get(give);
+      if (!got) throw new ApiError("not-found");
+      got.looks += 1;
+      const at = Math.floor(Date.now() / 1000);
+      const base = { error: "", name: got.name, sizeBytes: got.size, characters: 0, chunks: 0, createdAt: at - got.looks, updatedAt: at, serverNow: at };
+      if (got.looks === 1) return { ...base, state: "waiting" as const, stage: "waiting" as const };
+      if (got.looks === 2) return { ...base, state: "working" as const, stage: "reading" as const };
+      if (got.name.includes("dupfile")) return { ...base, state: "failed" as const, stage: "failed" as const, error: "already" };
+      if (got.name.includes("emptyfile")) return { ...base, state: "failed" as const, stage: "failed" as const, error: "no_text" };
+      adventureGiven.push({ ref, name: got.name, size: got.size });
+      return { ...base, state: "done" as const, stage: "done" as const, characters: 5000, chunks: 3 };
+    },
+    async adventureRemove(ref, document) {
+      calls.push(`adventureRemove:${ref}:${document}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      if (!["d1", "d2", "d3"].includes(document)) throw new ApiError("not-found");
+      const id = `rm-${adventureRemovals.size + 1}`;
+      adventureRemovals.set(id, { document, looks: 0 });
+      return { removal: id };
+    },
+    async adventureRemoval(ref, removal) {
+      calls.push(`adventureRemoval:${ref}:${removal}`);
+      await reachable();
+      signedIn();
+      const got = adventureRemovals.get(removal);
+      if (!got) throw new ApiError("not-found");
+      got.looks += 1;
+      const at = Math.floor(Date.now() / 1000);
+      if (got.looks < 2) return { id: removal, state: "working" as const, error: "", updatedAt: at };
+      if (got.document === "d2") return { id: removal, state: "failed" as const, error: "failed", updatedAt: at }; // (the second file always fails: the failure words)
+      adventureGone.add(`${ref}:${got.document}`);
+      return { id: removal, state: "done" as const, error: "", updatedAt: at };
+    },
+    async adventureRead(ref, offset) {
+      calls.push(`adventureRead:${ref}:${offset}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      const total = ref.includes(".nothing-read") ? 0 : 120;
+      const items = Array.from({ length: Math.max(0, Math.min(50, total - offset)) }, (_, i) => {
+        const n = offset + i + 1;
+        const kind = (["chapter", "place", "person", "link"] as const)[n % 4]!;
+        return { kind, name: kind === "link" ? `Gate ${n} → Key ${n}` : `Made-up ${kind} ${n}`, summary: `A made-up line about number ${n}.`, quote: n % 3 === 0 ? `“A made-up quote ${n}.”` : "" };
+      });
+      return { total, offset, items };
+    },
+  };
   return {
     calls,
+    adventureApi: async () => adventureMock,
     async recaps() {
       calls.push("recaps");
       await reachable();
@@ -1982,7 +2281,27 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       } else {
         picture.permanent = false;
       }
-      return { state: waiting ? ("waiting" as const) : ("done" as const), note: "" };
+      return waiting ? { state: "waiting" as const, note: "", id: "act-5" } : { state: "done" as const, note: "" };
+    },
+    // How the waiting delete of pic-5 stands (#3355): working on the first look, done on the second.
+    async pictureActionLook(campaignRef, id) {
+      calls.push(`pictureActionLook:${campaignRef}:${id}`);
+      await reachable();
+      signedIn();
+      const looks = (pictureLooks.get(String(id)) ?? 0) + 1;
+      pictureLooks.set(String(id), looks);
+      const now = Math.floor(Date.now() / 1000);
+      return {
+        id,
+        action: "delete",
+        state: looks > 1 ? ("done" as const) : ("working" as const),
+        stage: looks > 1 ? "done" : "working",
+        note: "",
+        startedAt: now - 5,
+        updatedAt: now,
+        serverNow: now,
+        stalled: false,
+      };
     },
     async sessionNotesList(campaignRef) {
       calls.push(`sessionNotesList:${campaignRef}`);
@@ -2358,6 +2677,8 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       const now = Math.floor(Date.now() / 1000);
       const file = lastImportFile ?? "session-1-2026-09-14.txt";
       return {
+        // The names the scan found that still wait for the DM (#5276): counts by kind, once the import is done.
+        ...(state === "done" ? { waiting: { ...importWaitingNow } } : {}),
         // The whole import's progress, the shared shape (#2564).
         import: {
           stage: state === "done" ? "done" : "cleaning",
@@ -2378,6 +2699,72 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
             reason: null,
             stage: state === "done" ? ("done" as const) : ("cleaning" as const),
             clock: clockOf(file),
+            // The name reader's stage on this session (#5127): part 3 of 8 while the import runs, then read once it is done.
+            names:
+              state === "done"
+                ? {
+                    stage: "names_read" as const,
+                    done: 8,
+                    total: 8,
+                    unit: "parts" as const,
+                    startedAt: now - 20,
+                    updatedAt: now - 2,
+                    serverNow: now,
+                    state: "done" as const,
+                    reason: null,
+                  }
+                : {
+                    stage: "reading_names" as const,
+                    done: 3,
+                    total: 8,
+                    unit: "parts" as const,
+                    startedAt: now - 20,
+                    updatedAt: now - 2,
+                    serverNow: now,
+                    state: "running" as const,
+                    reason: null,
+                  },
+          },
+          {
+            file: "session-2-2026-09-21.txt",
+            date: "2026-09-21",
+            state: "done" as const,
+            reason: null,
+            stage: "done" as const,
+            clock: null,
+            // Read, with two parts that could not be checked for names (#5127).
+            names: {
+              stage: "names_read" as const,
+              done: 8,
+              total: 8,
+              unit: "parts" as const,
+              startedAt: now - 90,
+              updatedAt: now - 60,
+              serverNow: now,
+              state: "done" as const,
+              reason: null,
+            },
+            namesUnread: 2,
+          },
+          {
+            file: "session-3-2026-09-28.txt",
+            date: "2026-09-28",
+            state: "done" as const,
+            reason: null,
+            stage: "done" as const,
+            clock: null,
+            // The reader stopped early (#5127): some names may be missing; the session itself is safe.
+            names: {
+              stage: "names_stopped" as const,
+              done: 2,
+              total: 8,
+              unit: "parts" as const,
+              startedAt: now - 90,
+              updatedAt: now - 40,
+              serverNow: now,
+              state: "failed" as const,
+              reason: null,
+            },
           },
         ],
       };
@@ -2661,6 +3048,16 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         { id: "p2", name: "Ash" },
       ];
     },
+    // The line of a pick not yet made (#5332): the same words as Discord's `party_icons.line`, for a party of three.
+    async knowLine(ref, pick) {
+      calls.push(`knowLine:${ref}:${pick.characters.join(",")}:${pick.common}`);
+      await reachable();
+      signedIn();
+      if (pick.common) return { line: "🌍 Everyone knows" };
+      if (pick.characters.length === 0) return { line: "🤫 No one in the party knows" };
+      if (pick.characters.length >= 3) return { line: "✅ The whole party knows" };
+      return { line: `👥 Known to: ${pick.characters.length} of the party` };
+    },
     async answerWaiting(ref, answer, onLook) {
       calls.push(
         `answerWaiting:${ref}:${answer.kind}:${answer.action}:${"ids" in answer ? answer.ids.join(",") : answer.id}${"entity" in answer ? `:${answer.entity}` : ""}${"secret" in answer && answer.secret ? ":secret" : ""}`,
@@ -2669,6 +3066,10 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       signedIn();
       if (webView(ref) !== "dm") throw new ApiError("not-found");
       const waiting = (waitingState[ref] ??= (/\.pronoun$/.test(ref) ? pronounWaiting() : /\.ties$/.test(ref) ? tiesWaiting() : pretendWaiting(ref)));
+      // The companion rule (#5348): a keep of this companion claim is refused, with the store's own sentence.
+      if (answer.kind === "claim" && answer.action === "confirm" && answer.id === "c-companion") {
+        throw Object.assign(new ApiError("companion"), { note: "Only a character who isn't a player character can be a companion." });
+      }
       const ids = "ids" in answer ? answer.ids : [answer.id];
       // Family ties (#3463): a pick settles one name of a kept claim (the claim becomes an ordinary waiting one
       // once none is left), and Undo puts it back; "None of these" is the ordinary reject below.
@@ -2781,17 +3182,21 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (!found) throw new ApiError("not-found");
       found.revealed = true;
     },
-    async setPcIcon(ref, entityId, choice) {
-      calls.push(`setPcIcon:${ref}:${entityId}:${choice}`);
+    async setPcIcon(ref, entityId, choice, picture) {
+      calls.push(`setPcIcon:${ref}:${entityId}:${choice}${picture !== undefined ? `:${picture}` : ""}`);
       await reachable();
       signedIn();
       if (webView(ref) !== "dm") throw new ApiError(webView(ref) === "none" ? "not-found" : "not-allowed");
       if (!["n1", "n2", "n3"].includes(entityId)) throw new ApiError("not-found");
       const has = pcHas(entityId);
       if ((choice === "discord" && !has.discord) || (choice === "dndbeyond" && !has.dndbeyond)) throw new ApiError("unavailable");
+      if (choice === "custom" && !Number.isInteger(picture)) throw new ApiError("unavailable");
       const previous = pcChoice.get(`${ref}:${entityId}`) ?? "default";
+      const previousPicture = pcPicture.get(`${ref}:${entityId}`) ?? null;
       pcChoice.set(`${ref}:${entityId}`, choice);
-      return { previous, now: choice };
+      if (choice === "custom") pcPicture.set(`${ref}:${entityId}`, picture!);
+      else pcPicture.delete(`${ref}:${entityId}`);
+      return { previous, now: choice, previousPicture };
     },
     async changeWebLink(ref, change: WebLinkChange) {
       calls.push(`changeWebLink:${ref}:${JSON.stringify(change)}`);
@@ -3101,12 +3506,90 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       loreNow = { ...loreNow, serverNow: at };
       return loreNow;
     },
-    async confirmKinds(ref, upload, kinds) {
-      calls.push(`confirmKinds:${ref}:${upload}:${kinds === "all" ? "all" : kinds.join(",")}`);
+    // Say a connection in words (#5293; core #5298): a read waits one look, reads one, then is ready. Words with "nothing" are read as no
+    // connection, "unreadable" fail, "secret" ask who knows from the start, and every ready read has two things DMbot understood.
+    async saidSend(ref, input) {
+      calls.push(`saidSend:${ref}:${input.a}:${input.b}:${input.edit ?? "-"}:${input.text.length}`);
       await reachable();
       signedIn();
-      if (!loreNow || upload !== loreNow.id) throw new ApiError("not-found");
-      const waiting = loreNow.waiting ?? {};
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      if (input.text.length > 1000 || input.text.trim() === "") throw new ApiError("bad-text");
+      if (input.text.includes("hourfull")) throw new ApiError("hour-full");
+      if (input.text.includes("busy")) throw new ApiError("slow-down");
+      const answer = `said-${saidJobs.size + 1}`;
+      saidJobs.set(answer, { text: input.text, looks: 0, job: "read", edit: input.edit });
+      return { answer };
+    },
+    async saidRead(ref, answer) {
+      calls.push(`saidRead:${ref}:${answer}`);
+      await reachable();
+      signedIn();
+      const job = saidJobs.get(answer);
+      if (!job) throw new ApiError("not-found");
+      job.looks += 1;
+      const at = Math.floor(Date.now() / 1000);
+      const base = { startedAt: at - job.looks, updatedAt: at, serverNow: at };
+      if (job.job === "undo" && job.text.includes("undofail") && job.looks >= 2) return { ...base, job: "undo", stage: "failed", state: "failed" as const, reason: "failed" };
+      if (job.job !== "read" && job.looks >= 2) {
+        return { ...base, job: job.job, stage: "done", state: "done" as const, ...(job.job === "use" ? { canUndo: true } : { partly: job.partly ?? false }) };
+      }
+      if (job.job !== "read") return { ...base, job: job.job, stage: "fixing", state: "running" as const };
+      if (job.looks < 2) return { ...base, job: "read", stage: job.looks < 1 ? "waiting" : "reading", state: "running" as const };
+      if (job.text.includes("unreadable")) return { ...base, job: "read", stage: "failed", state: "failed" as const, reason: "unreadable" };
+      if (job.text.includes("nothing")) return { ...base, job: "read", stage: "failed", state: "failed" as const, reason: "nothing" };
+      return {
+        ...base,
+        job: "read",
+        stage: "done",
+        state: "done" as const,
+        proposals: [
+          { number: 1, first: "Mara", second: "Tavin", kind: "owes", words: "owes", secret: false, sentence: "Mara “owes” Tavin" },
+          { number: 2, first: "Tavin", second: "Mara", kind: "knows", words: "knows", secret: job.text.includes("secret"), sentence: "Tavin knows Mara" },
+        ],
+        whoKnows: job.text.includes("secret") ? "dm" : "everyone",
+        characters: [{ id: "n1", name: "Tavin" }],
+        leftOut: job.text.includes("stranger") ? ["Zed"] : [],
+        replacing: job.edit ? true : null,
+      };
+    },
+    async saidUse(ref, answer, use) {
+      calls.push(`saidUse:${ref}:${answer}:${use.picks.join(",")}:${use.who}:${use.characters.join(",")}`);
+      await reachable();
+      signedIn();
+      const job = saidJobs.get(answer);
+      if (!job) throw new ApiError("not-found");
+      if (use.picks.length === 0) throw new ApiError("bad-choice");
+      saidJobs.set(answer, { ...job, job: "use", looks: 0 });
+    },
+    async saidUndo(ref, answer) {
+      calls.push(`saidUndo:${ref}:${answer}`);
+      await reachable();
+      signedIn();
+      const job = saidJobs.get(answer);
+      if (!job) throw new ApiError("not-found");
+      saidJobs.set(answer, { ...job, job: "undo", looks: 0, partly: job.text.includes("partly") });
+    },
+    // The half-second counts read (#3534 part 3): numbers only; the words climb with each look of a running upload.
+    async waitCounts(ref, kind, id) {
+      calls.push(`waitCounts:${ref}:${kind}:${id}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      const at = Math.floor(Date.now() / 1000);
+      quickLooks += 1;
+      if (kind === "lore") {
+        if (!loreNow || id !== loreNow.id) throw new ApiError("not-found");
+        return { kind: "lore", state: loreNow.state, stage: loreNow.stage, done: loreNow.done, total: loreNow.total, wordsDone: quickLooks * 120, callsMade: Math.floor(quickLooks / 4), namesFound: loreNow.namesFound, linksFound: loreNow.linksFound, createdAt: loreNow.createdAt, updatedAt: Math.max(loreNow.updatedAt, at), serverNow: at };
+      }
+      return { kind: "import", serverNow: at, sessions: [{ file: "one.txt", state: "working", scanFinished: false, stepDone: quickLooks, stepTotal: 40, wordsDone: quickLooks * 90, callsMade: Math.floor(quickLooks / 4), startedAt: at - 20, updatedAt: at }] };
+    },
+    async confirmKinds(ref, upload, kinds, source) {
+      calls.push(`confirmKinds:${ref}:${upload}:${kinds === "all" ? "all" : kinds.join(",")}${source === "import" ? ":import" : ""}`);
+      await reachable();
+      signedIn();
+      // An import's names (#5276) are the two kinds its scan left; an upload's are the lore reading's.
+      if (source !== "import" && (!loreNow || upload !== loreNow.id)) throw new ApiError("not-found");
+      const waiting = source === "import" ? importWaitingNow : (loreNow?.waiting ?? {});
       const chosen = kinds === "all" ? Object.keys(waiting) : kinds;
       const counts = Object.fromEntries(chosen.filter((k) => (waiting[k] ?? 0) > 0).map((k) => [k, waiting[k]!]));
       const at = Math.floor(Date.now() / 1000);
@@ -3655,7 +4138,7 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         ...(role === "player"
           ? {}
           : {
-              settings: { visibility: "peek", level: "normal", keepDays: 90, paused: false, storyMode: "off", shareImprove: false, mapChecks: true, askBeforeAdding: false, dndbeyondInvite: "", mainRules: "2024", fallbackRules: "2014", gameMasters: 2 } as const,
+              settings: { visibility: "peek", level: "normal", keepDays: 90, paused: false, storyMode: "off", shareImprove: false, mapChecks: true, askBeforeAdding: false, rulesCards: false, dndbeyondInvite: "", mainRules: "2024", fallbackRules: "2014", gameMasters: 2 } as const,
               // What the bot has switched on (#3693): a DM's page only, like the settings.
               features: {
                 writtenAt: 1_790_000_000,
@@ -3685,6 +4168,8 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (choice.setting === "share_improve" && choice.value !== "on" && choice.value !== "off") throw new ApiError("bad-value");
       // The server's door: Map checks is "on" or "off" (#4687).
       if (choice.setting === "map_checks" && choice.value !== "on" && choice.value !== "off") throw new ApiError("bad-value");
+      // The server's door: Rules cards is "on" or "off" (#5155).
+      if (choice.setting === "rules_cards" && choice.value !== "on" && choice.value !== "off") throw new ApiError("bad-value");
       if (choice.setting === "ask_before_adding" && choice.value !== "on" && choice.value !== "off") throw new ApiError("bad-value");
       if (choice.setting === "rulesets" && choice.value.split("/")[0] === choice.value.split("/")[1]) throw new ApiError("bad-value");
       // The server's door: the one standard invite shape, or empty to remove it.
@@ -3788,6 +4273,46 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       const have = new Set(gameMastersOf(ref).map((g) => g.userId));
       const q = query.trim().toLowerCase();
       return PRETEND_MEMBERS.filter((m) => !have.has(m.userId) && (q === "" || m.name.toLowerCase().includes(q)));
+    },
+    // The game calendar (#5364 slice 3): a game master only (`.player` is not found); `.cal-noclock` has no game clock; `.cal-refused` is a save
+    // the bot refuses. The words are core's in the real API; the pretend ones read the same shape ("Day 1 is Summer 2nd, 1201 AR").
+    async calendar(ref) {
+      calls.push(`calendar:${ref}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      const mine = calendars.get(ref) ?? { kind: "harptos" as const, def: null, dayOne: { year: 1491, part: "Hammer", day: 1, weekday: null } };
+      return { ...mine, line: calendarLine(mine.kind, mine.def, mine.dayOne), hasClock: !/\.cal-noclock$/.test(ref) };
+    },
+    async calendarPreview(ref, body) {
+      calls.push(`calendarPreview:${ref}:${body.kind}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      const problems = calendarProblems(body);
+      return problems.length > 0 ? { problems } : { line: calendarLine(body.kind, body.def ?? null, body.dayOne ?? null) ?? "" };
+    },
+    async saveCalendar(ref, body) {
+      calls.push(`saveCalendar:${ref}:${body.kind}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-found");
+      if (/\.cal-noclock$/.test(ref)) return { error: "no_clock" as const, words: "Set the game clock first." };
+      const refused = /\.cal-refused$/.test(ref) ? ["A part needs a name that is not only a number."] : calendarProblems(body);
+      if (refused.length > 0) return { problems: refused };
+      const id = `cal-${++calendarSaves}`;
+      calendarAsked.set(id, { ref, body });
+      return { answer: id };
+    },
+    async calendarAnswer(ref, answer) {
+      calls.push(`calendarAnswer:${ref}:${answer}`);
+      await reachable();
+      signedIn();
+      const asked = calendarAsked.get(answer);
+      if (!asked || asked.ref !== ref) throw new ApiError("not-found");
+      const now = Math.floor(Date.now() / 1000);
+      calendars.set(ref, { kind: asked.body.kind, def: asked.body.def ?? null, dayOne: asked.body.dayOne ?? null });
+      return { state: "done" as const, error: "" as const, words: "", waits: { stage: "done" as const, waitedSeconds: 3, lastMovedAt: now - 1, now, stalled: false } };
     },
     async campaignSettingAnswer(ref, answer): Promise<CampaignSettingAnswer> {
       // The shared progress shape (#3355) is put on whatever the pretend bot answered below; `.cs-stalled` is a
@@ -3997,6 +4522,44 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
     },
     // The join question (#4778 part b): two messages, one name and two names. A "party" answer carries its change number (61) and
     // what the party gave (3); the group with no things to give carries none. A second answer to a group is "gone".
+    async lookAlikes(ref) {
+      calls.push(`lookAlikes:${ref}`);
+      await reachable();
+      signedIn();
+      if (ref.includes("player")) throw new ApiError("not-found");
+      const groups = lookAlikesOf(ref);
+      return { groups: structuredClone(groups), count: groups.length };
+    },
+    async mergeLookAlikes(ref, body, onLook) {
+      calls.push(`mergeLookAlikes:${ref}:${JSON.stringify(body)}`);
+      await reachable();
+      signedIn();
+      if (ref.includes("player")) throw new ApiError("not-found");
+      const now = Math.floor(Date.now() / 1000);
+      onLook?.({ stage: "working", startedAt: now - 2, updatedAt: now - 1, serverNow: now, state: "running" });
+      const groups = lookAlikesOf(ref);
+      const at = groups.findIndex((g) => g.some((n) => n.id === body.keep));
+      if (at < 0) throw new ApiError("gone");
+      lookAlikeGroups.set(ref, groups.filter((_, i) => i !== at));
+      mergedLookAlikes.set(21, { ref, group: groups[at]! });
+      return { batch: 21, secret: null };
+    },
+    async lookAlikesApart(ref, ids) {
+      calls.push(`lookAlikesApart:${ref}:${ids.join(",")}`);
+      await reachable();
+      signedIn();
+      const groups = lookAlikesOf(ref);
+      lookAlikeGroups.set(ref, groups.filter((g) => !g.some((n) => ids.includes(n.id))));
+    },
+    async undoLookAlikes(ref, batch) {
+      calls.push(`undoLookAlikes:${ref}:${batch}`);
+      await reachable();
+      signedIn();
+      const merged = mergedLookAlikes.get(batch);
+      if (!merged) throw new ApiError("undo-late");
+      mergedLookAlikes.delete(batch);
+      lookAlikeGroups.set(ref, [...lookAlikesOf(ref), merged.group]);
+    },
     async heardQuestions(ref): Promise<HeardQuestions> {
       calls.push(`heardQuestions:${ref}`);
       await reachable();
@@ -4273,7 +4836,11 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (webView(ref) !== "dm") throw new ApiError("not-found");
       // One pretend window for the people the clean-up lists (ids e1..e6), none for any other id.
       if (!/^e[1-6]$/.test(id)) throw new ApiError("not-found");
-      return { places: [{ session: 2, available: true, lines: [{ speaker: "Mira", at: 1_800_000_000, text: "They talked about it by the fire." }] }], morePlaces: 0 };
+      // e3: read from an upload (no sentence kept); e2: typed by the DM and nothing else (#4557). Every other id keeps its one window.
+      const window = [{ session: 2, available: true, lines: [{ speaker: "Mira", at: 1_800_000_000, text: "They talked about it by the fire." }] }];
+      if (id === "e3") return { places: [], morePlaces: 0, origins: [{ kind: "upload" as const, label: "Harrow notes", at: 1_731_628_800 }] };
+      if (id === "e2") return { places: [], morePlaces: 0, origins: [{ kind: "yours" as const }] };
+      return { places: window, morePlaces: 0 };
     },
     async graphCleanup(ref): Promise<CleanupView> {
       calls.push(`graphCleanup:${ref}`);
@@ -5000,6 +5567,15 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       signedIn();
       return names.map((n) => ({ ...n }));
     },
+    // "Look up a rule" (#5156): a card for a known name, the none answer with close names for "nobody", the three errors.
+    async ruleLookup(campaignRef, name) {
+      calls.push(`ruleLookup:${campaignRef}:${name}`);
+      if (name.trim() === "" || name.length > 100) throw new ApiError("bad-text");
+      if (/toosoon/i.test(name)) throw new ApiError("too-soon");
+      if (/notallowed/i.test(name)) throw new ApiError("not-found");
+      if (/nobody/i.test(name)) return { kind: "none" as const, parts: ["No rule, spell or creature by that name was found."], close: ["Fireball", "Firebolt"] };
+      return { kind: "card" as const, parts: ["**Fireball**\n*3rd-level evocation*\nA bright streak flies to a point you choose."], close: [] };
+    },
     // "How to say it" (#2317): a made-up respelling, the first half in capitals (suggest) or the second
     // (from a recording), so the two can be told apart in a demo.
     async suggestSaidAs(campaignRef, nameId) {
@@ -5335,9 +5911,18 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         scene: ref.includes(".no-scene") ? null : "Brannoch the smith mends Mira's sword in Eastmarch while the party waits out the storm.",
         places: [{ session: 12, available: true, lines: [{ speaker: "Mira", at: 1840, text: "…we rode to Brannoch's forge before dark…" }] }],
         morePlaces: 2,
+        // `.ranked`: what core's ranked fill sends (#5264, core #5295): DMbot's stored answers first, then the ranked entries, five
+        // at most, each label carrying its most significant detail, and the card's own "new <kind>" last. Two share a name.
         answers: ref.includes(".no-answers")
           ? []
-          : [
+          : ref.includes(".ranked")
+            ? [
+                { label: "a.k.a. Veshla (a smith who mends swords)", answer: { action: "same" as const, known: "k".repeat(32) } },
+                { label: "a.k.a. Veshla (a ship of the Silver League)", answer: { action: "same" as const, known: "l".repeat(32) } },
+                { label: "a.k.a. Brannock (an NPC)", answer: { action: "same" as const, known: "m".repeat(32) } },
+                { label: "new NPC", answer: { action: "confirm" as const, kind: "npc" } },
+              ]
+            : [
               { label: "a.k.a. Veshla", answer: { action: "same" as const, known: "k".repeat(32) } },
               { label: "new NPC", answer: { action: "confirm" as const, kind: "npc" } },
             ],
@@ -5680,7 +6265,7 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         return { status: "ended" };
       }
       const why = token === "no-plan" ? "no_plan" : token === "try-it" ? "try_it" : token === "own" ? "owner" : null;
-      // `shares` can't move to another server; `failed` has a move that did not happen last time (#2550).
+      // `shares` greys one server out with a generic reason; `failed` has a move that did not happen last time (#2550).
       return {
         status: "open",
         campaign: { name: "The Silver Hall" },
@@ -5689,14 +6274,11 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         canAccept: why === null,
         why,
         servers:
-          token === "greyonly"
-            ? // not in the server it runs on, and every other one is out too
-              [{ id: "s2", name: "Sunday Table", current: false, botIn: true, why: "shares_rules" }]
-            : [
-                { id: "s1", name: "Friday Night Dice", current: true, botIn: true },
-                { id: "s2", name: "Sunday Table", current: false, botIn: true, why: token === "shares" ? "shares_rules" : null },
-                { id: "s3", name: "New Server", current: false, botIn: false },
-              ],
+          [
+            { id: "s1", name: "Friday Night Dice", current: true, botIn: true },
+            { id: "s2", name: "Sunday Table", current: false, botIn: true, why: token === "shares" ? "other" : null }, // (a generic reason: none is sent today)
+            { id: "s3", name: "New Server", current: false, botIn: false },
+          ],
         moveFailed: token === "failed" || failedMove ? "A session is running. Try again after it ends." : null,
       };
     },
@@ -5706,7 +6288,6 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       signedIn();
       if (token === "gone-after") throw new ApiError("ended");
       if (serverId === "s3") throw new ApiError("bad-server");
-      if (token === "shares" && serverId !== "s1") throw new ApiError("shares-rules");
       // Another server than where it runs: the bot moves it, and it appears under the person's campaigns.
       if (serverId !== "s1") {
         if (token === "movefail") moveState = "failing";

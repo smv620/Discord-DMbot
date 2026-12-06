@@ -87,6 +87,11 @@ class Settings:
     # The same for the beat sheet. Off unless RECAP_STRUCTURED_OUTPUT_BEATS.
     recap_structured_output_beats: bool = False
     gemini_key: str = field(default="", repr=False)
+    # Graph improvement reports posted to the owner's private repository (#3742): the repository as
+    # owner/name and a fine-grained token for that one repository (Discussions: read and write).
+    # Either empty: nothing is posted. The token is never printed or logged.
+    improvements_repo: str = ""
+    improvements_token: str = field(default="", repr=False)
     # How long Undo works on campaign memory; older change-log entries are deleted (#164).
     memory_keep_days: int = 30
     # The owner's own Discord accounts: free access, no caps (#771). Never logged.
@@ -141,6 +146,9 @@ class Settings:
     # mentioned (#5050), made by a background job (DMBOT_CARD_SUMMARY, off until dev1 has read ten
     # cards on the sample campaign and they are right).
     card_summary_on: bool = False
+    # A monthly budget for DMbot's AI, in dollars (#5270): warnings at 80% and 100%, nothing stops.
+    # 0 is off.
+    ai_monthly_budget_usd: float = 0.0
     # #4229 1d: the session reader also asks which languages a character was heard speaking, each
     # a question for the DM (DMBOT_SESSION_LANGUAGES, off until dev1's language_cases counts)
     session_languages_on: bool = False
@@ -215,11 +223,16 @@ class Settings:
     # what it wants said goes through the outbox (#3843: the recap-ready line first). Off, the bot
     # does it all itself as before, so flipping it back is the rollback.
     worker_on: bool = False
+    # The name step of a session's end in the worker too (#4905 4c); needs DMBOT_WORKER. Off.
+    worker_names_on: bool = False
     # The relationship reader beside the old one (#3244), on the test server only.
     rel_read_on: bool = False
     # The start-up wizard's link, offered first by the New campaign buttons (#3955): off until dev1
     # turns it on.
     wizard_link_on: bool = False
+    # The Discord Game calendar's "Build on the website" link (#5382); flipped with the website's
+    # CALENDAR_LIVE so the link never leads to a page that is not there.
+    web_calendar_on: bool = False
     # A story role the importance reading proposes is matched to one the campaign has, by meaning
     # (#3172): needs meaning search and the Voyage key too. Off until dev1's golden-set counts.
     role_match: bool = False
@@ -541,9 +554,19 @@ def load_settings(env: Mapping[str, str] | None = None, *, worker: bool = False)
     worker_raw = (get("DMBOT_WORKER") or "0").lower()
     if worker_raw not in ("0", "1", "true", "on", "false", "off"):
         raise ConfigError('DMBOT_WORKER must be 1 (on) or 0 (off), got "' + worker_raw + '".')
+    worker_names_raw = (get("DMBOT_WORKER_NAMES") or "0").lower()
+    if worker_names_raw not in ("0", "1", "true", "on", "false", "off"):
+        raise ConfigError(
+            'DMBOT_WORKER_NAMES must be 1 (on) or 0 (off), got "' + worker_names_raw + '".'
+        )
     wizard_raw = (get("DMBOT_WIZARD_LINK") or "0").lower()
     if wizard_raw not in ("0", "1", "true", "on", "false", "off"):
         raise ConfigError('DMBOT_WIZARD_LINK must be 1 (on) or 0 (off), got "' + wizard_raw + '".')
+    web_calendar_raw = (get("DMBOT_WEB_CALENDAR") or "0").lower()
+    if web_calendar_raw not in ("0", "1", "true", "on", "false", "off"):
+        raise ConfigError(
+            'DMBOT_WEB_CALENDAR must be 1 (on) or 0 (off), got "' + web_calendar_raw + '".'
+        )
     rel_read_raw = (get("DMBOT_REL_READ_ON") or "0").lower()
     if rel_read_raw not in ("0", "1", "true", "on", "false", "off"):
         raise ConfigError(
@@ -598,9 +621,22 @@ def load_settings(env: Mapping[str, str] | None = None, *, worker: bool = False)
         raise ConfigError(
             'DMBOT_STORY_REVEALS_PRECHECK must be 1 (on) or 0 (off), got "' + precheck_raw + '".'
         )
+    improvements_repo = (get("DMBOT_IMPROVEMENTS_REPO") or "").strip()
+    if improvements_repo and (
+        not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", improvements_repo)
+        or any(part in (".", "..") for part in improvements_repo.split("/"))
+    ):
+        raise ConfigError("DMBOT_IMPROVEMENTS_REPO must be owner/name, or empty.")
     card_raw = (get("DMBOT_CARD_SUMMARY") or "0").lower()
     if card_raw not in ("0", "1", "true", "on", "false", "off"):
         raise ConfigError('DMBOT_CARD_SUMMARY must be 1 (on) or 0 (off), got "' + card_raw + '".')
+    budget_raw = (get("DMBOT_AI_MONTHLY_BUDGET_USD") or "0").strip()
+    try:
+        ai_budget = float(budget_raw)
+    except ValueError:
+        ai_budget = -1.0
+    if not 0 <= ai_budget < 1_000_000:  # (also refuses nan and inf)
+        raise ConfigError("DMBOT_AI_MONTHLY_BUDGET_USD must be a number of dollars (0 for off).")
     met_raw = (get("DMBOT_MET_UNNAMED") or "0").lower()
     if met_raw not in ("0", "1", "true", "on", "false", "off"):
         raise ConfigError('DMBOT_MET_UNNAMED must be 1 (on) or 0 (off), got "' + met_raw + '".')
@@ -851,6 +887,8 @@ def load_settings(env: Mapping[str, str] | None = None, *, worker: bool = False)
         recap_structured_output_split=_on_off(get, "RECAP_STRUCTURED_OUTPUT_SPLIT"),
         recap_structured_output_beats=_on_off(get, "RECAP_STRUCTURED_OUTPUT_BEATS"),
         gemini_key=get("GEMINI_API_KEY"),
+        improvements_repo=improvements_repo,
+        improvements_token=get("GITHUB_IMPROVEMENTS_TOKEN"),
         memory_keep_days=keep_days,
         free_users=free_users,
         free_guilds=free_guilds,
@@ -871,6 +909,7 @@ def load_settings(env: Mapping[str, str] | None = None, *, worker: bool = False)
         story_reveals_precheck=precheck_raw in ("1", "true", "on"),
         met_unnamed_on=met_raw in ("1", "true", "on"),
         card_summary_on=card_raw in ("1", "true", "on"),
+        ai_monthly_budget_usd=ai_budget,
         session_languages_on=languages_raw in ("1", "true", "on"),
         session_names_on=names_raw in ("1", "true", "on"),
         name_trace_dir=(get("DMBOT_NAME_TRACE_DIR") or "").strip(),
@@ -893,8 +932,11 @@ def load_settings(env: Mapping[str, str] | None = None, *, worker: bool = False)
         story_family_only=family_raw in ("1", "true", "on"),
         theatre_on=theatre_raw in ("1", "true", "on"),
         worker_on=worker_raw in ("1", "true", "on"),
+        worker_names_on=worker_names_raw in ("1", "true", "on")
+        and worker_raw in ("1", "true", "on"),
         rel_read_on=rel_read_raw in ("1", "true", "on"),
         wizard_link_on=wizard_raw in ("1", "true", "on"),
+        web_calendar_on=web_calendar_raw in ("1", "true", "on"),
         role_match=role_match_raw in ("1", "true", "on"),
         story_contradictions_on=contradictions_raw in ("1", "true", "on"),
         story_report_on=report_raw in ("1", "true", "on"),

@@ -301,5 +301,5 @@ def decide_asked(asked: Asked) -> Decision:
     (too few came back) is never accepted on the score alone: the DM is asked instead."""
     decision = decide(asked.candidates)
     if decision.verdict is Verdict.ACCEPT and not asked.checked:
-        return Decision(Verdict.ASK, decision.name, decision.snr, decision.top)
+        return Decision(Verdict.ASK, decision.name, decision.top)
     return decision

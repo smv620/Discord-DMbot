@@ -27,6 +27,7 @@ import { THREADS_LIVE } from "../content/threads-switch";
 import { MAPS_LIVE } from "../content/maps-switch";
 import { RULE_UPDATES_LIVE } from "../content/rule-updates-switch";
 import { MORE_NAMES_LIVE } from "../content/more-names-switch";
+import { LOOKALIKES_LIVE } from "../content/lookalikes-switch";
 import MoreNames from "./MoreNames";
 import QuestionsHere, { groupOf, type HereGroup } from "./QuestionsHere";
 
@@ -87,6 +88,8 @@ function howFor(kind: string, api: AccountApi): QuestionHow {
   if (kind === "deeds") return DEED_QUESTIONS_LIVE && api.deedQuestions !== undefined ? "here" : "discord";
   // What the characters learned (#3863 step 2): answered here once its switch is on, else in Discord.
   if (kind === "reveals") return REVEALS_LIVE && api.revealQuestions !== undefined ? "here" : "discord";
+  // Names that look alike (#5259): answered here once its switch is on, else Discord's own panel (never a link to a page that cannot answer).
+  if (kind === "lookalikes") return LOOKALIKES_LIVE && api.lookAlikes !== undefined ? "here" : "discord";
   // The "Did they mean…?" question (#4841 B1): answered here once its switch is on, else in Discord.
   if (kind === "heard") return HEARD_LIVE && api.heardQuestions !== undefined ? "here" : "discord";
   // The three kinds answered on another page (#4841 A): a link to it while that page's switch is on, else in Discord.
@@ -106,24 +109,73 @@ function howFor(kind: string, api: AccountApi): QuestionHow {
         : group === "readings"
           ? WEB_READINGS_LIVE && api.webReadings !== undefined
           : false;
-  return can ? "here" : "link";
+  // Never a link to a page whose panel is off (#5225: the Story Graph's waiting list sent a DM to an empty page): say where it can be answered.
+  return can ? "here" : "discord";
 }
 
 function Campaign({ campaign, serverNow, api }: { campaign: QuestionCampaign; serverNow: number; api: AccountApi }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const kinds = inFixedOrder(mergeUnknown(campaign.kinds)).filter((k) => kindWords(k.kind).how !== "hidden");
+  // What was answered here since the bot counted (#5356): the bot's numbers are a snapshot of a minute or so ago and are not read again
+  // after an answer, so the page takes off what its own waiting list lost. The first report of a visit is the baseline; only the drop
+  // from it is taken off, so the two lists' different counting never shows (only what was answered here does).
+  const [answeredHere, setAnswered] = useState<Record<string, number>>({});
+  const baseline = useRef<Record<string, number> | null>(null);
+  // What the open waiting list holds of each kind now, to say how many of a kind's count are in it and how many are in the lists below.
+  const [here, setHere] = useState<Record<string, number> | null>(null);
+  const onKinds = (now: Record<string, number>): void => {
+    // (a list that grows, as new items arrive, moves its baseline up, so only a real drop is ever taken off)
+    setHere({ ...now });
+    const base = (baseline.current = Object.fromEntries(Object.keys(now).map((k) => [k, Math.max(baseline.current?.[k] ?? 0, now[k] ?? 0)])));
+    setAnswered(Object.fromEntries(Object.keys(now).map((k) => [k, Math.max(0, (base[k] ?? 0) - (now[k] ?? 0))])));
+  };
+  const counted = campaign.kinds.map((k) => ({ ...k, count: Math.max(0, k.count - (answeredHere[k.kind] ?? 0)) }));
+  // The walk and the panels' places come from the bot's own list, which does not change while the DM answers, so a part never slides
+  // out from under the walk; what is shown (and its numbers) is the same list with the answered ones taken off.
+  const fixed = inFixedOrder(mergeUnknown(campaign.kinds)).filter((k) => kindWords(k.kind).how !== "hidden");
+  const adjusted = inFixedOrder(mergeUnknown(counted));
+  const shownCount = (kind: string): number => adjusted.find((a) => a.kind === kind)?.count ?? 0;
+  // A kind whose last item was answered goes from the list at once (#5356). The group's list is hosted under the first line still shown
+  // (`shownLead`), so it moves to the next line of its group rather than vanishing while its other kinds still wait; the walk's parts
+  // and their leads stay from the bot's own list (`lead`), so a part never slides out from under the walk.
+  const kinds = fixed.map((k) => ({ ...k, count: shownCount(k.kind) })).filter((k) => k.count > 0);
   // The first line of each group carries its toggle and panel; the others say they are answered with it.
   const lead = new Map<string, string>();
-  for (const k of kinds) {
+  for (const k of fixed) {
     const g = groupOf(k.kind);
     if (g !== null && howFor(k.kind, api) === "here" && !lead.has(g)) lead.set(g, k.kind);
   }
+  const shownLead = new Map<string, string>();
+  for (const k of kinds) {
+    const g = groupOf(k.kind);
+    if (g !== null && howFor(k.kind, api) === "here" && !shownLead.has(g)) shownLead.set(g, k.kind);
+  }
+  // The line an answered kind leaves: its list moves to the next line of its group, or, with the whole group answered, closes and says so.
+  const [allAnswered, setAllAnswered] = useState<string | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const gone = [...open].filter((kind) => fixed.some((f) => f.kind === kind) && !kinds.some((k) => k.kind === kind));
+    if (gone.length === 0) return;
+    setOpen((was) => {
+      const next = new Set(was);
+      for (const kind of gone) {
+        next.delete(kind);
+        const heir = shownLead.get(groupOf(kind) ?? "");
+        if (heir !== undefined) next.add(heir);
+      }
+      return next;
+    });
+    const done = gone.filter((kind) => !shownLead.has(groupOf(kind) ?? ""));
+    if (done.length > 0) {
+      setAllAnswered(words.kindDone(kindWords(done[0] ?? "").label));
+      headingRef.current?.focus(); // (the list that held focus has closed)
+    }
+  }, [answeredHere]);
   // The walk (#4193): one button through everything that can be answered here, in the fixed order, a part at a time. Its parts are
   // the panels that open here (the first kind of each group stands for the group, with the whole group's count).
   const parts = [...lead.entries()].map(([group, kind]) => ({
     group: group as HereGroup,
     label: kindWords(kind).label,
-    count: kinds.filter((k) => groupOf(k.kind) === group && howFor(k.kind, api) === "here").reduce((n, k) => n + k.count, 0),
+    count: fixed.filter((k) => groupOf(k.kind) === group && howFor(k.kind, api) === "here").reduce((n, k) => n + shownCount(k.kind), 0),
   }));
   const [walk, setWalk] = useState<number | null>(null);
   const [resume, setResume] = useState(0);
@@ -181,10 +233,15 @@ function Campaign({ campaign, serverNow, api }: { campaign: QuestionCampaign; se
   const old = campaign.countedAt === null || serverNow - campaign.countedAt > CATCHING_UP_SECONDS;
   return (
     <section class="panel stack" aria-labelledby={`q-${campaign.ref}`}>
-      <h2 id={`q-${campaign.ref}`}>
+      <h2 id={`q-${campaign.ref}`} tabIndex={-1} ref={headingRef}>
         <a href={campaignHref(campaign.ref)}>{campaign.name}</a>
       </h2>
       {old && <p class="small muted" role="status">{words.catchingUp}</p>}
+      {allAnswered !== null && (
+        <p class="small" role="status">
+          {allAnswered}
+        </p>
+      )}
       {guesses > 0 && (
         <p>
           {matchWords.countOf(guesses)}{" "}
@@ -217,6 +274,7 @@ function Campaign({ campaign, serverNow, api }: { campaign: QuestionCampaign; se
                     id={`q-${campaign.ref}-walk`}
                     waiting={walking.count}
                     onLeft={setLeft}
+                    onKinds={onKinds}
                   />
                   <div class="row">
                     {(walk ?? 0) + 1 < parts.length ? (
@@ -246,11 +304,11 @@ function Campaign({ campaign, serverNow, api }: { campaign: QuestionCampaign; se
               const w = kindWords(k.kind);
               return (
                 <li key={k.kind} class="stack">
-                  <strong>{words.kindLine(w.label, k.count)}</strong>
+                  <strong>{here !== null && Object.hasOwn(here, k.kind) && k.count > (here[k.kind] ?? 0) ? words.kindLineSplit(w.label, k.count, here[k.kind] ?? 0) : words.kindLine(w.label, k.count)}</strong>
                   {k.kind === "more_names" && MORE_NAMES_LIVE && api.moreNames !== undefined ? (
                     <MoreNames api={api} campaignRef={campaign.ref} />
-                  ) : howFor(k.kind, api) === "here" && lead.get(groupOf(k.kind) ?? "") !== k.kind ? (
-                    <span class="small muted">{words.answeredWith(kindWords(lead.get(groupOf(k.kind) ?? "") ?? "").label)}</span>
+                  ) : howFor(k.kind, api) === "here" && shownLead.get(groupOf(k.kind) ?? "") !== k.kind ? (
+                    <span class="small muted">{words.answeredWith(kindWords(shownLead.get(groupOf(k.kind) ?? "") ?? "").label)}</span>
                   ) : howFor(k.kind, api) === "here" ? (
                     <>
                       <button
@@ -270,7 +328,7 @@ function Campaign({ campaign, serverNow, api }: { campaign: QuestionCampaign; se
                         {open.has(k.kind) ? words.hideHere : words.showHere}
                       </button>
                       {open.has(k.kind) && walking?.group !== groupOf(k.kind) && (
-                        <QuestionsHere api={api} campaignRef={campaign.ref} group={groupOf(k.kind) ?? "names"} id={`q-${campaign.ref}-${k.kind}`} waiting={k.count} />
+                        <QuestionsHere api={api} campaignRef={campaign.ref} group={groupOf(k.kind) ?? "names"} id={`q-${campaign.ref}-${k.kind}`} onKinds={onKinds} waiting={k.count} />
                       )}
                     </>
                   ) : howFor(k.kind, api) === "link" && w.to ? (
@@ -285,7 +343,7 @@ function Campaign({ campaign, serverNow, api }: { campaign: QuestionCampaign; se
                       )}
                     </>
                   ) : (
-                    <span class="small muted">{words.discord}</span>
+                    <span class="small muted">{w.where ? words.discordAt(w.where) : words.discord}</span>
                   )}
                 </li>
               );

@@ -41,14 +41,18 @@ from dmbot.pictures.bucket import Bucket
 from dmbot.recaps import voice
 from dmbot.site_ask import answer as answer_words
 from dmbot.site_ask.service import Limited, SiteAsk
+from dmbot.timebot import calendar_setting as calendar_setting_pure
 from dmbot.transcript import import_link
 from dmbot.web import (
     admin_api,
+    adventure,
     all_names,
+    calendar_setting,
     campaign_backup,
     campaign_delete,
     campaign_settings,
     campaign_visits,
+    connection_reads,
     continuity,
     deeds,
     discord_accounts,
@@ -122,6 +126,7 @@ from dmbot.web import (
     tokens,
     trait_offers,
     upload_notice,
+    wait_counts,
     wizard,
     wizard_check,
     wizard_page,
@@ -129,6 +134,7 @@ from dmbot.web import (
 )
 from dmbot.web import homebrew as homebrew_pages
 from dmbot.web import house_rules as house_rule_pages
+from dmbot.web import look_alikes as look_alike_pages
 from dmbot.web import maps as map_pages
 from dmbot.web import recap_audio as audio_links
 from dmbot.web import rule_lookup as rule_lookup_pages
@@ -195,6 +201,7 @@ from dmbot.web.recaps import (
     list_recaps,
     month_usage,
     read_recap,
+    recap_calendar,
     redo_recap,
     set_beat_present,
     share_recap,
@@ -401,7 +408,15 @@ def create_app(
             # (a FastAPI Exception handler runs outside it). The log has the path, no data.
             log.exception("Request failed: %s %s", request.method, mask_tokens(request.url.path))
             response = JSONResponse({"error": "server"}, status_code=500)
-        response.headers["Cache-Control"] = "no-store"
+        # (every answer is `no-store`, except a character's icon picture, which says its own short
+        # private cache: the page draws many of them and Supervisor ruled 300 seconds, #3623)
+        if not (
+            request.method == "GET"
+            and "/pc-icons/" in request.url.path
+            and request.url.path.endswith("/picture")
+            and response.status_code == 200
+        ):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -868,7 +883,6 @@ def create_app(
             "no_slot": (402, "no_free_slot"),
             "owner": (403, "owner"),
             "bad_server": (422, "bad_server"),
-            "shares_rules": (409, "shares_rules"),
         }
         status, code = refusals.get(outcome, (409, "ended"))
         raise HTTPException(status_code=status, detail=code)
@@ -1239,6 +1253,54 @@ def create_app(
             status, detail = request_status.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None
 
+    # Names that look alike (#5259): the groups, for the DM, as Discord's 🔗 Look-alikes lists them.
+    @app.get("/me/campaigns/{ref}/look-alikes")
+    async def me_campaign_look_alikes(ref: str, signed: Signed) -> dict[str, Any]:
+        session, _token = signed
+        try:
+            return await look_alike_pages.read_groups(db, session, ref)
+        except RecapError as err:
+            status, detail = request_status.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    # "Names that look alike": merge a group, say it is not the same, or take a merge back (#5259).
+    @app.post("/me/campaigns/{ref}/look-alikes/merge", status_code=202)
+    async def me_campaign_look_alike_merge(
+        ref: str, request: Request, signed: Signed
+    ) -> dict[str, str]:
+        session, _token = signed
+        try:
+            body = await request.json()
+            return {"answer": await look_alike_pages.queue_merge(db, session, ref, body)}
+        except ValueError:
+            raise HTTPException(status_code=400, detail="bad_action") from None
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.post("/me/campaigns/{ref}/look-alikes/apart", status_code=202)
+    async def me_campaign_look_alike_apart(
+        ref: str, request: Request, signed: Signed
+    ) -> dict[str, str]:
+        session, _token = signed
+        try:
+            body = await request.json()
+            return {"answer": await look_alike_pages.queue_apart(db, session, ref, body)}
+        except ValueError:
+            raise HTTPException(status_code=400, detail="bad_action") from None
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.post("/me/campaigns/{ref}/look-alikes/{batch}/undo", status_code=202)
+    async def me_campaign_look_alike_undo(ref: str, batch: str, signed: Signed) -> dict[str, str]:
+        session, _token = signed
+        try:
+            return {"answer": await look_alike_pages.queue_undo(db, session, ref, batch)}
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
     # The words DMbot stopped asking about, for the DM to lift (#3577): the words, Never or Not
     # now.
     @app.get("/me/campaigns/{ref}/kind-offers")
@@ -1289,7 +1351,12 @@ def create_app(
         session, _token = signed
         try:
             return await read_one_name_check(
-                db, session, ref, entity_id, outside_engine=settings.outside_engine
+                db,
+                session,
+                ref,
+                entity_id,
+                outside_engine=settings.outside_engine,
+                card_summary=settings.card_summary_on,
             )
         except RecapError as err:
             status, detail = request_status.get(err.code, (404, "not_found"))
@@ -1369,7 +1436,13 @@ def create_app(
         except RecapError as err:
             status, detail = recap_refusals.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None
-        return audio_links.remake(recap_files, ref, recap, voice_tags=settings.recap_voice_tags)
+        return audio_links.remake(
+            recap_files,
+            ref,
+            recap,
+            voice_tags=settings.recap_voice_tags,
+            calendar=await recap_calendar(db, session, ref),
+        )
 
     @app.post("/me/recaps/{ref}/audio/again")
     async def me_recap_audio_again(ref: str, signed: Signed) -> dict[str, Any]:
@@ -1532,6 +1605,32 @@ def create_app(
             return await lore.read(db, session, ref, upload)
         except RecapError as err:
             status, detail = lore_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    # The small, fast counts read of a running upload or import (#3534 part 3): the page asks it
+    # twice a second while a job runs and the tab is visible; it adds no words and does one keyed
+    # read. Its own, looser limit, counted by account.
+    counts_limit = RateLimit(60, count=240)
+
+    @app.get("/me/campaigns/{ref}/wait-counts")
+    async def me_wait_counts(
+        ref: str, signed: Signed, kind: str = "", id: str = ""
+    ) -> dict[str, Any]:
+        """A running upload's (`kind=lore`) or import's (`kind=import`) stage and counts, for a DM
+        of the campaign only: `404 not_found` for anyone else, a job that is not there or a bad
+        id. Counts and times only."""
+        session, _token = signed
+        verdict = counts_limit.take(f"user-{session.user_id}")
+        if verdict != "ok":
+            raise HTTPException(
+                status_code=429 if verdict == "wait" else 503,
+                detail="slow_down" if verdict == "wait" else "busy",
+                headers={"Retry-After": "5"},
+            )
+        try:
+            return await wait_counts.read(db, session, ref, kind, id)
+        except RecapError as err:
+            status, detail = recap_refusals.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None
 
     house_file_refusals = {
@@ -1961,7 +2060,8 @@ def create_app(
         """Make a picture private or public, mark it permanent or not, or delete it (#3274):
         `{"action": "private" | "public" | "permanent" | "unpermanent" | "delete"}`. The change is
         queued for the bot, which applies it with its locks and limits; this waits a few seconds for
-        its answer. 200 `done`, 202 `waiting` (it will happen), 409 with the reason and the words
+        its answer. 200 `done`, 202 `waiting` with an `id` to follow at `.../pictures/actions/{id}`
+        (it will happen), 409 with the reason and the words
         for a refusal. The poster or a game master; a game master only for permanent."""
         who, _token = signed
         try:
@@ -1983,6 +2083,16 @@ def create_app(
                 raise HTTPException(status_code=403, detail="not_allowed") from None
             raise HTTPException(status_code=404, detail="not_found") from None
         return JSONResponse(got, status_code=200 if got["state"] == "done" else 202)
+
+    @app.get("/me/campaigns/{ref}/pictures/actions/{action_id}")
+    async def me_picture_action(ref: str, action_id: str, signed: Signed) -> dict[str, Any]:
+        """How a picture choice is going, for the page that clicked it (#3355, route 6): the stage,
+        when it was asked and last moved, the server's clock and whether it has stalled."""
+        who, _token = signed
+        try:
+            return await pictures.read_action(db, who, ref, action_id)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
 
     @app.get("/me/campaigns/{ref}/pictures")
     async def me_pictures(
@@ -2235,7 +2345,9 @@ def create_app(
         waiting (#3767). DM only; anyone else, or an id that is not one, "not found"."""
         session, _token = signed
         try:
-            return await graph_cleanup.read_places(db, session, ref, entity_id)
+            return await graph_cleanup.read_places(
+                db, session, ref, entity_id, outside_engine=settings.outside_engine
+            )
         except RecapError as err:
             status, detail = relationship_refusals.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None
@@ -2301,6 +2413,88 @@ def create_app(
         session, _token = signed
         try:
             return await node_traits.read(db, session, ref, node)
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.post("/me/campaigns/{ref}/know-line")
+    async def me_campaign_know_line(ref: str, request: Request, signed: Signed) -> dict[str, Any]:
+        """The one line of who knows it, for a pick not yet made (#5332): `{"characters": [ids],
+        "common": false}` gives `{"line": "✅ The whole party knows"}`, worded by core's own
+        `party_icons.line` against the party now. DM of the campaign only (404 otherwise)."""
+        session, _token = signed
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="bad_target") from None
+        try:
+            return await relationships.know_line_of(db, session, ref, body)
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/calendar")
+    async def me_campaign_calendar(ref: str, signed: Signed) -> dict[str, Any]:
+        """The Game calendar panel (#5364): `{kind, def, dayOne, line, hasClock}`, worded by core.
+        A game master only (404 otherwise)."""
+        session, _token = signed
+        try:
+            return await calendar_setting.read(db, session, ref)
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.post("/me/campaigns/{ref}/calendar/preview")
+    async def me_campaign_calendar_preview(
+        ref: str, request: Request, signed: Signed
+    ) -> dict[str, Any]:
+        """What a calendar being typed would say: `{"line": "Day 1 is …"}` or `{"problems": […]}`
+        in core's own words. Nothing is stored or logged. A game master only (404 otherwise)."""
+        session, _token = signed
+        raw = await request.body()
+        if len(raw) > calendar_setting_pure.MAX_BODY:  # (refused before it is read)
+            return {"problems": [calendar_setting_pure.PROBLEMS["big"]]}
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        try:
+            return await calendar_setting.preview(db, session, ref, body)
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.post("/me/campaigns/{ref}/calendar", status_code=202)
+    async def me_campaign_calendar_save(
+        ref: str, request: Request, response: Response, signed: Signed
+    ) -> dict[str, Any]:
+        """Save the calendar the body names (the preview's body): `{"answer": id}` (polled at the
+        answers route), or `{"problems": […]}` / `{"error", "words"}` when it cannot be saved. A
+        game master only (404 otherwise)."""
+        session, _token = signed
+        raw = await request.body()
+        if len(raw) > calendar_setting_pure.MAX_BODY:
+            response.status_code = 200  # (nothing was queued: not "accepted")
+            return {"problems": [calendar_setting_pure.PROBLEMS["big"]]}
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        try:
+            queued = await calendar_setting.save(db, session, ref, body)
+            if "answer" not in queued:
+                response.status_code = 200  # (refused with words: nothing was queued)
+            return queued
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/calendar/answers/{answer}")
+    async def me_campaign_calendar_answer(ref: str, answer: str, signed: Signed) -> dict[str, Any]:
+        """How a calendar save is going: `{state, error, words, waits}`. The DM who asked only."""
+        session, _token = signed
+        try:
+            return await calendar_setting.read_answer(db, session, ref, answer)
         except RecapError as err:
             status, detail = relationship_refusals.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None
@@ -4630,13 +4824,47 @@ def create_app(
         except RecapError as err:
             raise import_refusal(err) from None
 
+    @app.get("/me/campaigns/{ref}/pc-icons/{entity_id}/picture")
+    async def me_pc_icon_picture(ref: str, entity_id: str, request: Request) -> Response:
+        """The picture a character's icon is (#3623), for a signed-in member of the campaign's
+        server, while the picture is still kept and not the DM's alone. The small preview's bytes
+        are sent by the website itself (private cache, at most `PREVIEW_MAX_BYTES`), so the page
+        needs no other image host; full pictures keep the signed redirect. Anyone else, no picture,
+        or one that cannot be read gets the one `not_found`. The picture's public code is never
+        involved."""
+        shared_gate(request, picture_limit)
+        headers = {
+            "Cache-Control": "private, max-age=300",
+            "X-Robots-Tag": "noindex, nofollow",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        }
+        token = request.cookies.get(session_cookie)
+        viewer = await sessions.find(db, token, now=clock()) if token else None
+        sign = picture_signer()
+        data: bytes | None = None
+        kind: str | None = None
+        if viewer is not None and sign is not None:
+            try:
+                keys = await pc_icons.file_keys(db, viewer, ref, entity_id)
+            except RecapError:
+                keys = None
+            if keys is not None:
+                key = keys[1] or keys[0]
+                kind = pc_icons.content_type(key)
+                data = await pc_icons.fetch_bytes(sign(key)) if kind is not None else None
+        if data is None or kind is None:
+            raise HTTPException(status_code=404, detail="not_found", headers=headers)
+        return Response(content=data, media_type=kind, headers=headers)
+
     @app.post("/me/campaigns/{ref}/pc-icons/{entity_id}")
     async def me_pc_icon(
         ref: str, entity_id: str, signed: Signed, request: Request
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         """Choose a player character's Story Graph icon (#3621): `{choice: "default" | "discord" |
-        "dndbeyond" | "hidden"}`. The campaign's DM or the character's own player only (decided in
-        SQL); one instant write, answered `{previous, now}` for the page's Undo."""
+        "dndbeyond" | "hidden"}`, or `{choice: "custom", picture: <a kept picture's id>}` (#3623).
+        The campaign's DM or the character's own player only (decided in SQL); one instant write,
+        answered `{previous, now}` (and `previousPicture`) for the page's Undo."""
         session, _token = signed
         try:
             body = await request.json()
@@ -4846,6 +5074,308 @@ def create_app(
             )
         except RecapError:
             raise HTTPException(status_code=404, detail="not_found") from None
+
+    # What DMbot holds of the DM's adventure (#3694 slice A): read-only, a DM of the campaign
+    # only. 404 while DMBOT_WEB_ADVENTURE is off. Counts and the DM's file names, never a word of
+    # the book.
+    @app.get("/me/campaigns/{ref}/adventure")
+    async def me_adventure(ref: str, signed: Signed) -> dict[str, Any]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return await adventure.held(db, session, ref)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    # What was read from it (#3694 slice B), 50 lines a page: the book's own words, so a DM of the
+    # campaign only, never logged. 404 while DMBOT_WEB_ADVENTURE is off.
+    @app.get("/me/campaigns/{ref}/adventure/read")
+    async def me_adventure_read(ref: str, signed: Signed, offset: int = 0) -> dict[str, Any]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return await adventure.read_nodes(db, session, ref, offset)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    # Remove one file of the adventure (#3694 slice C): queued for the bot, one confirmation on
+    # the page. Poll the removal. 404 while DMBOT_WEB_ADVENTURE is off, and for a file or a
+    # campaign that is not the caller's.
+    @app.post("/me/campaigns/{ref}/adventure/{document}/remove", status_code=202)
+    async def me_adventure_remove(ref: str, document: str, signed: Signed) -> dict[str, str]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return {"removal": await adventure.remove(db, session, ref, document)}
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    @app.get("/me/campaigns/{ref}/adventure/removals/{removal}")
+    async def me_adventure_removal(ref: str, removal: str, signed: Signed) -> dict[str, Any]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return await adventure.removal(db, session, ref, removal)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    # Give a file for the adventure (#3694 slice D): the file itself is the body, its name is the
+    # `name` query. A DM of the campaign only, checked before any of the body is read; staged in
+    # the same bucket as a lore PDF and read by the bot. Poll `.../adventure/gives/{id}`.
+    give_refusals = {
+        "bad_file": (400, "bad_file"),
+        "uploads_off": (503, "uploads_off"),
+        "failed": (502, "failed"),
+        "not_on": (409, "not_on"),
+        "too_many": (409, "too_many"),
+        "busy": (409, "busy"),
+        "too_soon": (429, "too_soon"),
+    }
+
+    @app.post("/me/campaigns/{ref}/adventure/give", status_code=202)
+    async def me_adventure_give(
+        ref: str, request: Request, signed: Signed, name: str = ""
+    ) -> dict[str, str]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        if pdf_upload_limit.take(f"user-{session.user_id}") != "ok":
+            raise HTTPException(status_code=429, detail="too_soon")
+        try:
+            await lore_pdf.ensure_dm(db, session, ref)
+        except RecapError:
+            pdf_upload_limit.give_back(f"user-{session.user_id}")
+            raise HTTPException(status_code=404, detail="not_found") from None
+        limit = adventure.PDF_MAX_BYTES
+        data = bytearray()
+        too_big = HTTPException(status_code=413, detail="bad_file")
+        try:
+            if int(request.headers.get("content-length") or 0) > limit:
+                raise too_big
+            async for chunk in request.stream():
+                data.extend(chunk)
+                if len(data) > limit:
+                    raise too_big  # (a body that lies about its length is cut off here)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="bad_file") from None
+        try:
+            return {
+                "give": await adventure.give(db, session, ref, upload_bucket, name, bytes(data))
+            }
+        except RecapError as err:
+            if err.code in ("uploads_off", "not_on", "too_many", "busy"):
+                pdf_upload_limit.give_back(f"user-{session.user_id}")
+            status, detail = give_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/adventure/gives/{give_id}")
+    async def me_adventure_giving(ref: str, give_id: str, signed: Signed) -> dict[str, Any]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return await adventure.giving(db, session, ref, give_id)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    # "Yes, read it" for one file (#3694 slice E): queued for the bot, which makes the plan check
+    # and starts the read as Discord's button does. Poll `.../adventure/reads/{id}` for whether it
+    # started; the read's own progress is the file's `read` in the adventure list.
+    read_refusals = {
+        "gone": (404, "not_found"),
+        "not_readable": (409, "not_readable"),
+        "already_read": (409, "already_read"),
+        "busy": (409, "busy"),
+        "too_soon": (429, "too_soon"),
+    }
+
+    @app.post("/me/campaigns/{ref}/adventure/{document}/read", status_code=202)
+    async def me_adventure_read_start(ref: str, document: str, signed: Signed) -> dict[str, str]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return {"read": await adventure.read(db, session, ref, document)}
+        except RecapError as err:
+            status, detail = read_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/adventure/reads/{read_id}")
+    async def me_adventure_reading(ref: str, read_id: str, signed: Signed) -> dict[str, Any]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return await adventure.reading(db, session, ref, read_id)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    # Guide me for one file (#3694 slice F): queued for the bot, which answers with the same
+    # function as Discord's 🧭. `job` is `read`, `pick` (with `chapter`) or `clear`. Poll
+    # `.../adventure/guides/{id}`. The answer is the book's own names: a DM only, never logged.
+    guide_refusals = {
+        "gone": (404, "not_found"),
+        "not_guide": (409, "not_guide"),
+        "bad_job": (400, "bad_job"),
+        "busy": (409, "busy"),
+        "too_soon": (429, "too_soon"),
+    }
+
+    @app.post("/me/campaigns/{ref}/adventure/{document}/guide", status_code=202)
+    async def me_adventure_guide(
+        ref: str, document: str, signed: Signed, job: str = "read", chapter: str = ""
+    ) -> dict[str, str]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return {"guide": await adventure.guide(db, session, ref, document, job, chapter)}
+        except RecapError as err:
+            status, detail = guide_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/adventure/guides/{guide_id}")
+    async def me_adventure_guiding(ref: str, guide_id: str, signed: Signed) -> dict[str, Any]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return await adventure.guiding(db, session, ref, guide_id)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    # Match to files (#3694 G1, G2): queued for the bot, which does what Discord's 🔗 does.
+    # The body is `{"job": "suggest"}`; `{"job": "decide", "picks": [[book id, table id, "same" |
+    # "not_same"], ...]}` (at most ten); `{"job": "undo", "source": <a write job's id>}`; or, for
+    # one table entry, `{"job": "options", "entity": id, "skip": n}` and `{"job": "pick" |
+    # "unpick", "entity": id, "plan": id}`. Poll `.../adventure/matches/{id}`. The answer holds the
+    # book's and the table's names: a DM only.
+    match_refusals = {
+        "not_on": (409, "not_on"),
+        "bad_job": (400, "bad_job"),
+        "nothing_to_undo": (409, "nothing_to_undo"),
+        "busy": (409, "busy"),
+        "too_soon": (429, "too_soon"),
+    }
+
+    @app.post("/me/campaigns/{ref}/adventure/matches", status_code=202)
+    async def me_adventure_match(ref: str, body: dict[str, Any], signed: Signed) -> dict[str, str]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        job, source, raw = body.get("job"), body.get("source", ""), body.get("picks", [])
+        if job in adventure.ENTRY_JOBS:  # one table entry: options, pick or unpick (slice G2)
+            entity, plan, skip = body.get("entity"), body.get("plan", ""), body.get("skip", 0)
+            if (
+                not isinstance(entity, str)
+                or not isinstance(plan, str)
+                or not isinstance(skip, int)
+                or isinstance(skip, bool)
+            ):
+                raise HTTPException(status_code=400, detail="bad_job")
+            try:
+                made = await adventure.match_entry(db, session, ref, str(job), entity, plan, skip)
+            except RecapError as err:
+                status, detail = match_refusals.get(err.code, (404, "not_found"))
+                raise HTTPException(status_code=status, detail=detail) from None
+            return {"match": made}
+        picks: list[tuple[str, str, str]] = []
+        if not isinstance(job, str) or not isinstance(source, str) or not isinstance(raw, list):
+            raise HTTPException(status_code=400, detail="bad_job")
+        for item in raw:
+            if (
+                not isinstance(item, list)
+                or len(item) != 3
+                or not all(isinstance(part, str) for part in item)
+            ):
+                raise HTTPException(status_code=400, detail="bad_job")
+            picks.append((item[0], item[1], item[2]))
+        try:
+            return {"match": await adventure.match(db, session, ref, job, picks, source)}
+        except RecapError as err:
+            status, detail = match_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/adventure/matches/{match_id}")
+    async def me_adventure_matching(ref: str, match_id: str, signed: Signed) -> dict[str, Any]:
+        session, _token = signed
+        if not settings.adventure_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return await adventure.matching(db, session, ref, match_id)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    # A connection said in the DM's own words (#2940 slice C): queued for the bot, which reads it,
+    # shows proposals, and writes only what the DM confirms. 404 while DMBOT_WEB_CONNECTION_SAID is
+    # off. The DM's words are never logged.
+    connection_read_refusals = {
+        "bad_text": (400, "bad_text"),
+        "bad_choice": (422, "bad_choice"),
+        "busy": (409, "busy"),  # a read of this campaign is running
+        "hour_full": (429, "hour_full"),  # ten reads this hour
+        "not_ready": (409, "not_ready"),
+        "not_found": (404, "not_found"),
+    }
+
+    def connection_said_gate() -> None:
+        if not settings.connection_said_on:
+            raise HTTPException(status_code=404, detail="not_found")
+
+    @app.post("/me/campaigns/{ref}/connections/read", status_code=202)
+    async def me_connection_read(ref: str, request: Request, signed: Signed) -> dict[str, str]:
+        """Read the DM's words about two entries: `{a, b, text, edit?}`. `{answer}`; poll
+        `.../connections/read/{answer}`."""
+        session, _token = signed
+        connection_said_gate()
+        body = await small_json(request)
+        try:
+            return {"answer": await connection_reads.request(db, session, ref, body)}
+        except RecapError as err:
+            status, detail = connection_read_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/connections/read/{answer}")
+    async def me_connection_read_status(ref: str, answer: str, signed: Signed) -> dict[str, Any]:
+        """Where the DM's own read stands, in the shared progress shape, with the proposals once
+        it is ready."""
+        session, _token = signed
+        connection_said_gate()
+        try:
+            return await connection_reads.status(db, session, ref, answer)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    @app.post("/me/campaigns/{ref}/connections/read/{answer}/use", status_code=202)
+    async def me_connection_use(
+        ref: str, answer: str, request: Request, signed: Signed
+    ) -> dict[str, str]:
+        """Use this: `{picks, who, characters}`. Poll the same address as the read."""
+        session, _token = signed
+        connection_said_gate()
+        body = await small_json(request)
+        try:
+            await connection_reads.use(db, session, ref, answer, body)
+        except RecapError as err:
+            status, detail = connection_read_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+        return {"answer": answer}
+
+    @app.post("/me/campaigns/{ref}/connections/read/{answer}/undo", status_code=202)
+    async def me_connection_undo(ref: str, answer: str, signed: Signed) -> dict[str, str]:
+        """Undo what Use this wrote, whole. Poll the same address."""
+        session, _token = signed
+        connection_said_gate()
+        try:
+            await connection_reads.undo(db, session, ref, answer)
+        except RecapError as err:
+            status, detail = connection_read_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+        return {"answer": answer}
 
     @app.get("/me/campaigns/{ref}/transcripts/{number}/download")
     async def me_transcript_download(
