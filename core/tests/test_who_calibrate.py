@@ -29,6 +29,7 @@ from dmbot.memory.who_calibration import (
     ready,
     sure_bar,
     tally,
+    wrong_sure_line,
 )
 from dmbot.memory.who_is_it import Decision, Verdict
 
@@ -38,11 +39,18 @@ MODEL = "claude-haiku-5-5"  # a model with a price on file
 
 class FromTheKey:
     """Answers each question from the passage's right answer: sure where the text settles it, an
-    even split where it leaves it open. `fail` passage ids raise on the scoring call."""
+    even split where it leaves it open. `fail` passage ids raise on the scoring call; `wrong` ones
+    are answered sure with another name they know."""
 
-    def __init__(self, passages: list[Passage], fail: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        passages: list[Passage],
+        fail: frozenset[str] = frozenset(),
+        wrong: frozenset[str] = frozenset(),
+    ) -> None:
         self.by_text = {who_ask.quoted(p.text): p for p in passages}
         self.fail = fail
+        self.wrong = wrong
         self.calls = 0
 
     async def complete(self, system: str, text: str, **kwargs: Any) -> Reply:
@@ -53,9 +61,14 @@ class FromTheKey:
         scoring = text.endswith(who_ask.SCORES_ASK)
         if scoring and p.id in self.fail:
             raise RuntimeError("down")
-        if p.answer == ASK:
-            first, second = p.known[0], p.known[1]
+        if p.id in self.wrong:
+            other = next(n for n in p.known if n != p.answer)
             body: dict[str, Any] = (
+                {"candidates": [{"name": other, "confidence": 95}]} if scoring else {"name": other}
+            )
+        elif p.answer == ASK:
+            first, second = p.known[0], p.known[1]
+            body = (
                 {
                     "candidates": [
                         {"name": first, "confidence": 45},
@@ -170,6 +183,19 @@ class TheBars(unittest.TestCase):
         self.assertEqual(open_line(r), "open passages accepted: 1 of 2, bar 0: NOT met")
         self.assertFalse(ready(r))
 
+    def test_the_wrong_sure_answers_are_named_by_their_ids_in_the_sets_order(self) -> None:
+        open_ = Passage("o01", "A met B. He left.", "He", ("A", "B"), ASK, "ambiguous")
+        clear = Passage("p01", "A left. He ran.", "He", ("A",), "A", "pronoun")
+        missed = Passage("p02", "B left. He ran.", "He", ("A", "B"), "B", "pronoun")
+        r = Report()
+        self.assertEqual(wrong_sure_line(r), "wrong when sure: none")
+        tally(r, clear, Decision(Verdict.ACCEPT, "A", 95.0))  # right: not listed
+        tally(r, missed, Decision(Verdict.ASK, "A", 60.0))  # asked, not sure: not listed
+        tally(r, open_, Decision(Verdict.ACCEPT, "A", 90.0))
+        tally(r, missed, Decision(Verdict.ACCEPT, "A", 85.0))
+        self.assertEqual(r.wrong_sure, ["o01", "p02"])
+        self.assertEqual(wrong_sure_line(r), "wrong when sure: o01, p02")
+
     def test_each_kind_says_where_it_landed(self) -> None:
         r = Report()
         clear = Passage("p1", "A left. He ran.", "He", ("A",), "A", "pronoun")
@@ -206,6 +232,7 @@ class TheOutput(unittest.TestCase):
         self.assertIn("open passages accepted: 0 of 17", text)
         self.assertIn("  ambiguous: sure 0, asked 17, unnamed 0", text)
         self.assertIn("the check can go on in lore reads: yes", text)
+        self.assertIn("wrong when sure: none", text)
         self.assertIn("ai_failed: 0", text)
         self.assertIn(f"calls {len(passages) * (who_ask.SAMPLES + 1)}", text)
         for p in passages:
@@ -213,6 +240,29 @@ class TheOutput(unittest.TestCase):
                 if len(name) > 3:
                     self.assertNotIn(name, text)
             self.assertNotIn(p.text, text)
+
+    def test_wrong_sure_answers_print_their_ids_and_still_no_passage_or_name(self) -> None:
+        passages = load(SET)
+        open_ = next(p for p in passages if p.answer == ASK)
+        settled = next(p for p in passages if p.answer != ASK and len(p.known) > 1)
+        wrong = frozenset({open_.id, settled.id})
+        metered = Metered(FromTheKey(passages, wrong=wrong))
+        report, left = asyncio.run(who_calibrate.run_set(metered, passages, MODEL))
+        text = "\n".join(who_calibrate.render(report, left, metered, MODEL))
+        in_order = [p.id for p in passages if p.id in wrong]
+        self.assertIn("wrong when sure: " + ", ".join(in_order), text)
+        self.assertIn("the check can go on in lore reads: no", text)
+        for p in passages:
+            for name in (*p.known, p.phrase):
+                if len(name) > 3:
+                    self.assertNotIn(name, text)
+            self.assertNotIn(p.text, text)
+
+    def test_an_id_not_shaped_like_the_sets_is_counted_not_printed(self) -> None:
+        r = Report(wrong_sure=["c07", "Bram's line"])
+        self.assertEqual(
+            wrong_sure_line(r), "wrong when sure: c07, 1 more (ids not shown: not a set's short id)"
+        )
 
     def test_without_yes_nothing_is_called(self) -> None:
         code, out = self.main([])

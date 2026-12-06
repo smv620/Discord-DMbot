@@ -12,6 +12,7 @@ Counts only, so dev1 can post a real run on GitHub without names or text.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -59,6 +60,9 @@ class Report:
     open_accepted: int = 0
     # Where each kind of passage landed (kind -> outcome -> count): "sure", "asked" or "unnamed".
     kinds: dict[str, Counter[str]] = field(default_factory=dict)
+    # The ids of passages accepted as sure but wrong, open ones included, in the set's order: the
+    # set is invented, so its ids may be posted, and they say which passage to look at (#2790).
+    wrong_sure: list[str] = field(default_factory=list)
 
     def counts(self) -> dict[str, tuple[int, int]]:
         """(total, right) for each outcome: the only thing a GitHub post needs."""
@@ -89,6 +93,8 @@ def tally(report: Report, passage: Passage, decision: Decision | None) -> None:
     match decision.verdict:
         case Verdict.ACCEPT:
             report.accepted_high.add(decision.name == passage.answer)
+            if decision.name != passage.answer:
+                report.wrong_sure.append(passage.id)
         case Verdict.ASK:
             if not left_open:
                 report.asked.add(decision.name == passage.answer)
@@ -170,6 +176,20 @@ def open_line(report: Report) -> str:
         f"open passages accepted: {report.open_accepted} of {report.ambiguous.total}, "
         f"bar 0: {verdict}"
     )
+
+
+# A set's own short ids ("c07"). The tool takes any set's path, and an id is free text in its
+# file, so only an id of this shape is printed for a post; any other is only counted.
+POSTABLE_ID = re.compile(r"[a-z]\d{2,3}")
+
+
+def wrong_sure_line(report: Report) -> str:
+    """The set's ids of the sure answers that were wrong, e.g. "wrong when sure: c07, c41", or
+    "none". Ids only: never a passage, a name or the AI's words."""
+    shown = [i for i in report.wrong_sure if POSTABLE_ID.fullmatch(i)]
+    hidden = len(report.wrong_sure) - len(shown)
+    parts = shown + ([f"{hidden} more (ids not shown: not a set's short id)"] if hidden else [])
+    return "wrong when sure: " + (", ".join(parts) or "none")
 
 
 def ready(report: Report) -> bool:
