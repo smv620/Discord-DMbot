@@ -75,7 +75,14 @@ from dmbot.memory.models import (
 )
 from dmbot.memory.party_record import ENDED
 from dmbot.memory.reveal_proposals import RevealProposals
-from dmbot.memory.store import INT64_MAX, LENGTH_CHANGED, PERSON, ROUTE_GONE, MemoryStore
+from dmbot.memory.store import (
+    INT64_MAX,
+    LENGTH_CHANGED,
+    PERSON,
+    ROUTE_GONE,
+    MemoryStore,
+    companion_code,
+)
 from dmbot.memory.store import NAMES_NOT_SHOWN as NAMES_NOT_SHOWN_WORDS
 from dmbot.rules import homebrew, rule_sets, set_sync
 from dmbot.rules.house import HouseRuleError
@@ -308,6 +315,9 @@ CLAIM_REFUSALS = {
     # (the page does not list a reading, so this is a stale press: the question is not there)
     claims_mod.A_READING: GONE,
 }
+# A keep the companion rule refused (#5165 part 3): the error is `companion_` and which rule, never
+# the sentence; the answer read sends the store's own words (`COMPANION_CODES`).
+COMPANION_ERROR = "companion_"
 ALIAS_KIND = "nickname"  # what the name card calls an other name the DM adds
 
 
@@ -411,7 +421,8 @@ class ActionStore:
         self, guild_id: int, campaign_id: str, upload_id: str
     ) -> dict[str, list[str]] | None:
         """The names a finished lore upload proposed, kind by kind (ids only), or None when there is
-        no such finished upload in this campaign (#3207)."""
+        no such finished upload in this campaign (#3207); or, given an import's id, the names its
+        finished sessions' scans proposed, together (#5276)."""
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
                 "SELECT found FROM lore_uploads WHERE guild_id = %s AND campaign_id = %s"
@@ -419,7 +430,23 @@ class ActionStore:
                 (guild_id, campaign_id, upload_id),
             )
             row = await cur.fetchone()
-        if row is None or not isinstance(row["found"], dict):
+            if row is None:  # not an upload: an import's id (#5276), its sessions' names together
+                cur = await conn.execute(
+                    "SELECT found FROM session_imports WHERE guild_id = %s AND campaign_id = %s"
+                    " AND import_id = %s AND state = 'done' ORDER BY imported_at, session_id",
+                    (guild_id, campaign_id, upload_id),
+                )
+                rows = await cur.fetchall()
+                if not rows:
+                    return None
+                merged: dict[str, list[str]] = {}
+                for each in rows:
+                    for k, v in (each["found"] or {}).items():
+                        if isinstance(v, list):
+                            known = merged.setdefault(str(k), [])
+                            known += [str(i) for i in v if str(i) not in known]
+                return merged
+        if not isinstance(row["found"], dict):
             return None
         return {str(k): [str(i) for i in v] for k, v in row["found"].items() if isinstance(v, list)}
 
@@ -3308,6 +3335,9 @@ async def _answer_waiting(
         except MemoryRuleError as exc:
             # the page words these: the question is gone, a new name has to be answered first,
             # someone who said it stopped being recorded, or the rules refuse the fact now
+            companion = companion_code(str(exc))
+            if companion:
+                return _failed(COMPANION_ERROR + companion)
             return _failed(CLAIM_REFUSALS.get(str(exc), CANNOT_WRITE))
         # The change batch rides on the answer, for the page's one Undo of a press (#3645).
         return Outcome(
@@ -3404,7 +3434,9 @@ async def _answer_waiting(
         players="show" if a.action == "backstory-keep-show" else "",
         knowers=ticked,
     )  # fmt: skip
-    return Outcome(result_id="1") if kept.kept else _failed(BAD_TARGET)
+    if kept.kept:
+        return Outcome(result_id="1")
+    return _failed(COMPANION_ERROR + kept.companion if kept.companion else BAD_TARGET)
 
 
 def _progress_for(w: Waiting, a: Action) -> Callable[[int, int], Awaitable[None]] | None:

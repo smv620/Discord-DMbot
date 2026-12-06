@@ -37,6 +37,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -103,6 +104,7 @@ from dmbot.campaigns.lineage_section import LineageSection
 from dmbot.campaigns.models import (
     SHARED_STORY,
     STORY_GUIDE,
+    STORY_OFF,
     CampaignError,
 )
 from dmbot.campaigns.moves import HandoverMover
@@ -366,18 +368,33 @@ from dmbot.memory import (
     voyage,
     waiting_now,
     web_actions,
+    web_adventure_gives,
+    web_adventure_guides,
+    web_adventure_matches,
+    web_adventure_reads,
+    web_adventure_removals,
+    web_calendar_saves,
+    web_connection_reads,
     web_report_requests,
     web_sheets,
     who_apply,
     who_step,
 )
+from dmbot.memory import book_links as book_links_model
+from dmbot.memory import guide as guide_model
 from dmbot.memory import health as memory_health
 from dmbot.memory import notify as memory_notify
 from dmbot.memory import scan as name_scan
 from dmbot.memory import (
     sheets as sheets_memory,
 )
-from dmbot.memory.adventure import AdventureSection, AdventureStore
+from dmbot.memory.adventure import (
+    READ_REPLY_BYTES,
+    READ_TIME_S,
+    AdventureSection,
+    AdventureStore,
+    adventure_text,
+)
 from dmbot.memory.background import KINDS as LORE_KINDS
 from dmbot.memory.backstory_links import BackstoryLinks
 from dmbot.memory.backup import MemorySection
@@ -394,12 +411,19 @@ from dmbot.memory.continuity_hits import hit_of as continuity_hit_of
 from dmbot.memory.contradiction_grades import MAJOR, GradeStore
 from dmbot.memory.deed_proposals import DeedProposals
 from dmbot.memory.deed_proposals_backup import DeedProposalsSection
+from dmbot.memory.document_reader import READING, read_document
 from dmbot.memory.exposures import (
     ExposureStore,
     dedupe,
     describe,
     find_exposures,
     secret_connections,
+)
+from dmbot.memory.graph_review_post import GitHub
+from dmbot.memory.graph_review_post_run import (
+    GraphReportStore,
+    ReportPoster,
+    aiohttp_transport,
 )
 from dmbot.memory.graph_review_run import GraphReviews
 from dmbot.memory.heard_backup import HeardSection
@@ -590,6 +614,7 @@ from dmbot.transcript.cleaner import (
 )
 from dmbot.transcript.close_calls import CloseCalls
 from dmbot.transcript.export import clock
+from dmbot.transcript.held_lines import HEARD_MAX, held_lines
 from dmbot.transcript.import_clock import ImportClockOffers
 from dmbot.transcript.import_consent import (
     ImportConsentsSection,
@@ -720,6 +745,7 @@ from dmbot.ui.names import (
     SPELLED_OUT,
     RecapNamesButton,
     ReviewButton,
+    add_all_groups,
     after_session_text,
     counts_after_session_text,
     held_back_count_text,
@@ -801,7 +827,6 @@ REPLY_SCANS_PER_MINUTE = 10  # reads of a chat to find a deleted picture's reply
 REPLY_SCAN_LIMIT = 50  # messages after the picture that are read for it
 IMAGE_REPLIES_KEPT = 200  # pictures whose reply is remembered, so a delete can take it back
 DELETED_KEPT_S = 600.0  # how long a deleted message's id is remembered (#2450)
-HEARD_MAX = 20_000  # lines kept for the after-session name scan
 SAID_AS_MIN_FIXES = 3  # the cleaner fixed a name from the same spelling this often (#2171)
 SAID_AS_HEARD_MAX = 80  # the longest other spelling kept for it
 HEARD_FORMS_MAX = 1000  # (name, spelling, person) counts kept in a session
@@ -882,6 +907,8 @@ SUMMARY_PARTIAL = (
 WORKER_TAKE_S = 300  # no worker took a handed-over block in this long: the bot runs it itself
 WORKER_POLL_S = 5.0  # how often the bot looks at a block it waits for
 WORKER_WAIT_MAX_S = 3 * 3600  # the bot stops waiting for the worker's block after this
+# How the bot's hand-over of a block ended (`_hand_to_worker`)
+HANDED_ENDED, HANDED_LOCAL, HANDED_GAVE_UP = "ended", "local", "gave_up"
 AFTER_ROUND_S = 10  # how often the worker looks for blocks (#4905)
 AFTER_LEASE_EVERY_S = 60  # how often a running block's lease is renewed
 CARD_ROUND_S = 300  # how often the card round looks for work (#5050)
@@ -1139,6 +1166,11 @@ def _without_stopped(
     return kept_lines, kept_by, [x for x in heard_in if x.user_id in now], kept_read
 
 
+async def _no_one(_people: Collection[int]) -> set[int]:
+    """Nobody has agreed to improve DMbot: with no opt-out store there is no one to quote."""
+    return set()
+
+
 class DMBot(RecapFeatures, commands.AutoShardedBot):
     """One process serving the shards in `settings.shards` (one shard by default).
 
@@ -1317,6 +1349,39 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         # A line fixed from the website's Transcripts page (#2883).
         self.web_line_fixes = web_line_fixes.ActionStore(recaps.db) if recaps is not None else None
         self._fix_tasks: dict[int, asyncio.Task[None]] = {}  # one running fix a server
+        # A connection said in the DM's own words on the website (#2940 slice C).
+        self.web_connection_reads = (
+            web_connection_reads.ActionStore(recaps.db) if recaps is not None else None
+        )
+        self._connection_tasks: dict[int, asyncio.Task[None]] = {}  # one running job a server
+        # Removing a Shared story file from the website (#3694 slice C): instant, so no task.
+        self.web_adventure_removals = (
+            web_adventure_removals.RemovalStore(recaps.db) if recaps is not None else None
+        )
+        # Saving a campaign's calendar from the website (#5364 slice 3b): instant, so no task.
+        self.web_calendar_saves = (
+            web_calendar_saves.SaveStore(recaps.db) if recaps is not None else None
+        )
+        # Giving a Shared story file from the website (#3694 slice D): reading is slow, so each
+        # one runs as a tracked task, at most one a server.
+        self.web_adventure_gives = (
+            web_adventure_gives.GiveStore(recaps.db) if recaps is not None else None
+        )
+        self._give_tasks: dict[int, asyncio.Task[None]] = {}
+        # "Yes, read it" for a Shared story file from the website (#3694 slice E): it only STARTS
+        # the read (the same calls as Discord's button), which then runs on its own, so no task.
+        self.web_adventure_reads = (
+            web_adventure_reads.ReadStore(recaps.db) if recaps is not None else None
+        )
+        # Guide me from the website (#3694 slice F): the same function as Discord's 🧭, worked
+        # out here for the page, because the website's role cannot read the story memory.
+        self.web_adventure_guides = (
+            web_adventure_guides.GuideStore(recaps.db) if recaps is not None else None
+        )
+        # Match to files from the website (#3694 slice G1): the calls of Discord's 🔗.
+        self.web_adventure_matches = (
+            web_adventure_matches.MatchStore(recaps.db) if recaps is not None else None
+        )
         self.peek_notices = PeekNotices(recaps.db) if recaps is not None else None
         self.web_delete_notices = WebDeleteNotices(recaps.db) if recaps is not None else None
         self.web_backups = web_backup.WebBackups(recaps.db) if recaps is not None else None
@@ -1730,6 +1795,11 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             if self.ai_client
             else None
         )
+        self.connection_said_ai = (  # a connection said in the DM's own words (#2940)
+            self.ai_client.tier(FEATURE_TIERS[Feature.CONNECTION_SAID], Feature.CONNECTION_SAID)
+            if self.ai_client
+            else None
+        )
         self.house_file_ai = (  # house rules found in any file or link (#2377)
             self.ai_client.tier(
                 FEATURE_TIERS[Feature.HOUSE_RULES], Feature.HOUSE_RULES, cache_system=True
@@ -1888,6 +1958,15 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             and memory is not None
             and transcripts is not None
             and improvement is not None
+            else None
+        )
+        # Posting the stored reports to the owner's private repository (#3742): the store is cheap,
+        # the loop that posts runs only when the repository and its token are both set, so with
+        # either empty nothing is posted and nothing waits. It needs the graph checks (and so the
+        # AI client), which produce the reports in the first place.
+        self.graph_report_store = (
+            GraphReportStore(memory._db)
+            if memory is not None and self.graph_reviews is not None
             else None
         )
         self._test_key: bytes | None = None
@@ -2226,6 +2305,13 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             *(
                 [self._watched(self._graph_review_loop(), "graph-review")]
                 if self.graph_reviews is not None
+                else []
+            ),
+            *(
+                [self._watched(self._graph_post_loop(), "graph-report-posts")]
+                if self.graph_report_store is not None
+                and self.settings.improvements_repo
+                and self.settings.improvements_token
                 else []
             ),
             *(
@@ -3643,13 +3729,16 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         table: Table,
         block: str,
         steps: list[tuple[str, Callable[[], Awaitable[Any]]]],
-    ) -> None:
+    ) -> str:
         """Write the block's row and wait until the worker has done it, so the steps after it find
         its results. If no worker takes it within `WORKER_TAKE_S` (it is down), or the worker that
         took it died and its lease ran out, the bot takes the row itself and runs the steps as
         before (keeping the lease fresh while it does), so a session's reads are never lost and
         never run twice at once. A block the worker failed, or whose row is gone (the campaign was
-        deleted or moved), ends the wait: the steps after it go on. Counts only in the log."""
+        deleted or moved), ends the wait: the steps after it go on. Counts only in the log. Returns
+        how it ended: `HANDED_ENDED` (the worker finished or failed it, or the row is gone),
+        `HANDED_LOCAL` (the bot ran the steps itself), or `HANDED_GAVE_UP` (the bot stopped
+        waiting while a worker may still hold it)."""
         assert self.after_jobs is not None
         gid, cid, sid = table.guild_id, table.campaign_id, table.transcript_session_id
         queue = self.after_jobs
@@ -3662,7 +3751,8 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                     log.exception("After the session: %s failed", name)
 
         if cid is None or sid is None:
-            return await locally()
+            await locally()
+            return HANDED_LOCAL
         dm_ids = {table.dm_user_id, *table.dm_user_ids}
         try:
             handed = await queue.add(gid, cid, sid, block, dm_ids)
@@ -3670,13 +3760,13 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             log.warning("After the session: could not hand %s on (%s)", block, type(exc).__name__)
             handed = False
         if not handed:
-            return await locally()
+            await locally()
+            return HANDED_LOCAL
         # (the DM sees that something is reading, even though the bot only waits: #5126's card)
-        words = (
-            after_session.STORY_IN_WORKER
-            if block == after_jobs.READS
-            else after_session.LATE_IN_WORKER
-        )
+        words = {
+            after_jobs.READS: after_session.STORY_IN_WORKER,
+            after_jobs.NAMES: after_session.NAMES_IN_WORKER,
+        }.get(block, after_session.LATE_IN_WORKER)
         card = DMBot._after_card(self, table)
         await card.stage(words)
         who = f"bot-{uuid.uuid4().hex[:8]}"
@@ -3690,7 +3780,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 if state in (None, after_jobs.DONE, after_jobs.FAILED):
                     if state == after_jobs.FAILED:
                         log.warning("After the session: the worker's %s block failed", block)
-                    return  # (None: the row is gone with its campaign)
+                    return HANDED_ENDED  # (None: the row is gone with its campaign)
                 if found is not None and found.stage:  # (what the worker is on: the DM's card)
                     staged = {
                         after_jobs.STORY: after_session.STORY,
@@ -3704,7 +3794,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                     async with self._after_lease(gid, cid, sid, block, who):
                         await locally()
                     await queue.finish(gid, cid, sid, block, who, ok=True)
-                    return
+                    return HANDED_LOCAL
                 errors = 0
             except asyncio.CancelledError:
                 raise
@@ -3712,10 +3802,10 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 errors += 1
                 log.warning("After the session: waiting for %s (%s)", block, type(exc).__name__)
                 if errors >= 5:
-                    return
+                    return HANDED_GAVE_UP
             if time.monotonic() - began >= WORKER_WAIT_MAX_S:
                 log.warning("After the session: gave up waiting for the worker's %s block", block)
-                return
+                return HANDED_GAVE_UP
             await asyncio.sleep(WORKER_POLL_S)
 
     @contextlib.asynccontextmanager
@@ -3758,6 +3848,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         dm_ids: Collection[int],
         block: str,
         report: Callable[[str, int, int], Awaitable[object]] | None = None,
+        found: list[str] | None = None,
     ) -> bool:
         """Run one handed-over block from ids alone (the worker's side, #4905): each step is today's
         id-based reader, in today's order, each in its own `try` so one failing never stops the
@@ -3807,6 +3898,15 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 ),
                 ("after-session report", lambda: self._make_report_for(gid, cid, sid)),
             ]
+        elif block == after_jobs.NAMES:
+            plan = [
+                (
+                    "name pass",
+                    lambda: self._worker_name_pass(
+                        gid, cid, sid, dm_ids, found if found is not None else []
+                    ),
+                ),
+            ]
         else:
             plan = [
                 ("importance", lambda: self._read_importance(gid, cid, sid)),
@@ -3841,12 +3941,16 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         try:
             with log_context(guild_id=gid, campaign_id=cid):
                 async with self._after_lease(gid, cid, sid, block, who):
+                    ids: list[str] = []
                     ok = await self._run_after_block(
                         gid, cid, sid, job.dm_ids, block,
                         lambda stage, part, parts: queue.step(
                             gid, cid, sid, block, who, stage, part, parts
                         ),
+                        ids,
                     )  # fmt: skip
+                    if block == after_jobs.NAMES:  # (ids only: what the pass proposed)
+                        await queue.set_result(gid, cid, sid, block, who, ids)
         except asyncio.CancelledError:
             await queue.release(gid, cid, sid, block, who)  # (nothing if the lease is not ours)
             raise
@@ -6971,7 +7075,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             self,
             campaign,
             [
-                clock_screen.rest_note(said.action, result.after, said.minutes),
+                clock_screen.rest_note(said.action, result.after, said.minutes, stored.calendar),
                 # What was heard, so the DM can tell a misheard line from a real one: dropped
                 # (the clock change stays) if consent was withdrawn during the awaits (#1173).
                 *self._heard_quote(table, user_id, line),
@@ -7061,7 +7165,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             self,
             campaign,
             [
-                clock_screen.combat_note(action, result.before, result.after),
+                clock_screen.combat_note(action, result.before, result.after, stored.calendar),
                 *self._heard_quote(table, user_id, line),
                 *result.lines,
             ],
@@ -12897,6 +13001,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         skip = set(await self.memory.known_keys(gid, cid)) | await self._people_keys(
             gid, users, cid
         )
+        skip |= await self.memory.calendar_keys(gid, cid)  # (never a new name, #5364)
         if self.settings.session_names_on:  # ("mine" once "gemstone mine" is kept, #5173)
             skip |= await _described_heads(self.memory, gid, cid)
         # Beside the name reader, the scan's rule is loosened (docs/design/session_names.md,
@@ -13589,6 +13694,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             skip = set(await self.memory.known_keys(gid, cid)) | await self._people_keys(
                 gid, users, cid
             )
+            skip |= await self.memory.calendar_keys(gid, cid)  # (never a new name, #5364)
             spelled = find_new_names(lines, skip, min_times=1, unlimited=True, loose=True)
             read, trace, unread, read_in = await self._run_reader(
                 gid, cid, session_id, lines, users, heard_in, spelled,
@@ -13838,6 +13944,11 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             skip = {k: name_reader.KNOWN_NAME for k in known}
             skip.update({k: name_reader.NOT_A_NAME for k in rejected})
             skip.update({k: name_reader.AT_TABLE for k in people})
+            # a month, season, festival or weekday of the campaign's calendar, with its own reason
+            # (never `known_name`: the campaign does not hold it as an entry, #5364)
+            skip.update(
+                {k: name_reader.CALENDAR_WORD for k in await self.memory.calendar_keys(gid, cid)}
+            )
             campaign = await self.campaigns.get(gid, cid)
             if campaign is None or not await self.plan_allows("ai", gid, campaign, fail_open=False):
                 return [], [], None
@@ -14070,10 +14181,20 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         the recap waiting for a pass that will never run."""
         session_id = table.transcript_session_id
         gid = table.guild_id
+        mark = True  # (the pass is marked done at the end, unless a worker still holds it)
         try:
-            await self._suggest_names(table)
+            if (
+                DMBot._worker_does_names(self)
+                and session_id is not None
+                and table.campaign_id is not None
+                and table.heard
+                and self.memory is not None
+            ):
+                mark = await DMBot._hand_names_to_worker(self, table)  # (#4905 4c)
+            else:
+                await self._suggest_names(table)
         finally:
-            if session_id is not None and self.transcripts is not None:
+            if mark and session_id is not None and self.transcripts is not None:
                 try:
                     await self.transcripts.mark_names_repaired(gid, session_id, int(time.time()))
                 except Exception:
@@ -14094,61 +14215,162 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 return
             users = speakers | agreed | {table.dm_user_id}
             users |= table.dm_user_ids
-            repaired = False
-            early: EarlyRead | None = None
-            passed: set[str] = set()
-            over: set[str] = set()
-            written: set[str] = set()
             if table.transcript_session_id is not None:
                 await self.save_transcript(table)  # so every line is stored to point at
-                # The name reader first (slice 4, #5133; DMBOT_SESSION_NAMES): what it found close
-                # to a known name, capitals or none, joins the name pass's candidates
-                early = await self._read_before_pass(
-                    gid, cid, table.transcript_session_id, [text for _uid, text in heard], users,
-                    agreed=agreed, card=DMBot._after_card(self, table),
-                )  # fmt: skip
-                # PlotBot's name pass (#2628), before the scan and the recap, so the names they
-                # use are the list's: a repaired spelling is read again from the stored lines.
-                fixed = await self.repair_names(
-                    gid, cid, table.transcript_session_id, users, agreed,
-                    extra=early.spellings() if early is not None else (), asked=passed,
-                    left_out=over, fixed_keys=written,
-                )  # fmt: skip
-                if fixed and self.transcripts is not None:
-                    try:
-                        heard = [
-                            (x.user_id, x.text)
-                            for x in await self.transcripts.lines(gid, table.transcript_session_id)
-                            if x.user_id in agreed and not x.sidebar and not x.typed
-                        ] or heard
-                        repaired = True  # (every stored line is in it, the turned-back ones too)
-                    except Exception:
-                        log.exception("Name pass: couldn't read the repaired lines")
-                if not repaired and self.transcripts is not None:
-                    # The lines the end-of-session pass turned back into game talk were labelled
-                    # off-topic while the session ran, so the held words left them out (#2587).
-                    try:
-                        heard += [
-                            (x.user_id, x.text)
-                            for x in await self.transcripts.leaned_lines(
-                                gid, table.transcript_session_id
-                            )
-                            if x.user_id in agreed and x.text.strip()
-                        ]
-                    except Exception:
-                        log.exception("Name pass: couldn't read the lines turned back")
-            added = await self._propose_new_names(
-                gid, cid, [text for _uid, text in heard], users, table.transcript_session_id,
-                agreed=agreed, card=DMBot._after_card(self, table),
-                said_by=[uid for uid, _text in heard], early=early, passed=passed,
-                pass_over=over, pass_fixed=written,
+            added = await DMBot._name_pass(
+                self, gid, cid, table.transcript_session_id, heard, users, agreed,
+                card=DMBot._after_card(self, table),
             )  # fmt: skip
-            log.info("After-session scan: %d line(s), %d new name(s)", len(heard), len(added))
+            table.new_names = list(added)  # told by the summary, or by the "new names" step
+
+    async def _name_pass(
+        self,
+        gid: int,
+        cid: str,
+        session_id: str | None,
+        heard: list[tuple[int, str]],
+        users: Collection[int],
+        agreed: Collection[int],
+        *,
+        card: after_session.AfterSessionCard | None,
+    ) -> list[str]:
+        """The session's name step from plain values, the same in the bot and in the worker
+        (#4905 4c): the name reader, PlotBot's name pass and the name scan. `heard`: each line with
+        who said it, from people who agree. Returns the names proposed; nothing is confirmed. The
+        body is the step as it was, moved whole from `_suggest_names`."""
+        repaired = False
+        early: EarlyRead | None = None
+        passed: set[str] = set()
+        over: set[str] = set()
+        written: set[str] = set()
+        if session_id is not None:
+            # The name reader first (slice 4, #5133; DMBOT_SESSION_NAMES): what it found close
+            # to a known name, capitals or none, joins the name pass's candidates
+            early = await self._read_before_pass(
+                gid, cid, session_id, [text for _uid, text in heard], users,
+                agreed=agreed, card=card,
+            )  # fmt: skip
+            # PlotBot's name pass (#2628), before the scan and the recap, so the names they
+            # use are the list's: a repaired spelling is read again from the stored lines.
+            fixed = await self.repair_names(
+                gid, cid, session_id, users, agreed,
+                extra=early.spellings() if early is not None else (), asked=passed,
+                left_out=over, fixed_keys=written,
+            )  # fmt: skip
+            if fixed and self.transcripts is not None:
+                try:
+                    heard = [
+                        (x.user_id, x.text)
+                        for x in await self.transcripts.lines(gid, session_id)
+                        if x.user_id in agreed and not x.sidebar and not x.typed
+                    ] or heard
+                    repaired = True  # (every stored line is in it, the turned-back ones too)
+                except Exception:
+                    log.exception("Name pass: couldn't read the repaired lines")
+            if not repaired and self.transcripts is not None:
+                # The lines the end-of-session pass turned back into game talk were labelled
+                # off-topic while the session ran, so the held words left them out (#2587).
+                try:
+                    heard += [
+                        (x.user_id, x.text)
+                        for x in await self.transcripts.leaned_lines(gid, session_id)
+                        if x.user_id in agreed and x.text.strip()
+                    ]
+                except Exception:
+                    log.exception("Name pass: couldn't read the lines turned back")
+        added = await self._propose_new_names(
+            gid, cid, [text for _uid, text in heard], users, session_id,
+            agreed=agreed, card=card,
+            said_by=[uid for uid, _text in heard], early=early, passed=passed,
+            pass_over=over, pass_fixed=written,
+        )  # fmt: skip
+        log.info("After-session scan: %d line(s), %d new name(s)", len(heard), len(added))
+        if self.lookup is not None and not any(t.campaign_id == cid for t in self.tables.values()):
+            self.lookup.drop([cid])  # the session's copy isn't needed any more
+        return added
+
+    def _worker_does_names(self) -> bool:
+        """Whether the name step of a session's end goes to the worker (`DMBOT_WORKER_NAMES`, on
+        top of `DMBOT_WORKER`, #4905 4c)."""
+        return bool(DMBot._worker_does_after_session(self) and self.settings.worker_names_on)
+
+    async def _hand_names_to_worker(self, table: Table) -> bool:
+        """The name step's hand-over: the lines are stored first (the worker reads them, not
+        `table.heard`), then the block waits like the others, falling back to the bot's own step
+        when no worker takes it. What the worker found comes back as ids and the bot's "new names"
+        step lists them. Returns whether the pass is over and may be marked done (#2628): False
+        when the bot stopped waiting while a worker may still be repairing names, since the recap
+        waits for that mark and must not start on half-repaired lines (the worker marks it when it
+        ends)."""
+        gid, cid, sid = table.guild_id, table.campaign_id, table.transcript_session_id
+        assert cid is not None and sid is not None
+        with log_context(guild_id=gid, campaign_id=cid):
+            await self.save_transcript(table)  # so the worker finds every line stored
+            steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = [
+                ("name scan", lambda: self._suggest_names(table))
+            ]
+            how = await DMBot._hand_to_worker(self, table, after_jobs.NAMES, steps)
+            if how == HANDED_LOCAL:  # (the bot's own step ran: it kept its names)
+                table.heard = []
+                return True
+            table.heard = []
+            if how == HANDED_GAVE_UP:
+                log.warning("After the session: the names are left to the worker's own mark")
+                return False
+            try:
+                table.new_names = await DMBot._found_names(self, gid, cid, sid)
+            except Exception as exc:
+                log.warning("After the session: the worker's names (%s)", type(exc).__name__)
+                table.new_names = []
             if self.lookup is not None and not any(
                 t.campaign_id == cid for t in self.tables.values()
             ):
-                self.lookup.drop([cid])  # the session's copy isn't needed any more
-            table.new_names = list(added)  # told by the summary, or by the "new names" step
+                self.lookup.drop([cid])  # (the bot's copy lacks the names the worker proposed)
+            return True
+
+    async def _found_names(self, gid: int, cid: str, sid: str) -> list[str]:
+        """The names the worker's pass proposed, from the ids it handed back: only those still
+        waiting to be checked."""
+        assert self.after_jobs is not None and self.memory is not None
+        names: list[str] = []
+        for entity_id in await self.after_jobs.result(gid, cid, sid, after_jobs.NAMES):
+            entity = await self.memory.entity(gid, cid, entity_id)
+            if entity is not None and entity.status == PROPOSED:
+                names.append(entity.name)
+        return names
+
+    async def _worker_name_pass(
+        self, gid: int, cid: str, sid: str, dm_ids: Collection[int], found: list[str]
+    ) -> None:
+        """The worker's side of the name step (#4905 4c), from ids and the stored lines: who is
+        recorded is read now, when the block starts (and again after every await inside, as in the
+        bot), the lines the live path would have held are rebuilt from the stored transcript
+        (`held_lines`), and the same `_name_pass` runs. The ids it proposed go into `found`."""
+        assert self.memory is not None and self.transcripts is not None
+        try:
+            agreed = set(await self.consent.consenting(gid))  # (asked afresh as the block starts)
+            stored = await self.transcripts.lines(gid, sid)
+            heard = held_lines(stored, agreed)
+            if not heard:
+                return
+            # (everyone who spoke or typed: a few more than the bot's `table.heard` names, such as
+            # a speaker of a picture's description; they are only ever kept out of the names)
+            speakers = {x.user_id for x in stored if not x.sidebar}
+            users = speakers | agreed | set(dm_ids)
+            added = await DMBot._name_pass(self, gid, cid, sid, heard, users, agreed, card=None)
+            wanted = set(added)
+            # (by name: a name waiting twice under one spelling cannot happen, since the scan
+            # skips every name already known; the ids go back so no word does)
+            found += [
+                e.id
+                for e in await self.memory.entities(gid, cid, statuses=(PROPOSED,))
+                if e.name in wanted
+            ]
+        finally:
+            try:
+                await self.transcripts.mark_names_repaired(gid, sid, int(time.time()))
+            except Exception:
+                log.exception("The name pass couldn't be marked done")
 
     async def post_new_names(self, table: Table) -> None:
         """After a session (#2410): the new names nobody has been told about yet (the secrets
@@ -14905,6 +15127,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                     # already: they are on the review list, just not in the "new names" post.
                     async with asyncio.timeout(STALE_SCAN_S // 3):
                         added = await self._scan_import(gid, ready)
+                    await DMBot._keep_import_found(self, gid, ready, added, store)  # (#5276)
                     await self._extract_import(gid, ready)  # (its own try; keeps the claim fresh)
                     # Everything the news counts is written before the scan is called finished: the
                     # bot tells the news in a loop of its own (the worker's scan is another
@@ -15788,6 +16011,31 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         except Exception:
             log.exception("Import: couldn't add what was sure")
             return False
+
+    async def _keep_import_found(
+        self, gid: int, ready: Ready, added: Sequence[str], store: ImportStore
+    ) -> None:
+        """Keep the ids of the names this session's scan proposed, by kind, for the website's "Add
+        all" (#5276): the same grouping Discord's button uses (`add_all_groups`), so both add the
+        same names. Ids only; never raises (a failure leaves the page's Add all with fewer names,
+        the cards still check every one)."""
+        if not added or getattr(self, "memory", None) is None:  # (a test's stand-in has none)
+            return
+        assert self.memory is not None
+        try:
+            campaign = await self.campaigns.get(gid, ready.campaign_id)
+            if campaign is None:
+                return
+            wanted = set(added)
+            waiting = [
+                e
+                for e in await self.memory.entities(gid, ready.campaign_id, statuses=(PROPOSED,))
+                if e.name in wanted
+            ]
+            by_kind, _left = await add_all_groups(self.memory, campaign, waiting)
+            await store.keep_found(gid, ready.session_id, by_kind)
+        except Exception as exc:  # the type only: nothing here holds a name
+            log.warning("Import: the names for Add all were not kept (%s)", type(exc).__name__)
 
     async def _scan_import(self, gid: int, ready: Ready) -> list[str]:
         """`_scan_import_lines`, its AI calls filed under this session's import for the DM's live
@@ -17005,6 +17253,17 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 with contextlib.suppress(BucketError):
                     await staging.delete(key)
                 gone += 1
+            # The files given for the Shared story adventure from the website (#3694): a row a day
+            # old goes, and its object if the job never finished it. Its own try, so one failure
+            # does not stop the rest.
+            if self.web_adventure_gives is not None:
+                try:
+                    for key in await self.web_adventure_gives.sweep(guild.id):
+                        with contextlib.suppress(BucketError):
+                            await staging.delete(key)
+                        gone += 1
+                except Exception as exc:
+                    log.warning("The adventure file sweep failed: %s", type(exc).__name__)
         if gone:
             log.info("%s staged lore PDFs were cleared", gone)
 
@@ -17441,6 +17700,301 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         with log_context(guild_id=guild_id, campaign_id=item.campaign_id):
             await web_line_fixes.run_one(self, store, guild_id, item)
 
+    # ---- a connection said in words from the website (#2940): memory/web_connection_reads
+
+    async def names_lookup(self, guild_id: int, campaign_id: str) -> CampaignLookup | None:
+        return await self.lookup.get(guild_id, campaign_id) if self.lookup else None
+
+    async def run_web_adventure_gives(self) -> None:
+        """Files given on the website for the Shared story adventure (#3694): read with the same
+        reader as Discord's 📖 and kept with the same call, each as a tracked task, at most one a
+        server, so the poll loop's other website actions do not wait for a long read. The page
+        shows the stage as it moves. Counts and outcome words are logged, never a name."""
+        store, staging, adventure = self.web_adventure_gives, self.maps_staging, self.adventure
+        if store is None or staging is None or adventure is None:
+            return
+        for guild in list(self.guilds):
+            task = self._give_tasks.get(guild.id)
+            if task is not None and not task.done():
+                continue
+            item = await store.claim_next(guild.id)
+            if item is None:
+                continue
+            gid = guild.id
+            started = self._track(
+                self._run_give(adventure, store, staging, gid, item), f"adventure-give-{gid}"
+            )
+            if started is None:  # shutting down: the row is taken again after a restart
+                return
+            self._give_tasks[gid] = started
+
+            def forget(done: asyncio.Task[None], gid: int = gid) -> None:
+                if self._give_tasks.get(gid) is done:
+                    del self._give_tasks[gid]
+
+            started.add_done_callback(forget)
+
+    async def _run_give(
+        self,
+        adventure: AdventureStore,
+        store: web_adventure_gives.GiveStore,
+        staging: Bucket,
+        guild_id: int,
+        item: web_adventure_gives.Item,
+    ) -> None:
+        async def read(name: str, raw: bytes) -> str:
+            async with READING:  # the same limit as the names screen
+                return await read_document(
+                    name, raw, parse=adventure_text, limit_s=READ_TIME_S, max_reply=READ_REPLY_BYTES
+                )
+
+        with log_context(guild_id=guild_id, campaign_id=item.campaign_id):
+            await web_adventure_gives.run_one(adventure, store, staging, read, guild_id, item)
+
+    async def run_web_adventure_matches(self) -> None:
+        """Match to files asked for on the website (#3694 slice G1): the pairs worth asking about,
+        the DM's Same or Not the same, and Undo, all done with the calls Discord's 🔗 makes
+        (`memory.book_links`, which is not changed), each job checked again here (a DM, the Shared
+        story switch on with a DM's confirmation). A few a pass. Names are the book's own: only
+        outcome words are logged."""
+        store, memory = self.web_adventure_matches, self.memory
+        if store is None or memory is None:
+            return
+
+        async def check(guild_id: int, campaign_id: str, user_id: int) -> str | None:
+            campaign = await self.campaigns.get(guild_id, campaign_id)
+            if campaign is None or user_id not in campaign.dm_user_ids:
+                return web_adventure_matches.NOT_YOURS
+            if campaign.story_mode == STORY_OFF or not await self.campaigns.story_confirmed(
+                guild_id, campaign_id
+            ):
+                return web_adventure_matches.NOT_ON
+            return None
+
+        async def suggest(guild_id: int, campaign_id: str) -> list[dict[str, str]]:
+            pairs = await book_links_model.suggestions(memory, guild_id, campaign_id)
+            return [
+                {
+                    "planId": p.plan_id,
+                    "planName": p.plan_name,
+                    "planKind": p.plan_kind,
+                    "entityId": p.entity_id,
+                    "entityName": p.entity_name,
+                }
+                for p in pairs
+            ]
+
+        async def decide(
+            guild_id: int, campaign_id: str, pick: tuple[str, str, str], user_id: int
+        ) -> int | None:
+            written = await book_links_model.decide(memory, guild_id, campaign_id, [pick], user_id)
+            return written.batch
+
+        async def undo(guild_id: int, campaign_id: str, batch: int) -> object:
+            return await memory.undo(guild_id, campaign_id, batch)
+
+        async def options(
+            guild_id: int, campaign_id: str, entity_id: str, offset: int
+        ) -> dict[str, Any] | None:
+            entity = await memory.entity(guild_id, campaign_id, entity_id)
+            if entity is None:
+                return None
+            current = await book_links_model.linked(memory, guild_id, campaign_id, entity_id)
+            found, total = await book_links_model.options_for(
+                memory, guild_id, campaign_id, entity_id, offset
+            )
+            return {
+                "entity": {"id": entity_id, "name": entity.name},
+                "linked": [
+                    {"planId": x.plan_id, "name": x.name, "kind": x.kind, "chapter": x.chapter}
+                    for x in current
+                ],
+                "options": [
+                    {"planId": x.plan_id, "name": x.name, "kind": x.kind, "chapter": x.chapter}
+                    for x in found
+                ],
+                "total": total,
+                "offset": offset,
+                "pageSize": book_links_model.PICK_MAX,
+            }
+
+        async def unpick(
+            guild_id: int, campaign_id: str, plan_id: str, entity_id: str
+        ) -> int | None:
+            written = await book_links_model.unlink(
+                memory, guild_id, campaign_id, plan_id, entity_id
+            )
+            return written.batch
+
+        host = web_adventure_matches.Host(check, suggest, decide, undo, options, unpick)
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_adventure_matches.run_one(host, store, guild.id, item)
+
+    async def run_web_adventure_guides(self) -> None:
+        """Guide me asked for on the website (#3694 slice F): where the table is in the DM's
+        adventure, "I'm in another chapter" and "back to DMbot's guess", all answered with the
+        calls Discord's 🧭 makes (`ui.guide.compose`, `memory.guide.pick` and `clear`), each job
+        checked again here (a DM, "Guide me" on with a DM's confirmation, the plan). A few a pass.
+        The answer is the book's own words: only outcome words are logged."""
+        store, memory, adventure = self.web_adventure_guides, self.memory, self.adventure
+        if store is None or memory is None or adventure is None:
+            return
+
+        async def check(guild_id: int, campaign_id: str, user_id: int) -> str | None:
+            campaign = await self.campaigns.get(guild_id, campaign_id)
+            if campaign is None or user_id not in campaign.dm_user_ids:
+                return web_adventure_guides.NOT_YOURS
+            if campaign.story_mode != STORY_GUIDE or not await self.campaigns.story_confirmed(
+                guild_id, campaign_id
+            ):
+                return web_adventure_guides.NOT_GUIDE
+            if not await self.plan_allows("adventure", guild_id, campaign, fail_open=False):
+                return web_adventure_guides.PLAN
+            return None
+
+        async def compose(
+            guild_id: int, campaign_id: str, document_id: str
+        ) -> dict[str, Any] | None:
+            campaign = await self.campaigns.get(guild_id, campaign_id)
+            if campaign is None:
+                return None
+            files = await adventure.documents(guild_id, campaign_id)
+            composed = await guide_screen.compose(
+                self, campaign, memory, files, document_id, verified=True
+            )
+            if composed is None:
+                return None
+            text, found, _clashes = composed
+            here = found.chapter
+            return {
+                "text": text,
+                "picked": found.picked,
+                "chapter": None if here is None else {"id": here.id, "name": here.name},
+                "chapters": [{"id": c.id, "name": c.name} for c in found.chapters],
+            }
+
+        async def pick(
+            guild_id: int, campaign_id: str, document_id: str, chapter_id: str, user_id: int
+        ) -> object:
+            return await guide_model.pick(
+                memory, guild_id, campaign_id, document_id, chapter_id, user_id
+            )
+
+        async def clear(guild_id: int, campaign_id: str, document_id: str) -> object:
+            return await guide_model.clear(memory, guild_id, campaign_id, document_id)
+
+        host = web_adventure_guides.Host(check, compose, pick, clear)
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_adventure_guides.run_one(host, store, guild.id, item)
+
+    async def run_web_adventure_reads(self) -> None:
+        """ "Yes, read it" pressed on the website for a Shared story file (#3694): the plan check,
+        `PlanStore.begin` and `start_plan_read`, as Discord's button does. A few a pass; the read
+        itself runs in the background and shows its progress where Discord shows it. Outcome words
+        only are logged."""
+        store, plan = self.web_adventure_reads, self.plan
+        if store is None or plan is None or self.plan_ai is None:
+            return
+
+        async def refusal(guild_id: int, campaign_id: str, user_id: int) -> str | None:
+            campaign = await self.campaigns.get(guild_id, campaign_id)
+            if campaign is None:
+                return "gone"
+            return await self.plan_gate("adventure", guild_id, campaign, user_id)
+
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_adventure_reads.run_one(
+                        plan,
+                        store,
+                        refusal,
+                        self.start_plan_read,
+                        lambda gid, doc: (gid, doc) in self.plan_reads,
+                        guild.id,
+                        item,
+                    )
+
+    async def run_web_adventure_removals(self) -> None:
+        """Files removed from the Shared story adventure on the website (#3694): each is the same
+        call as Discord's 🗑, done in order, a few a pass. Outcome words are logged, never a name."""
+        store = self.web_adventure_removals
+        if store is None or self.adventure is None:
+            return
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_adventure_removals.run_one(self.adventure, store, guild.id, item)
+
+    async def run_web_calendar_saves(self) -> None:
+        """Calendars saved from the website's Game calendar panel (#5364): each is the same store
+        call as Discord's setting, done in order, a few a pass. Outcome words are logged, never a
+        name."""
+        store = self.web_calendar_saves
+        if store is None or self.clocks is None:
+            return
+        for guild in list(self.guilds):
+            for _ in range(5):
+                item = await store.claim_next(guild.id)
+                if item is None:
+                    break
+                with log_context(guild_id=guild.id, campaign_id=item.campaign_id):
+                    await web_calendar_saves.run_one(self.clocks, store, guild.id, item)
+
+    async def run_web_connection_reads(self) -> None:
+        """Connections said in words on the website: a read, a Use this or an Undo. Each runs as a
+        tracked background task, at most one a server (a read is an AI call, a use writes the
+        graph), so the poll loop's other website actions do not wait for it. Only outcome words
+        are logged, never the DM's words."""
+        store = self.web_connection_reads
+        if store is None:
+            return
+        for guild in list(self.guilds):
+            task = self._connection_tasks.get(guild.id)
+            if task is not None and not task.done():
+                continue
+            item = await store.claim_next(guild.id)
+            if item is None:
+                continue
+            gid = guild.id
+            started = self._track(
+                self._run_connection_job(store, gid, item), f"connection-read-{gid}"
+            )
+            if started is None:  # shutting down: the row is taken again after a restart
+                return
+            self._connection_tasks[gid] = started
+
+            def forget(done: asyncio.Task[None], gid: int = gid) -> None:
+                if self._connection_tasks.get(gid) is done:
+                    del self._connection_tasks[gid]
+
+            started.add_done_callback(forget)
+
+    async def _run_connection_job(
+        self,
+        store: web_connection_reads.ActionStore,
+        guild_id: int,
+        item: web_connection_reads.Item,
+    ) -> None:
+        with log_context(guild_id=guild_id, campaign_id=item.campaign_id):
+            await web_connection_reads.run_one(self, store, guild_id, item)
+
     async def _graph_review_loop(self) -> None:
         """Every minute: the careful check of the DM's graph clean-up fixes that have waited 15
         minutes since the last one (#3741). One server at a time, each in its own try, counts
@@ -17454,6 +18008,41 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                             await self.graph_reviews.round(guild.id)
                     except Exception as exc:  # the type only: a database error can quote a row
                         log.warning("Graph checks failed for a server: %s", type(exc).__name__)
+            await asyncio.sleep(60)
+
+    async def _graph_post_loop(self) -> None:
+        """Every minute: the graph improvement reports not yet posted go to the owner's private
+        repository, one a round (#3742). The rules (who may be quoted, whether the campaign still
+        shares) are checked now, at posting time. Counts and error types only in the log; the token
+        is held by the transport and nothing else."""
+        await asyncio.sleep(120)
+        while True:
+            store = self.graph_report_store
+            if store is not None:
+                try:
+                    async with aiohttp.ClientSession() as session:
+                        github = GitHub(
+                            self.settings.improvements_repo,
+                            aiohttp_transport(self.settings.improvements_token, session),
+                        )
+                        poster = ReportPoster(
+                            store,
+                            github,
+                            consenting=self.consent.consenting,
+                            improvement_allowed=self.improvement.allowed
+                            if self.improvement is not None
+                            else _no_one,
+                        )
+                        for guild in list(self.guilds):
+                            try:
+                                with log_context(guild_id=guild.id):
+                                    await poster.round(guild.id)
+                            except Exception as exc:
+                                log.warning(
+                                    "Graph report posts failed for a server: %s", type(exc).__name__
+                                )
+                except Exception as exc:
+                    log.warning("Graph report posting failed: %s", type(exc).__name__)
             await asyncio.sleep(60)
 
     async def _person_key_loop(self) -> None:

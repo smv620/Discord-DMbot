@@ -123,7 +123,7 @@ export type CampaignSettingName = "visibility" | "level" | "retention";
 
 /** A choice the queue carries: the three above, an optional rule switched on or off (#2753), or a game master
  * added or removed (#2768: `value` is the person's id, `on` true to add). */
-export type QueuedSetting = CampaignSettingName | "optional_rule" | "co_dm" | "pause" | "story_mode" | "dndbeyond_invite" | "rulesets" | "share_improve" | "ask_before_adding" | "map_checks";
+export type QueuedSetting = CampaignSettingName | "optional_rule" | "co_dm" | "pause" | "story_mode" | "dndbeyond_invite" | "rulesets" | "share_improve" | "ask_before_adding" | "map_checks" | "rules_cards";
 
 /** One of a campaign's game masters (#2768; core web/game_masters.py). `plan` is the one whose plan runs the
  * campaign (cannot be removed); `you` is the person looking (may leave). */
@@ -179,6 +179,56 @@ export interface CampaignSettingAnswer {
   /** How long the choice has waited, in the shared shape (#3355): the stage, when it began and last moved, the
    * server's clock, and `stalled` or `failed` with a reason code. Times and codes only. Absent from an older server. */
   progress?: JobProgress | null;
+}
+
+/** A campaign's own calendar (#5364 slice 3; core's doors in 3a and 3b): the definition as `Layout.to_json` gives it, the day the clock starts on,
+ * and the answers core words (the preview line, the problems). The page counts and prints nothing itself. */
+export interface CalendarPart {
+  name: string;
+  days: number;
+  kind: "month" | "season" | "festival";
+}
+export interface CalendarDef {
+  name: string;
+  parts: CalendarPart[];
+  leap: { every: number; name: string; after: string } | null;
+  weekdays: string[];
+  yearLabel: string;
+  /** How the voice says the year label, when it is not read as written (optional). */
+  yearSay?: string;
+}
+/** Day 1 as a year, the part it falls in (by name) and the day in it (null for a one-day festival), and its weekday's name (null with none). */
+export interface CalendarDayOne {
+  year: number;
+  part: string;
+  day: number | null;
+  weekday: string | null;
+}
+export type CalendarKind = "days" | "harptos" | "custom";
+export interface CalendarRead {
+  kind: CalendarKind;
+  def: CalendarDef | null;
+  dayOne: CalendarDayOne | null;
+  line: string | null;
+  /** False: there is no game clock yet, so the setting cannot be saved ("Set the game clock first"). */
+  hasClock: boolean;
+}
+export interface CalendarBody {
+  kind: CalendarKind;
+  def?: CalendarDef;
+  dayOne?: CalendarDayOne;
+}
+/** Core's answer to a preview (3a): the Day 1 line, today's date in this calendar when there is a clock, and a note when there is no clock yet; or the problems. */
+export type CalendarPreview = { line: string; today?: string | null; note?: string } | { problems: string[] };
+/** What the save's first answer is (core #5375): queued (an answer to follow), refused with core's words (nothing queued), or no clock / busy. */
+export type CalendarSaved = { answer: string } | { problems: string[] } | { error: "no_clock" | "busy"; words: string };
+export interface CalendarAnswer {
+  state: "waiting" | "working" | "done" | "failed";
+  error: "" | "bad_calendar" | "no_clock" | "not_allowed" | "failed";
+  /** Core's own words for a failure. */
+  words: string;
+  /** The wait in core's shape: its stage, how long, when it last moved, the server's clock and whether it has stalled. */
+  waits?: { stage: "queued" | "saving" | "done" | "failed"; waitedSeconds: number; lastMovedAt: number | null; now: number; stalled: boolean } | null;
 }
 
 /** A campaign's shared and followed house rules, for the DM (#2783). Never a share code (they are read in Discord,
@@ -278,6 +328,8 @@ export interface CampaignSettings {
   /** The campaign's chosen world (#5238; core #5231): its name, or `guessed` when DMbot only guessed it from the adventure and the DM has not
    * kept it yet; null when none is set. Shown only; missing from an older API. */
   world?: { id: string; name: string; guessed: boolean } | null;
+  /** "Rules cards" (#5155; core #5157): on or off, a short card on the DM screen when a spell, condition or creature is named. A game master's read only; missing from an API older than that. */
+  rulesCards?: boolean;
   gameMasters: number;
 }
 
@@ -353,7 +405,7 @@ export interface HandoverServer {
   current: boolean;
   /** False: DMbot has to be added to it first. */
   botIn: boolean;
-  /** Why the campaign can't move to this server: a code (today `shares_rules`), never set on the server
+  /** Why the campaign can't move to this server: a code (none is sent today since #5291), never set on the server
    * it runs on now. Missing from an API older than #2550. */
   why?: string | null;
 }
@@ -368,9 +420,7 @@ export type HandoverLook =
       from: { name: string };
       server: { id: string; name: string };
       canAccept: boolean;
-      /** `shares_rules`: the campaign can only be handed over on the server it runs on now, and the person is
-       * not in that server (#2550); `canAccept` is false. */
-      why: null | "try_it" | "no_plan" | "no_slot" | "owner" | "shares_rules";
+      why: null | "try_it" | "no_plan" | "no_slot" | "owner";
       servers: HandoverServer[];
       /** A plain sentence, safe to show, on why the move this person asked for last time did not happen; the
        * offer is open again. Only the person who accepted ever gets one. Missing from an API older than #2550. */
@@ -714,6 +764,20 @@ export type PictureAction = "make-private" | "make-public" | "delete" | "permane
 export interface PictureActionResult {
   state: "done" | "waiting";
   note: string;
+  /** Sent with `waiting` (#3355 route 6, core #5329): the action the page can follow with `pictureActionLook`. */
+  id?: string | number;
+}
+/** One look at a waiting picture action (#3355): its stage and times in the shared wait's words; `note` is the refusal's own words. */
+export interface PictureActionLook {
+  id: string | number;
+  action: string;
+  state: "waiting" | "working" | "done" | "refused" | "failed";
+  stage: string;
+  note: string;
+  startedAt: number;
+  updatedAt: number;
+  serverNow: number;
+  stalled: boolean;
 }
 
 export interface SessionNotesList {
@@ -1105,6 +1169,13 @@ export interface NameAnswerResult {
 /** One window: lines the door only sends for speakers who agree to be recorded; a line whose words were
  * removed after "Stop recording me" is `{ removed: true }` with no speaker, time or words. */
 export type NamePlaceLine = { removed: true } | { removed?: false; speaker: string; at: number; text: string };
+/** Where an entry came from when no sentence is kept (#4557; core #5347): the DM's upload it was read from, the session a kept
+ * story thread pointed at (with the lines still there from people who still agree; none means "That line was removed"), or
+ * a name the DM typed. Read when the button is pressed, shown on the page only. */
+export type NameOrigin =
+  | { kind: "upload"; label: string; at: number }
+  | { kind: "session"; session: number; at: number; lines: string[] }
+  | { kind: "yours" };
 export interface NamePlace {
   session: number;
   /** False when nothing of the window is left to show. */
@@ -1421,6 +1492,189 @@ export interface LoreUpload {
   /** The same wait in the shared shape (#3534): its own stage codes, a count with its unit, and the server's word on stalled. */
   progress?: JobProgress | null;
 }
+/** One file of the campaign's Shared story adventure (#3694 slice A; core #5300): counts, times and the file's name only, never its text. */
+export interface AdventureDocument {
+  id: string;
+  name: string;
+  characters: number;
+  /** True when the text is gone (a restored campaign): the file must be given again. */
+  restored: boolean;
+  addedAt: number;
+  /** Discord-style cost sentence for reading this file, or null for a file with no text or one already read (#3694 slice E). */
+  estimate?: string | null;
+  read: null | { status: "reading" | "done" | "stopped"; nextChunk: number; totalChunks: number; stopReason: string; skippedParts: number; updatedAt: number };
+  found: { chapters: number; places: number; people: number; links: number };
+}
+export interface AdventureList {
+  mode: string;
+  documents: AdventureDocument[];
+  documentsMax: number;
+  charactersMax: number;
+  charactersHeld: number;
+}
+/** One thing read from the adventure (slice B; core #5305): the book's own words, for the campaign's DMs only. `name` of a link is "From → To". */
+export interface AdventureItem {
+  kind: "chapter" | "place" | "person" | "link";
+  name: string;
+  summary: string;
+  quote: string;
+}
+/** Where a file's removal stands (#3694 slice C; core #5307): the bot does it; `error` is `not_yours` or `failed` on a failure, and a file already gone counts as done. */
+export interface AdventureRemoval {
+  id: string;
+  state: "waiting" | "working" | "done" | "failed";
+  error: string;
+  updatedAt: number;
+}
+/** Where giving a file stands (#3694 slice D; core #5309): the bot reads the staged file and keeps its text. Counts, times and the file's name only. */
+export interface AdventureGive {
+  state: "waiting" | "working" | "done" | "failed";
+  stage: "waiting" | "reading" | "saving" | "done" | "failed";
+  error: string;
+  name: string;
+  sizeBytes: number;
+  characters: number;
+  chunks: number;
+  createdAt: number;
+  updatedAt: number;
+  serverNow: number;
+}
+/** Where starting a read stands (#3694 slice E; core #5315). `done` means the read started: from then its progress is the file's `read` in the list. */
+export interface AdventureReadStart {
+  state: "waiting" | "working" | "done" | "failed";
+  error: string;
+  documentId: string;
+  createdAt: number;
+  updatedAt: number;
+  serverNow: number;
+}
+/** Where the table is in the adventure, from Discord's 🧭 Guide me (#3694 slice F; core #5317): `text` is Discord's own message, the book's own words, for the DM's page only; `chapters` fills the "I'm in another chapter" picker. */
+export interface AdventureGuideAnswer {
+  text: string;
+  /** True when the DM named the chapter, false when it is DMbot's guess. */
+  picked: boolean;
+  chapter: { id: string; name: string } | null;
+  chapters: { id: string; name: string }[];
+}
+export interface AdventureGuide {
+  state: "waiting" | "working" | "done" | "failed";
+  error: string;
+  job: "read" | "pick" | "clear";
+  documentId: string;
+  answer: AdventureGuideAnswer | null;
+  createdAt: number;
+  updatedAt: number;
+  serverNow: number;
+}
+/** Matching the adventure's names to the names DMbot remembers (#3694 slice G1; core #5318): the DM says which are the same, DMbot never guesses. */
+export interface AdventureMatchPair {
+  planId: string;
+  planName: string;
+  planKind: string;
+  entityId: string;
+  entityName: string;
+}
+/** One entry of the adventure a name can be linked to (slice G2; core #5328): `chapter` is "" when it is in none. */
+export interface AdventureOption {
+  planId: string;
+  name: string;
+  kind: string;
+  chapter: string;
+}
+export type AdventureMatchPick = [bookId: string, tableId: string, answer: "same" | "not_same"];
+export interface AdventureMatch {
+  state: "waiting" | "working" | "done" | "failed";
+  error: string;
+  job: "suggest" | "decide" | "undo" | "options" | "pick" | "unpick";
+  canUndo: boolean;
+  /** `suggest`: the pairs; `decide`: how many were written and why the job stopped (a code, "" if it did not) and at which pick; `undo`: how many were taken back and a note (`too_late`, `changed_since` or ""). */
+  answer: { pairs?: AdventureMatchPair[]; written?: number; refusal?: string; at?: number | null; undone?: number; note?: string; entity?: { id: string; name: string }; linked?: AdventureOption[]; options?: AdventureOption[]; total?: number; offset?: number; pageSize?: number } | null;
+  createdAt: number;
+  updatedAt: number;
+  serverNow: number;
+}
+export interface AdventureRead {
+  total: number;
+  offset: number;
+  items: AdventureItem[];
+}
+/** The calls of the Shared story adventure on the website (#3694, behind ADVENTURE_LIVE), kept apart from `AccountApi` so that their names cost the
+ * first download nothing (`api-adventure.ts`, loaded on demand). Everything is for the campaign's DMs only: 404 for anyone else or while off. */
+export interface AdventureApi {
+  /** The files and how far each read is (slice A; core #5300). */
+  adventure(campaignRef: string): Promise<AdventureList>;
+  /** What was read from the adventure, fifty at a time (slice B). The book's own words: show them on the DM's page only. */
+  adventureRead(campaignRef: string, offset: number): Promise<AdventureRead>;
+  /** Give a file (slice D): the file itself is the body, its name goes in the address. 202 with the give to poll with `adventureGiving`. Refusals: `bad-file`, `not-on`, `too-many-masters` (the 20-file limit), `slow-down` (busy), `too-soon`, `uploads-off`, `not-found`. */
+  adventureGive(campaignRef: string, file: Blob, name: string): Promise<{ give: string }>;
+  adventureGiving(campaignRef: string, give: string): Promise<AdventureGive>;
+  /** Read a file now (slice E): the DM's yes after the cost is shown. 202 with the start to poll; refusals `not-readable`, `slow-down` (busy), `too-soon`, `not-found`. */
+  adventureStartRead(campaignRef: string, document: string): Promise<{ read: string }>;
+  adventureStarting(campaignRef: string, read: string): Promise<AdventureReadStart>;
+  /** Guide me (slice F): `read` asks where the table is, `pick` says which chapter it is in, `clear` goes back to DMbot's guess. Queued for the bot; poll with `adventureGuiding`. Refusals: `not-on` (not on Guide me), `slow-down` (busy), `too-soon`, `not-found`. */
+  adventureGuide(campaignRef: string, document: string, job: "read" | "pick" | "clear", chapter?: string): Promise<{ guide: string }>;
+  adventureGuiding(campaignRef: string, guide: string): Promise<AdventureGuide>;
+  /** Match names (slice G1): `suggest` lists the pairs, `decide` writes the DM's answers (1 to 10), `undo` takes back a decide (its job id as `source`). Queued for the bot; poll with `adventureMatching`. Refusals: `not-on`, `slow-down` (busy), `too-soon`, `not-found`. */
+  adventureMatch(campaignRef: string, body: { job: "suggest" } | { job: "decide"; picks: AdventureMatchPick[] } | { job: "undo"; source: string } | { job: "options"; entity: string; skip: number } | { job: "pick" | "unpick"; entity: string; plan: string }): Promise<{ match: string }>;
+  adventureMatching(campaignRef: string, match: string): Promise<AdventureMatch>;
+  /** Remove a file (slice C): queued for the bot, answered at once with the removal to poll with `adventureRemoval`. */
+  adventureRemove(campaignRef: string, document: string): Promise<{ removal: string }>;
+  adventureRemoval(campaignRef: string, removal: string): Promise<AdventureRemoval>;
+}
+/** One thing DMbot read from the DM's words about two names (#5293; core #5298): `sentence` is plain text built from its fields,
+ * the same words as Discord, never the AI's own sentence. */
+export interface ConnectionSaidProposal {
+  number: number;
+  first: string;
+  second: string;
+  kind: string;
+  words: string;
+  secret: boolean;
+  sentence: string;
+}
+/** A read, a use or an undo of the DM's words, in the shared progress shape (`stage` waiting, reading, fixing, done or failed,
+ * `reason` a code on a failure) plus what the job is (`job`) and, once a read is ready, what it found. */
+export interface ConnectionSaidRead extends JobProgress {
+  job: "read" | "use" | "undo";
+  proposals?: ConnectionSaidProposal[];
+  whoKnows?: "everyone" | "dm" | "some";
+  characters?: { id: string; name: string }[];
+  leftOut?: string[];
+  /** The connection being corrected is replaced by Use this. */
+  replacing?: boolean | Record<string, unknown> | null;
+  canUndo?: boolean;
+  undoError?: string | null;
+  /** After an undo: true when part of it had changed since and was left. */
+  partly?: boolean;
+}
+/** What the DM chose on a read: which proposals (their numbers), who knows (`keep` only for a correction of a hidden connection),
+ * and the characters when it is `some` (only from those the read named). */
+export interface ConnectionSaidUse {
+  picks: number[];
+  who: "everyone" | "dm" | "some" | "keep";
+  characters: string[];
+}
+/** The small counts read of a running lore upload (#3534 part 3; core #5286): stage and counts only, never a word. */
+export interface WaitCountsLore {
+  kind: "lore";
+  state: LoreUpload["state"];
+  stage: string;
+  done: number;
+  total: number;
+  wordsDone: number;
+  callsMade: number;
+  namesFound: number;
+  linksFound: number;
+  createdAt: number;
+  updatedAt: number;
+  serverNow: number;
+}
+/** The same for a running import: one entry for each of its sessions, in the order they were imported. */
+export interface WaitCountsImport {
+  kind: "import";
+  serverNow: number;
+  sessions: { file: string; state: string; scanFinished: boolean | null; stepDone: number; stepTotal: number; wordsDone: number; callsMade: number; startedAt: number; updatedAt: number }[];
+}
 /** What DMbot added by itself after a lore upload or an import, for the notice on the page (#3879; core #3887): counts and the
  * upload's label only, never a name. `none` when nothing was added by itself (the setting was on, or the read is old). */
 export interface UploadNotice {
@@ -1600,6 +1854,8 @@ export interface ImportClock {
 export interface ImportProgress {
   /** The whole import's progress (#2564); missing from an API older than that. */
   import?: JobProgress;
+  /** The names the import found that still wait for the DM's OK, by kind: counts only, empty for a player (#5276; core #5277). Missing from an older API. */
+  waiting?: Record<string, number>;
   sessions: {
     file: string;
     date: string;
@@ -1897,13 +2153,13 @@ export interface WebNode {
   quests?: { id: string; name: string; links: number }[];
   /** A player character's icon (#3621, #3622): the picture to draw in its circle. `null` or missing: draw 👤. `hidden`: no
    * picture at all. Only on player character names, from an API that has the icons. */
-  icon?: { kind: "discord" | "dndbeyond" | "hidden"; url: string | null } | null;
+  icon?: { kind: "discord" | "dndbeyond" | "picture" | "hidden"; url: string | null } | null;
   /** What was chosen for it; "default" is the usual order (the Discord picture, else the dndbeyond.com one, else 👤). */
   iconChoice?: IconChoice;
   /** True for the DM and for the player who plays this character: only then are the Icon buttons offered. */
   canSetIcon?: boolean;
   /** Which pictures exist to pick, sent only with `canSetIcon`. */
-  iconHas?: { discord: boolean; dndbeyond: boolean };
+  iconHas?: { discord: boolean; dndbeyond: boolean; pictures?: boolean };
   /** True only on a person the story never named, in the DM's Full View (#3732; core #3733). `name` is then the label
    * ("unnamed - Ken's sister"), built from the anchor's current name. */
   unnamed?: boolean;
@@ -1912,7 +2168,8 @@ export interface WebNode {
   /** The name they hang from ("Ken"), or null when it isn't a name. */
   unnamedAnchor?: string | null;
 }
-export type IconChoice = "default" | "discord" | "dndbeyond" | "hidden";
+/** `custom` is a picture the campaign keeps (#3622, core #5280), sent with its numeric `picture` id. */
+export type IconChoice = "default" | "discord" | "dndbeyond" | "custom" | "hidden";
 
 /** The Story Graph's clean-up (#3740; core `web/graph_cleanup.py`, GET `.../web/cleanup`, PR #3764): the characters and groups no
  * chain of connections links to a player character or the party, largest group first. Waiting, ended and secret connections
@@ -2009,7 +2266,7 @@ export interface WebLink {
   /** The characters that know it, when `who` is "some". */
   /** The characters that know it, when `who` is "some". `guess` is DMbot's guess of an NPC who knows it (#3940): the DM's
    * view only, never a player's. */
-  knownBy?: { id: string; name: string; guess?: "sure" | "likely" }[];
+  knownBy?: { id: string; name: string; guess?: "sure" | "likely"; status?: "party" | "left" | "npc" }[];
   direction: "a-b" | "b-a" | "both";
   /** How a two-way connection reads with both names ("are rivals", "are friends or allies"), sent only when `direction` is
    * "both" (#4154, core #4166); the page writes "A ↔ B · <pairWords>". Absent from an older API. */
@@ -2229,6 +2486,13 @@ export interface WorldFeelingNote {
   name: string;
   target: string;
   step: "Hostile" | "Unfriendly" | "Wary" | "Friendly" | "Devoted";
+}
+/** The card a "Look up a rule" box shows (#5156; core #5160): `parts` in Discord's markdown, one page each; `close` names
+ * the close matches for "none". Errors: not-found, bad-text, too-soon. */
+export interface RuleCard {
+  kind: "card" | "homebrew" | "none" | "dm_only";
+  parts: string[];
+  close: string[];
 }
 /** One heads-up from this session (#3695): where the story may clash with itself (a line now and one earlier), what it is about, and
  * the choice the DM has. Only the DM sees these; the door answers anyone else with not-allowed. */
@@ -2842,6 +3106,8 @@ export const READING_POLLS = 150;
 export interface WebAnswer {
   state: "waiting" | "working" | "done" | "failed";
   error?: string | null;
+  /** A refused companion keep (#5348; core #5346): the store's own sentence for why, shown as it is. Missing for any other refusal. */
+  why?: string | null;
   /** "📝 More names" (#5081): the names now waiting in the check, and how many still wait behind the button. */
   made?: number | null;
   /** A look-alike merge that joined a secret name (#5259): Discord's one extra line, or null. */
@@ -3154,6 +3420,9 @@ export type ApiErrorKind =
   | "not-in-party" // a leave of someone not in the party now (#4778 a2)
   | "already-back" // a return of someone already back (#4778 a2)
   | "not-a-pc" // a character that is not a player character now (#4778 a2)
+  | "nothing-to-undo" // the adventure match has nothing to take back (#3694 slice G1)
+  | "not-readable" // the file has no text to read, or its text is gone (#3694 slice E; a file read already has no Read button, so that rare refusal reads as the general one)
+  | "not-on" // Shared story is not on, or the right to use the material is not on record (#3694 slice D)
   | "bad-file" // a sent map is not a PNG, JPEG or WebP picture the page can use, or is too big (#4347)
   | "uploads-off" // sending a map is not set up on the server yet (#4347)
   | "undo-late" // an upload older than 7 days cannot be undone (#3879)
@@ -3190,6 +3459,7 @@ export type ApiErrorKind =
   | "cannot-show" // a 🌍 Common knowledge answer for what the players are not shown yet (#4559)
   | "name-unnamed" // ... or whose end is a person the story never named (#3426)
   | "still-waiting" // a queued name change the bot hasn't answered yet (#2294)
+  | "companion" // a keep of a companion the companion rule refuses; the store's sentence says why (#5348)
   | "gone" // a waiting connection that is not waiting any more (#2635)
   | "name-first" // a new name in it has to be answered first, in Check new names (#2635)
   | "stopped-recording" // someone it cites is no longer recorded, so the fact was thrown away (#2635)
@@ -3319,7 +3589,6 @@ export type ApiErrorKind =
   | "ended" // a hand-over offer that has ended (#2534)
   | "owner-offer" // the person is the campaign's own owner (#2534)
   | "bad-server" // a server DMbot can't run the campaign on (#2534)
-  | "shares-rules" // the campaign shares a rule set, so it can't move to another server yet (#2550)
   | "session-running" // a session is running, so the campaign can't be deleted (#2555)
   | "name-mismatch" // the typed name isn't the campaign's (#2555)
   | "no-backup" // a Try It campaign has no backup (#2555)
@@ -3509,6 +3778,8 @@ export interface AccountApi {
   pictures?(campaignRef: string, filter: PictureFilter): Promise<PictureList>;
   /** One picture's action (#3275): a refusal throws an ApiError whose `note` says why; a 202 answers "waiting". */
   pictureAction?(campaignRef: string, code: string, action: PictureAction): Promise<PictureActionResult>;
+  /** How a waiting picture action stands (#3355): only the person who asked is answered. */
+  pictureActionLook?(campaignRef: string, id: string | number): Promise<PictureActionLook>;
   /** The after-session report for one session (DMs only; #2661), `at` in Unix seconds. Missing from an
    * API older than the report. */
   sessionReport?(campaignRef: string, at: number): Promise<SessionReport>;
@@ -3643,7 +3914,7 @@ export interface AccountApi {
   /** The clean-up page's read (#3740): the groups not linked to a player character. A DM or game master only. */
   graphCleanup?(ref: string): Promise<CleanupView>;
   /** "Where was it said?" for one clean-up entry (#3767; core GET `.../web/cleanup/{id}/places`): the same places `NamePlaces` draws. A DM or game master only. */
-  cleanupPlaces?(ref: string, id: string): Promise<{ places: NamePlace[]; morePlaces: number }>;
+  cleanupPlaces?(ref: string, id: string): Promise<{ places: NamePlace[]; morePlaces: number; origins?: NameOrigin[] }>;
   /** DMbot's own matches the DM has not answered (#3602; DM only: anyone else gets `not-allowed`). Missing from
    * an API older than that. */
   nameMatches?(ref: string): Promise<MatchRow[]>;
@@ -3707,6 +3978,19 @@ export interface AccountApi {
    * waiting are always included), for a campaign's game masters only (#3710). Missing from an older API. */
   aiFeed?(ref: string, kind: "lore" | "import", job: string, after: number): Promise<AiFeedRead>;
   loreRead?(campaignRef: string, id?: string): Promise<LoreUpload | null>;
+  /** Say a connection in words (#5293, behind CONNECTION_SAID_LIVE): the DM's words about two names are queued (`answer`), read by the
+   * bot, and polled with `saidRead`; `saidUse` writes the chosen ones and `saidUndo` takes them all back (both answer at once and are
+   * polled the same way). `edit` is the id of the connection being corrected. Refusals: `bad-text`, `bad-choice`, `slow-down` (a read
+   * of this campaign is running), `hour-full`, `not-found`. */
+  /** The Shared story adventure's calls (#3694), in a file of their own that loads only when the Upload lore page opens "Your adventure": the
+   * method names are not in this first download. Missing from a pretend API without them. */
+  adventureApi?(): Promise<AdventureApi>;
+  saidSend?(campaignRef: string, input: { a: string; b: string; text: string; edit?: string }): Promise<{ answer: string }>;
+  saidRead?(campaignRef: string, answer: string): Promise<ConnectionSaidRead>;
+  saidUse?(campaignRef: string, answer: string, use: ConnectionSaidUse): Promise<void>;
+  saidUndo?(campaignRef: string, answer: string): Promise<void>;
+  /** The small counts read the page asks twice a second while an upload or import runs and its tab is visible (#3534 part 3, behind WAIT_COUNTS_LIVE). Rejects when the job is gone or the person is not its DM. */
+  waitCounts?(campaignRef: string, kind: "lore" | "import", id: string): Promise<WaitCountsLore | WaitCountsImport>;
   /** A lore PDF (#4762, behind LORE_PDF_LIVE): what is waiting (`none` when nothing is), sending one (the file itself; a new one
    * replaces the old), asking DMbot to count its pages and pictures (no AI; `onLook` hears the wait), the DM's yes (the same
    * upload as any lore, polled with `loreRead`) and "Never mind". Refusals: `bad-file`, `uploads-off`, `slow-down` (one is
@@ -3773,7 +4057,7 @@ export interface AccountApi {
   /** The names a DM may look at the web as, player characters first; `q` narrows them (#2999). */
   webViewers?(ref: string, q: string): Promise<WebViewers>;
   /** "Add all" under a finished upload (#3222): queue the kinds ("all" or the kind keys); the answer is polled. */
-  confirmKinds?(ref: string, upload: string, kinds: "all" | string[]): Promise<{ answer: string }>;
+  confirmKinds?(ref: string, upload: string, kinds: "all" | string[], source?: "upload" | "import"): Promise<{ answer: string }>;
   /** Undo an "Add all" answer (#3222): queued, then polled like the others. */
   confirmUndo?(ref: string, answer: string): Promise<{ answer: string }>;
   /** One look at an "Add all" or Undo answer (#3222). */
@@ -3807,7 +4091,8 @@ export interface AccountApi {
 /** Add, reword, mark secret or remove a connection. Resolves with the edge as it now stands, or
    * `{ removed: true }` when the last connection between two names went. */
   /** Choose a player character's icon (#3622): instant, and the answer holds what it was, to post back for Undo. */
-  setPcIcon?(ref: string, entityId: string, choice: IconChoice): Promise<{ previous: IconChoice; now: IconChoice }>;
+  /** `picture` goes with `custom`. The answer carries `previousPicture` when the icon it replaced was a picture, so Undo can write it back. */
+  setPcIcon?(ref: string, entityId: string, choice: IconChoice, picture?: number): Promise<{ previous: IconChoice; now: IconChoice; previousPicture?: number | null }>;
   changeWebLink?(ref: string, change: WebLinkChange): Promise<WebLinkResult>;
   /** DMbot's guesses about places and languages, for a DM to check (#4285; core 0481). DM only. */
   worldNotes?(ref: string): Promise<WorldNotes>;
@@ -3817,6 +4102,8 @@ export interface AccountApi {
   askContinuity?(ref: string): Promise<{ count: number }>;
   /** "Story changed" (`changed`) or "Wasn't real" (`not`) for one heads-up (#3695). */
   answerContinuity?(ref: string, change: { claim: string; choice: "changed" | "not" }): Promise<void>;
+  /** "Look up a rule" (#5156; core #5160): the same card as `/dmbot rule`, for a game master only. */
+  ruleLookup?(campaignRef: string, name: string): Promise<RuleCard>;
   /** The quest sheet of a kept story thread (#4547): DM only; a refused or missing thread shows nothing. */
   threadCard?(ref: string, thread: string): Promise<ThreadCard>;
   /** One change to a kept thread's parts from the quest sheet (#4562): gives back the change it made, for Undo. DM only. */
@@ -3851,6 +4138,8 @@ export interface AccountApi {
   changeThreadProgress?(ref: string, change: ThreadProgressChange): Promise<{ batch: number | null }>;
   /** The party's player characters, for the "Some know" picker on a waiting claim (#4680 part 1). DM only. */
   partyCharacters?(ref: string): Promise<PartyCharacter[]>;
+  /** The one "who knows it" line for a pick not yet made (#5332, core #5338): DM only; nothing is stored. */
+  knowLine?(ref: string, pick: { characters: string[]; common: boolean }): Promise<{ line: string }>;
   /** A story thread's clues (#4625): DM only; the door answers anyone else with nothing. */
   threadClues?(ref: string, thread: string): Promise<ThreadClues>;
   /** The table's guesses about a story thread (#4665), read only: DM only; the door answers anyone else with nothing. */
@@ -3936,6 +4225,13 @@ export interface AccountApi {
   campaignGameMasterCandidates?(campaignRef: string, query: string): Promise<GameMasterCandidate[]>;
   /** Where a choice sent with `setCampaignSetting` stands. */
   campaignSettingAnswer?(campaignRef: string, answer: string): Promise<CampaignSettingAnswer>;
+  /** The campaign's game calendar (#5364 slice 3): a game master only. */
+  calendar?(campaignRef: string): Promise<CalendarRead>;
+  /** What a definition would say for Day 1, or core's own words on what is wrong with it. Answered at once, nothing stored. */
+  calendarPreview?(campaignRef: string, body: CalendarBody): Promise<CalendarPreview>;
+  /** Queues the save for the bot (or says why not, in core's words). */
+  saveCalendar?(campaignRef: string, body: CalendarBody): Promise<CalendarSaved>;
+  calendarAnswer?(campaignRef: string, answer: string): Promise<CalendarAnswer>;
   /** The campaign's sessions in order with recaps and what was revealed (#2462). Missing from an
    * older API. */
   timeline?(campaignRef: string): Promise<Timeline>;
@@ -4136,6 +4432,7 @@ export const fixErrorKinds: Record<string, ApiErrorKind> = {
 };
 
 export const errorKinds: Record<string, ApiErrorKind> = {
+  companion: "companion", // a refused companion keep (#5348)
   plan: "plan-needed",
   no_clock: "no-clock", // a date asked for with no game clock (#4503)
   no_rules: "no-rules",
@@ -4221,7 +4518,6 @@ export const errorKinds: Record<string, ApiErrorKind> = {
   not_receiving: "not-receiving",
   working: "restore-working",
   too_slow: "too-slow",
-  shares_rules: "shares-rules",
   not_the_owner: "not-allowed",
   session_running: "session-running",
   name_mismatch: "name-mismatch",
@@ -4337,10 +4633,12 @@ export interface ApiHelpers {
 /** The calls of each area, by name: what `httpApi` stands in for until the area's file is loaded. */
 export const ACCOUNT_METHODS = ["emailSignInRequest", "emailSignInUse", "offerHandover", "deleteCampaign", "restoreStage", "restorePart", "restoreGo", "restoreStatus", "restoreCancel", "campaignBackup", "takeBackHandover", "handoverLook", "handoverAccept", "handoverDecline", "removeDiscordAccount", "getMoveCode", "myEmail", "changeEmail", "confirmEmail", "cancelEmailChange", "sendSupport", "mySupport", "supportThread", "signOutEverywhere", "startTryIt", "checkoutUrl", "billingPortalUrl", "renewPlan", "extraHoursUrl", "downloadExport", "characters", "linkServer", "acceptOffer", "declineOffer", "withdrawOffer", "stopRecording", "myLines", "deleteMyLines", "myLinesStatus", "requestDelete", "confirmDelete"] as const satisfies readonly (keyof AccountApi)[];
 export const RECAPS_METHODS = ["recapAudioUrl", "recaps", "pastSessions", "sessionReport", "makeSessionReport", "answerReport", "setBeatPresent", "makeRecap", "addRecap", "recapList", "recap", "saveRecap", "approveRecap", "approveUnchecked", "recapAudioLinks", "recapChoices", "setRecapChoice", "askRecapAudioAgain", "plotCheck", "answerPlotIssue", "plotChatSend", "plotChat", "decidePlotProposal", "recapAudioRemake", "sendFix", "fixResult", "sendVoice", "voiceResult", "rewriteWith", "importPreview", "importMembers", "importConsent", "importCheck", "importStart", "importProgress", "importClock", "shareRecap", "publicRecap", "decideRecap"] as const satisfies readonly (keyof AccountApi)[];
-export const NAMES_METHODS = ["placeWorld", "placeWorldTable", "namesFixed", "undoNameFix", "moreNames", "campaignNames", "suggestSaidAs", "hearSaidAs", "respellFromVoice", "saveSaidAs", "nameChecks", "answerNameCheck", "nameAnswerResult", "npcPage", "saveNpcNote", "myNpcNotes", "deleteMyNpcNotes", "allNames", "nameMatches", "answerMatch", "metList", "answerMet", "privateScenes", "notPrivateScene", "smartNames", "changeName", "nameThem", "toldPanel", "placeSpellings", "answerPlaceSpelling", "webGraph", "webSize", "webVersion", "webOverview", "webFind", "webNodeSummary", "nodeTraits", "roadCondition", "keepRoadCondition", "showRoadCondition", "undoRouteLength", "webViewers", "confirmKinds", "confirmUndo", "confirmAnswer", "webWaiting", "answerWaiting", "myQuestions", "questionsTotal", "campaignNameChecks", "webReadings", "answerReading", "webPeek", "webReveal", "changeWebLink", "worldNotes", "changeWorldNotes", "storyThreads", "changeStoryThreads", "threadCard", "changeThreadParts", "characterLanguages", "changeCharacterLanguages", "maps", "changeMaps", "addMap", "mapFeatures", "nameSources", "uploadNotice", "undoUpload", "traitOffers", "answerTrait", "handOverQuestions", "answerHandOver", "graphCleanup", "cleanupPlaces", "clarifyName", "setPcIcon", "campaignKindOffers", "liftKindOffer", "secretQuestions", "answerSecret", "joinQuestions", "answerJoin", "partyRecord", "partyLeave", "partyBack", "partyUndo", "catchUpChoices", "catchUp", "threadProgress", "changeThreadProgress", "threadClues", "changeThreadClues", "partyCharacters", "threadGuesses", "ruleUpdatePick", "ruleUpdateUndo", "ruleUpdateUndoLast", "lookAlikes", "mergeLookAlikes", "lookAlikesApart", "undoLookAlikes", "heardQuestions", "heardPick", "heardKeep", "heardType", "packUpdateUndoLast", "packUpdatePick", "packUpdateUndo", "joinChoices", "askJoinChoices", "joinChoose", "plotThreads", "changePlotThreadState", "addPlotThreadInvolved", "addPlotThread", "setPlotThreadDue", "addPlotThreadParty", "linkPlotThreadEvent", "plotThreadLedTo", "leaveQuestions", "answerLeave", "revealQuestions", "answerReveal", "changeRouteLength", "deedQuestions", "answerDeed", "continuityHits", "askContinuity", "answerContinuity"] as const satisfies readonly (keyof AccountApi)[];
-export const CAMPAIGN_METHODS = ["transcriptCampaigns", "transcriptSessions", "transcript", "transcriptFile", "transcriptScript", "scriptOffer", "makeScript", "transcriptStretch", "transcriptPutBack", "transcriptLeaveOut", "sessionNotesList", "sessionNotes", "pictures", "pictureAction", "setCampaignSetting", "campaignOptionalRules", "campaignGameMasters", "campaignSheets", "chooseSheet", "sheetAnswer", "fixTranscriptLine", "fixAnswer", "campaignGameMasterCandidates", "campaignSettingAnswer", "timeline", "sharedRules", "houseRuleCampaigns", "houseRules", "ruleSharing", "chooseRuleSharing", "ruleSharingAnswer", "houseRulesFile", "improvement", "setImprovement", "homebrewCampaigns", "homebrew", "homebrewFile", "campaignPage", "visitCampaign", "loreAdd", "loreRead", "lorePdf", "lorePdfSend", "lorePdfCount", "lorePdfGo", "lorePdfDrop", "aiFeed", "recapStyle", "changeRecapStyle", "recapStyleAction", "campaignSpeakers", "removeSpeaker", "speakerRemoval", "saveRecapMusts", "recapMustsDefaults", "houseFile", "houseFileAdd", "ruleDecisions", "ruleUpdate", "ruleTaken", "packUpdates"] as const satisfies readonly (keyof AccountApi)[];
+export const NAMES_METHODS = ["saidSend", "saidRead", "saidUse", "saidUndo", "placeWorld", "placeWorldTable", "namesFixed", "undoNameFix", "moreNames", "campaignNames", "suggestSaidAs", "hearSaidAs", "respellFromVoice", "saveSaidAs", "nameChecks", "answerNameCheck", "nameAnswerResult", "npcPage", "saveNpcNote", "myNpcNotes", "deleteMyNpcNotes", "allNames", "nameMatches", "answerMatch", "metList", "answerMet", "privateScenes", "notPrivateScene", "smartNames", "changeName", "nameThem", "toldPanel", "placeSpellings", "answerPlaceSpelling", "webGraph", "webSize", "webVersion", "webOverview", "webFind", "webNodeSummary", "nodeTraits", "roadCondition", "keepRoadCondition", "showRoadCondition", "undoRouteLength", "webViewers", "confirmKinds", "confirmUndo", "confirmAnswer", "webWaiting", "answerWaiting", "myQuestions", "questionsTotal", "campaignNameChecks", "webReadings", "answerReading", "webPeek", "webReveal", "changeWebLink", "worldNotes", "changeWorldNotes", "storyThreads", "changeStoryThreads", "threadCard", "changeThreadParts", "characterLanguages", "changeCharacterLanguages", "maps", "changeMaps", "addMap", "mapFeatures", "nameSources", "uploadNotice", "undoUpload", "traitOffers", "answerTrait", "handOverQuestions", "answerHandOver", "graphCleanup", "cleanupPlaces", "clarifyName", "setPcIcon", "campaignKindOffers", "liftKindOffer", "secretQuestions", "answerSecret", "joinQuestions", "answerJoin", "partyRecord", "partyLeave", "partyBack", "partyUndo", "catchUpChoices", "catchUp", "threadProgress", "changeThreadProgress", "threadClues", "changeThreadClues", "partyCharacters", "knowLine", "ruleLookup", "threadGuesses", "ruleUpdatePick", "ruleUpdateUndo", "ruleUpdateUndoLast", "lookAlikes", "mergeLookAlikes", "lookAlikesApart", "undoLookAlikes", "heardQuestions", "heardPick", "heardKeep", "heardType", "packUpdateUndoLast", "packUpdatePick", "packUpdateUndo", "joinChoices", "askJoinChoices", "joinChoose", "plotThreads", "changePlotThreadState", "addPlotThreadInvolved", "addPlotThread", "setPlotThreadDue", "addPlotThreadParty", "linkPlotThreadEvent", "plotThreadLedTo", "leaveQuestions", "answerLeave", "revealQuestions", "answerReveal", "changeRouteLength", "deedQuestions", "answerDeed", "continuityHits", "askContinuity", "answerContinuity"] as const satisfies readonly (keyof AccountApi)[];
+export const CAMPAIGN_METHODS = ["transcriptCampaigns", "transcriptSessions", "transcript", "transcriptFile", "transcriptScript", "scriptOffer", "makeScript", "transcriptStretch", "transcriptPutBack", "transcriptLeaveOut", "sessionNotesList", "sessionNotes", "pictures", "pictureAction", "pictureActionLook", "setCampaignSetting", "campaignOptionalRules", "campaignGameMasters", "campaignSheets", "chooseSheet", "sheetAnswer", "fixTranscriptLine", "fixAnswer", "campaignGameMasterCandidates", "campaignSettingAnswer", "calendar", "calendarPreview", "saveCalendar", "calendarAnswer", "timeline", "sharedRules", "houseRuleCampaigns", "houseRules", "ruleSharing", "chooseRuleSharing", "ruleSharingAnswer", "houseRulesFile", "improvement", "setImprovement", "homebrewCampaigns", "homebrew", "homebrewFile", "campaignPage", "visitCampaign", "loreAdd", "loreRead", "waitCounts", "lorePdf", "lorePdfSend", "lorePdfCount", "lorePdfGo", "lorePdfDrop", "aiFeed", "recapStyle", "changeRecapStyle", "recapStyleAction", "campaignSpeakers", "removeSpeaker", "speakerRemoval", "saveRecapMusts", "recapMustsDefaults", "houseFile", "houseFileAdd", "ruleDecisions", "ruleUpdate", "ruleTaken", "packUpdates"] as const satisfies readonly (keyof AccountApi)[];
 
 /** A stand-in for each call of an area: the first use loads the area's file (once), and every call goes to it. */
+let adventureCalls: Promise<AdventureApi> | null = null;
+
 function lazyArea<K extends keyof AccountApi>(names: readonly K[], load: () => Promise<{ default: (h: ApiHelpers) => Record<string, unknown> }>, h: ApiHelpers): Pick<AccountApi, K> {
   let area: Promise<Record<string, unknown>> | null = null;
   return Object.fromEntries(
@@ -4463,7 +4761,12 @@ export function httpApi(
         if (error instanceof ApiError && error.kind === "signed-out") throw error;
       }
       if (got?.state === "done") return got;
-      if (got?.state === "failed") throw new ApiError(extraKinds[got.error ?? ""] ?? errorKinds[got.error ?? ""] ?? "server");
+      if (got?.state === "failed") {
+        const failure = new ApiError(extraKinds[got.error ?? ""] ?? errorKinds[got.error ?? ""] ?? "server");
+        // A refused companion keep says why, in the store's own sentence (#5348): shown as given, never edited.
+        if (failure.kind === "companion" && typeof got.why === "string" && got.why) failure.note = got.why;
+        throw failure;
+      }
       if (i < polls - 1) await new Promise((r) => setTimeout(r, NAME_POLL_MS));
     }
     throw new ApiError("still-waiting");
@@ -4500,6 +4803,8 @@ export function httpApi(
     ...lazyArea(ACCOUNT_METHODS, () => import("./api-account"), helpers),
     ...lazyArea(RECAPS_METHODS, () => import("./api-recaps"), helpers),
     ...lazyArea(NAMES_METHODS, () => import("./api-names"), helpers),
+    // The adventure's calls have no names in this first download: one door, and the file loads when it is first used.
+    adventureApi: () => (adventureCalls ??= import("./api-adventure").then((m) => m.default(helpers))),
     ...lazyArea(CAMPAIGN_METHODS, () => import("./api-campaign"), helpers),
   };
 }

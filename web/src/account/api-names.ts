@@ -9,9 +9,11 @@ import type {
   NameAnswerResult,
   IconChoice,
   ClarifyName,
+  ConnectionSaidRead,
   NameCheckList,
   NamesFixed,
   CleanupView,
+  NameOrigin,
   NamePlace,
   NameSource,
   KindOffer,
@@ -42,6 +44,7 @@ import {
   SIGNED_OUT_EVENT,
 } from "./api";
 import { countsOf, sharedOf } from "./api";
+import type { RuleCard } from "./api";
 import type { AccountApi, ApiHelpers, CharacterLanguages, ContinuityHits, DeedQuestions, HeardQuestions, LookAlikes, JoinChoices, JoinGroup, PartyRecordCharacter, WebAnswer, ThreadGuesses, HandOverQuestion, MapFeatures, MapsRead, MapsResult, NodeSummary, PartyCharacter, NodeTrait, PlotThreads, RevealProposal, SecretQuestion, StoryThreads, ThreadCard, ThreadClues, ThreadProgressThread, TraitOffer, UploadNotice, WaitingLook, WorldNotes, LeaveGroup } from "./api";
 
 /** One number from the bot's `counts` text ("shown:1", "kept:3 shown:2"), only when it is above 0: a count of 0 is not said (#3974, #3986). */
@@ -70,6 +73,19 @@ export function countOf(counts: unknown, key: string): number | undefined {
   }
   return undefined;
 }
+
+/** A character's picture icon is a path on the API's own host (#3622, core #5280: the route serves the small preview itself, so no
+ * other image host is needed): made absolute here, so the page draws it from the API like the gallery's previews. */
+export function withPictureIcons(graph: WebGraph, root: string): WebGraph {
+  return {
+    ...graph,
+    nodes: graph.nodes.map((n) =>
+      n.icon?.kind === "picture" && n.icon.url?.startsWith("/") ? { ...n, icon: { ...n.icon, url: `${root}${n.icon.url}` } } : n,
+    ),
+  };
+}
+
+const saidPath = (ref: string): string => `/me/campaigns/${encodeURIComponent(ref)}/connections/read`;
 
 export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Partial<AccountApi> {
   // The party record's door answers with {answer}; the answer is waited for like the other queued changes (#4778 a2).
@@ -113,6 +129,18 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
           `/me/campaigns/${encodeURIComponent(campaignRef)}/names`,
         )) as { names: CampaignName[] }
       ).names,
+    // Answered at once (no queue). Its codes are not_found, bad_text and too_soon (#5156); the last two are named here
+    // so the page shows them as bad-text and too-soon, whatever the shared table says.
+    ruleLookup: async (campaignRef, name) =>
+      (await call(
+        "POST",
+        `/me/campaigns/${encodeURIComponent(campaignRef)}/rule-lookup`,
+        { name },
+        false,
+        undefined,
+        false,
+        { ...errorKinds, bad_text: "bad-text", too_soon: "too-soon" },
+      )) as RuleCard,
     suggestSaidAs: async (campaignRef, nameId) =>
       (
         (await call(
@@ -183,6 +211,14 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
     },
     nameChecks: async (ref) =>
       (await call("GET", `/me/recaps/${encodeURIComponent(ref)}/names-to-check`)) as NameCheckList,
+    saidSend: async (ref, input) => (await call("POST", saidPath(ref), input)) as { answer: string },
+    saidRead: async (ref, answer) => (await call("GET", `${saidPath(ref)}/${encodeURIComponent(answer)}`)) as ConnectionSaidRead,
+    saidUse: async (ref, answer, use) => {
+      await call("POST", `${saidPath(ref)}/${encodeURIComponent(answer)}/use`, use);
+    },
+    saidUndo: async (ref, answer) => {
+      await call("POST", `${saidPath(ref)}/${encodeURIComponent(answer)}/undo`);
+    },
     // One name on its own page (#3604): the same address as its answer, read with GET; the core door comes with #3596/#3602.
     clarifyName: async (ref, id) =>
       (await call("GET", `/me/recaps/${encodeURIComponent(ref)}/names-to-check/${encodeURIComponent(id)}`)) as ClarifyName,
@@ -230,7 +266,7 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
     },
     graphCleanup: async (ref) => (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web/cleanup`)) as CleanupView,
     cleanupPlaces: async (ref, id) =>
-      (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web/cleanup/${encodeURIComponent(id)}/places`)) as { places: NamePlace[]; morePlaces: number },
+      (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web/cleanup/${encodeURIComponent(id)}/places`)) as { places: NamePlace[]; morePlaces: number; origins?: NameOrigin[] },
     nameSources: async (ref) =>
       ((await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/name-sources`)) as { sources: NameSource[] }).sources,
     nameMatches: async (ref) =>
@@ -377,13 +413,13 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
       if (q.seeAs) {
         // The web as one character (or the party) knows it (#2999): the same shape, plus whose it is.
         params.set("viewer", q.seeAs);
-        return (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web/see-as?${params.toString()}`)) as WebGraph;
+        return withPictureIcons((await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web/see-as?${params.toString()}`)) as WebGraph, root);
       }
       if (q.view) params.set("view", q.view);
-      return (await call(
-        "GET",
-        `/me/campaigns/${encodeURIComponent(ref)}/web?${params.toString()}`,
-      )) as WebGraph;
+      return withPictureIcons(
+        (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web?${params.toString()}`)) as WebGraph,
+        root,
+      );
     },
     webVersion: async (ref) =>
       (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web/version`)) as { version: number },
@@ -404,10 +440,11 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
       ((await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web/find?view=${q.view ?? ""}&q=${encodeURIComponent(q.q)}`)) as { names: { id: string; name: string; kind: string }[] }).names,
     webNodeSummary: async (ref, id, peek) =>
       (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web/nodes/${encodeURIComponent(id)}/summary${peek ? "?peek=1" : ""}`)) as NodeSummary,
-    confirmKinds: async (ref, upload, kinds) => {
+    // Add all under an upload, or (`source` "import", #5276) under an import: the same press, the id under its own key.
+    confirmKinds: async (ref, upload, kinds, source = "upload") => {
       const queued = (await call("POST", `/me/campaigns/${encodeURIComponent(ref)}/all-names-confirm`, {
         action: "confirm-kinds",
-        upload,
+        ...(source === "import" ? { import: upload } : { upload }),
         kinds,
       })) as { answer: string };
       if (!queued?.answer) throw new ApiError("server");
@@ -575,8 +612,12 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
     },
     // The connection edits are queued too (202 {answer}); this waits for the edge as it now stands.
     // The icon choice is instant: the door answers with what it was and what it is now (#3621).
-    setPcIcon: async (ref, entityId, choice) =>
-      (await call("POST", `/me/campaigns/${encodeURIComponent(ref)}/pc-icons/${encodeURIComponent(entityId)}`, { choice })) as { previous: IconChoice; now: IconChoice },
+    setPcIcon: async (ref, entityId, choice, picture) =>
+      (await call("POST", `/me/campaigns/${encodeURIComponent(ref)}/pc-icons/${encodeURIComponent(entityId)}`, { choice, ...(picture !== undefined ? { picture } : {}) })) as {
+        previous: IconChoice;
+        now: IconChoice;
+        previousPicture?: number | null;
+      },
     worldNotes: async (ref) => (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/world-notes`)) as WorldNotes,
     // The quest sheet of a kept story thread (#4547): read only, DM only (the door answers anyone else with nothing).
     // Queued for the bot like the other website presses (202 {answer}); this waits for it and gives back the batch for Undo (#4562).
@@ -841,6 +882,9 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
     // The party's player characters for the "Some know" picker (#4680 part 1): DM only; the door answers anyone else with nothing.
     partyCharacters: async (ref) =>
       ((await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/party-characters`)) as { characters: PartyCharacter[] }).characters,
+    // The line a pick of "Some know" will say, before it is made (#5332, core #5338). Answered at once; nothing is kept.
+    knowLine: async (ref, pick) =>
+      (await call("POST", `/me/campaigns/${encodeURIComponent(ref)}/know-line`, pick)) as { line: string },
     // Queued for the bot (202 {answer}); this waits for it and gives back the batch of a make, for Undo (#4598).
     answerSecret: async (ref, change) => {
       const base = `/me/campaigns/${encodeURIComponent(ref)}`;

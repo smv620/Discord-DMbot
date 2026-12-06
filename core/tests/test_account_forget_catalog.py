@@ -112,7 +112,9 @@ NAME_TRANSCRIPTS: Rules = {  # speakers' names: the owner's call with the transc
     "import_speakers": ("label",),
 }
 NAME_NOT_A_PERSON: Rules = {  # a name of something else, with the reason
+    "web_connection_reads": ("who_kind", "use_who"),  # fixed words: everyone, dm, some, keep
     "adventure_documents": ("file_name",),  # an uploaded file's name
+    "web_adventure_gives": ("file_name",),  # the same file's name, while it waits (a day at most)
     "campaigns": ("name", "name_key"),  # the campaign's own name
     "homebrew_entries": ("name", "name_key"),  # the rule's name
     "house_rules": ("source_name",),  # where a rule comes from (a book)
@@ -156,10 +158,19 @@ class EveryPersonColumnHasARule(DatabaseTest):
         part_g = import_module("dmbot.migrations.0494_forget_own_records")
         part_h = import_module("dmbot.migrations.0495_forget_recap_approval")
         part_i = import_module("dmbot.migrations.0497_forget_membership")
+        part_j = import_module("dmbot.migrations.0633_forget_connection_reads")
+        part_k = import_module("dmbot.migrations.0640_forget_adventure_removals")
+        part_l = import_module("dmbot.migrations.0642_forget_adventure_gives")
+        part_m = import_module("dmbot.migrations.0644_forget_adventure_reads")
+        part_n = import_module("dmbot.migrations.0646_forget_adventure_guides")
+        part_o = import_module("dmbot.migrations.0648_forget_adventure_matches")
+        part_p = import_module("dmbot.migrations.0655_forget_calendar_saves")
         done = {
             *part_a.DELETED, *part_a.ZEROED, *part_b.ZEROED, *part_c.DELETED, *part_d.ZEROED,
             *part_e.DELETED, *part_f.ZEROED, *part_g.DELETED, *part_g.ZEROED, *part_g.MOVES,
-            *part_h.ZEROED, *part_i.DELETED, *part_i.ZEROED,
+            *part_h.ZEROED, *part_i.DELETED, *part_i.ZEROED, *part_j.DELETED,
+            *part_k.DELETED, *part_l.DELETED, *part_m.DELETED,
+            *part_n.DELETED, *part_o.DELETED, *part_p.DELETED,
         }  # fmt: skip
         deleted_tables = {
             t
@@ -169,6 +180,13 @@ class EveryPersonColumnHasARule(DatabaseTest):
                 *part_e.DELETED,
                 *part_g.DELETED,
                 *part_i.DELETED,
+                *part_j.DELETED,
+                *part_k.DELETED,
+                *part_l.DELETED,
+                *part_m.DELETED,
+                *part_n.DELETED,
+                *part_o.DELETED,
+                *part_p.DELETED,
             )
         }
         async with self.db.unscoped() as conn:
