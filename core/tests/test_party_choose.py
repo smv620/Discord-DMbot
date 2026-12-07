@@ -112,7 +112,7 @@ class LetMeChoose(Party):
     async def test_a_pick_carries_the_session_it_was_pressed_in(self) -> None:
         """#5412: a catch-up is learned when it is pressed, not when Cara joined."""
         self.now = 30_000
-        await self.played(25_000, None)
+        await self.played(25_000, 26_000)
         await self.memory.join_choose(GUILD, self.c, self.group, session_at=5_000)
         async with self.db.guild(GUILD) as conn:
             cur = await conn.execute(

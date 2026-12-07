@@ -149,12 +149,18 @@ class TheQuestion(Party):
         self.assertEqual(len({s.group_id for s in sent}), 1)
 
     async def test_what_the_party_knows_is_dated_to_the_join_not_the_answer(self) -> None:
-        """#5412 (Supervisor's review of #5414): Cara joins in one session, the DM answers after
-        the next one starts, and what she is given carries the session she joined in."""
-        await self.played(9_000, None)  # (the session Cara joins in)
+        """#5412 (Supervisor's review of #5414): Cara joins during one session, the DM answers
+        only after a later one, and what she is given carries the session she joined in. (Join
+        questions are sent outside play only, so each session here has ended before the answer.)"""
+        sid = await self.sessions.open_session(GUILD, self.c, 9_000)  # (the session Cara joins in)
+        async with self.db.guild(GUILD) as conn:
+            await conn.execute(
+                "UPDATE transcript_sessions SET line_count = 3 WHERE id = %s", (sid,)
+            )
         cara = await self.pc("Cara", CARA)
+        await self.sessions.end_session(GUILD, sid, 11_000)
+        await self.played(25_000, 26_000)  # (a later session, before the DM answers)
         self.now = 30_000
-        await self.played(25_000, None)  # (a later session: the DM answers during it)
         [q] = await self.memory.join_questions_to_send(GUILD, self.c)
         assert q.group_id is not None
         await self.memory.join_answer_party(GUILD, self.c, q.group_id)
