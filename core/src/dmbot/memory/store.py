@@ -11287,7 +11287,13 @@ def _is_a_length_change(rows: list[dict[str, Any]]) -> bool:
     return bool(changed_keys) and all(k.startswith("length_") for k in changed_keys)
 
 
-_WHEN_KEYS = ("when_", "detail", "to_session_at", "end_reason")
+_WHEN_KEYS = (
+    "when_",
+    "from_game_time",
+    "detail",
+    "to_session_at",
+    "end_reason",
+)  # (Change when also writes the known day, #5429)
 
 
 def _visit_when_change(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
