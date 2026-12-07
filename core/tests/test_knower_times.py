@@ -35,6 +35,13 @@ class TheFold(unittest.TestCase):
         self.assertEqual(knowers._earlier(told, table), table)
         self.assertEqual(knowers._earlier(table, told), table)
 
+    def test_a_pair_is_never_split_between_two_moments(self) -> None:
+        """A session with no clock and an earlier session with one: the earlier pair, whole."""
+        no_clock = {"learned_session_at": 300, "learned_game_time": None}
+        earlier = {"learned_session_at": 200, "learned_game_time": 9_000}
+        self.assertEqual(knowers._earlier(no_clock, earlier), earlier)
+        self.assertEqual(knowers._earlier(earlier, no_clock), earlier)
+
     def test_the_columns(self) -> None:
         self.assertEqual(
             knowers.Learned(SESSION, 60).columns(),
@@ -147,6 +154,14 @@ class OwnTimes(Helpers):
             {(r["learned_session_at"], r["learned_game_time"]) for r in copy["memory_knowers"]},
             {(None, None)},
         )
+
+    async def test_a_merge_keeps_the_earlier_of_two_characters_times(self) -> None:
+        tran = await self.add("Tran", type="character", role="npc", status=CONFIRMED)
+        clyde = await self.add("Clyde", type="character", role="npc", status=CONFIRMED)
+        await self.learn(tran, (SESSION + 500, ["1"]))
+        await self.learn(clyde, (SESSION, ["1"]))
+        await self.memory.merge(GUILD_A, self.c, tran, clyde, source="dm", dm_said_same=True)
+        self.assertEqual(await self.times(tran), (SESSION, None))
 
     async def test_undo_takes_the_row_and_its_time_back(self) -> None:
         done = await self.memory.learn_statement(

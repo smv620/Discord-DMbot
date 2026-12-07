@@ -319,7 +319,7 @@ async def set_statement_knowers(
                 {"id": new_id(), "perspective_id": view_id, "about_entity_id": None,
                  "state_id": None, "relation_id": None, "alias_id": None,
                  column: statement_id, "created_at": w.now, "confidence": sure[entity_id],
-                 "backstory_of": marks.get(view_id)},
+                 **marks.get(view_id, {})},
             )  # fmt: skip
         elif have[view_id]["confidence"] != sure[entity_id]:
             await w.update(KNOWERS, have[view_id]["id"], {"confidence": sure[entity_id]})
@@ -448,8 +448,8 @@ async def learn(
         await w.insert(
             KNOWERS,
             _row(column, statement_id, view, w.now)
-            | {"backstory_of": marks.get(view)}
-            | (when or AS_THE_FACT).columns(),
+            | marks.get(view, {})  # (a row a hide put to sleep: its marks and time, #5412)
+            | (when.columns() if when is not None else {}),
         )
         changed = True
     elif have[0]["confidence"] < KNOWN:
@@ -738,7 +738,7 @@ async def _follow_player_list(
         if view_id not in have:
             await w.insert(
                 KNOWERS,
-                _row(column, statement_id, view_id, w.now) | {"backstory_of": marks.get(view_id)},
+                _row(column, statement_id, view_id, w.now) | marks.get(view_id, {}),
             )
         elif (
             listed is not None
@@ -1160,25 +1160,39 @@ async def fold_knowers(
         held = seen.get(k)
         if held is not None and not _stronger(row, held):
             await w.delete(KNOWERS, row["id"])
-            await w.update(KNOWERS, held["id"], _earlier(held, row))  # (known since, #5412)
+            earlier = _earlier(held, row)  # (known since the earlier of the two, #5412)
+            await w.update(KNOWERS, held["id"], earlier)
+            held.update(earlier)  # (a third row meeting this key compares with what's written)
             continue
         if held is not None:  # (the moving row is the stronger: it stays, the weaker goes, #4524)
             await w.delete(KNOWERS, held["id"])
             moved = moved | _earlier(row, held)
-        seen[k] = row
+        seen[k] = row | {c: moved[c] for c in LEARNED_COLUMNS if c in moved}
         await w.update(KNOWERS, row["id"], moved)
     await rehome_hidden_by(w, keep_id, gone_id, rows)
 
 
 def _earlier(row: Mapping[str, Any], other: Mapping[str, Any]) -> dict[str, Any]:
     """The time a kept row carries when two rows of one character meet in a fold (#5412): the
-    earlier moment, since knowing it once means knowing it from then. Empty is "with the table",
-    the earliest of all; otherwise each column's smaller value."""
-    out: dict[str, Any] = {}
-    for column in LEARNED_COLUMNS:
-        mine, theirs = row.get(column), other.get(column)
-        out[column] = None if mine is None or theirs is None else min(int(mine), int(theirs))
-    return out
+    earlier moment, since knowing it once means knowing it from then. Both columns empty is "with
+    the table", the earliest of all. Otherwise the earlier row's pair, whole (by session, then game
+    minute; a column not known sorts last), so a session is never paired with another moment's
+    minute (the reviewer)."""
+
+    def pair(r: Mapping[str, Any]) -> dict[str, Any]:
+        return {c: r.get(c) for c in LEARNED_COLUMNS}
+
+    def moment(r: Mapping[str, Any]) -> tuple[float, float]:
+        session, minute = (r.get(c) for c in LEARNED_COLUMNS)
+        return (
+            float("inf") if session is None else float(session),
+            float("inf") if minute is None else float(minute),
+        )
+
+    for r in (row, other):
+        if all(r.get(c) is None for c in LEARNED_COLUMNS):
+            return pair(r)
+    return pair(row if moment(row) <= moment(other) else other)
 
 
 def _stronger(row: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
@@ -1205,13 +1219,15 @@ async def move_rows(w: Changes, column: str, old_id: str, new_id: str, *, asleep
         held = have.get(row["perspective_id"])
         if held is not None and not _stronger(row, held):
             await w.delete(KNOWERS, row["id"])
-            await w.update(KNOWERS, held["id"], _earlier(held, row))  # (known since, #5412)
+            earlier = _earlier(held, row)  # (known since the earlier of the two, #5412)
+            await w.update(KNOWERS, held["id"], earlier)
+            held.update(earlier)
             continue
         moved: dict[str, Any] = {column: new_id}
         if held is not None:  # (the folded row is the stronger: it stays, the weaker goes, #4524)
             await w.delete(KNOWERS, held["id"])
             moved |= _earlier(row, held)
-        have[row["perspective_id"]] = row
+        have[row["perspective_id"]] = row | moved
         if asleep and held is None:  # (asleep until the DM answers `asleep`, a 🤫 question)
             moved["hidden_by"] = _joined(row["hidden_by"], [asleep])
         await w.update(KNOWERS, row["id"], moved)
@@ -1331,7 +1347,10 @@ async def learned_now(w: Changes, character_id: str) -> Learned:
 
     cur = await w.conn.execute(
         "SELECT max(started_at) AS at FROM transcript_sessions"
-        " WHERE guild_id = %s AND campaign_id = %s AND started_at <= %s",
+        " WHERE guild_id = %s AND campaign_id = %s AND started_at <= %s"
+        # (an empty test join is no session, as `party_record.first_session_start` counts; the
+        # session live now counts before its first line)
+        " AND (line_count > 0 OR ended_at IS NULL)",
         (*w.ids, w.now),
     )
     row = await cur.fetchone()
@@ -1351,15 +1370,15 @@ def _row(column: str, statement_id: str, view_id: str, now: int) -> dict[str, An
 
 async def _drop_asleep(
     w: Changes, column: str, statement_id: str, views: Collection[str] | None = None
-) -> dict[str, str]:
+) -> dict[str, dict[str, Any]]:
     """The DM names who knows a statement: the rows a hide put to sleep for it are final now, the
     DM's list replaces them (they go, Undo brings them back), and a hide's 0.0 belief in a
     connection becomes the DM's own, so nothing the hide marked comes back over what the DM said
     (#3082). A (statement, point of view) is one thing: the row and the belief change together.
-    `views`: only these points of view (one character learning it, `learn`), else all. Returns the
-    marks of the rows it dropped (point of view → whose backstory, #4795), so a row written again
-    for the same point of view keeps it: a list saved over a hidden backstory row never unmarks
-    it."""
+    `views`: only these points of view (one character learning it, `learn`), else all. Returns what
+    the rows it dropped carried (point of view → whose backstory, #4795, and when that character
+    learned it, #5412), so a row written again for the same point of view keeps it: a list saved
+    over a hidden backstory row never unmarks it, nor makes a late learner's row the table's."""
     asleep = await w.select(
         KNOWERS,
         f" AND {column} = %s AND cardinality(hidden_by) > 0"
@@ -1370,7 +1389,11 @@ async def _drop_asleep(
     if not asleep:
         return {}
     kept_marks = {
-        str(r["perspective_id"]): str(r["backstory_of"]) for r in asleep if r["backstory_of"]
+        str(r["perspective_id"]): {
+            "backstory_of": str(r["backstory_of"]) if r["backstory_of"] else None,
+            **{c: r[c] for c in LEARNED_COLUMNS},
+        }
+        for r in asleep
     }
     await w.delete_where_in(KNOWERS, "id", [r["id"] for r in asleep])
     if column != "relation_id":
