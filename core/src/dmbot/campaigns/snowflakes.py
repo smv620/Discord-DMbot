@@ -33,6 +33,7 @@ ID_KEYS = frozenset(
     {
         "user_id", "guild", "speakers", "speaker_ids", "played_by", "imported_by", "decided_by",
         "topic_by", "player_id",
+        "description_speakers",  # (who said a description's words, #5333)
     }
 )  # fmt: skip
 # (BIGINT columns of those tables that hold no Discord id: counters and scope.)

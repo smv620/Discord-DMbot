@@ -156,6 +156,8 @@ STORE = {
     + ": a claim whose connection an Undo took back is asked again (#4636)",
     "_reopen_moved": "writes: a link putting a place inside another reopens a moved tie (slice 5)",
     "confirm_assumed": "writes: the DM's ✅ That's right clears the assumed mark (#4173 slice 3)",
+    "set_visit_when": CONFIRMED_ONLY
+    + ": the DM's day on one confirmed visit, then its mover's order (#5407)",
     "set_statement_knowers": DM_ONLY + ": the DM's who-knows list clears the assumed mark",
     "_guess_place_goes": DM_ONLY + ": a made place for a setting guess the DM replaced goes only "
     "if nothing points at it (#4299, #4291)",

@@ -61,6 +61,7 @@ from dmbot.memory import (
     who_step,
     world_reveal,
 )
+from dmbot.memory import description_from as dfrom
 from dmbot.memory import reputation_words as feeling_words
 from dmbot.memory import spellings as place_spellings_mod
 from dmbot.memory import trait_offers as trait_offers_mod
@@ -2869,10 +2870,13 @@ async def store(
             trace_note.note(item.name, trace_note.STORE_REFUSED)
             continue
         note = f'{BACKGROUND}: "{item.quote}"' if item.quote else BACKGROUND
+        # (where the note's words came from, #5333: the quote is the DM's own lore, as its kept
+        # connections say (`record_link_source`); the bare word is DMbot's, of unknown source)
+        note_from = dfrom.uploaded(UPLOAD_OWN_WRITING) if item.quote else None
         if notes and name_key(item.name) in notes:  # (its own note: read from a picture, #4003)
-            note = notes[name_key(item.name)]
+            note, note_from = notes[name_key(item.name)], dfrom.PICTURED
         if len(note) > DESCRIPTION_MAX:
-            note = BACKGROUND  # a long quote goes, the name stays
+            note, note_from = BACKGROUND, None  # a long quote goes, the name stays
         known = name_key(item.name) in world
         if known and fold_secret:  # the DM said all of it is known: a disguise is just a name
             item = replace(item, also=tuple(dict.fromkeys((*item.also, *item.secret))), secret=())
@@ -2884,6 +2888,7 @@ async def store(
                 others=item.also,
                 secrets=item.secret,
                 note=note,
+                note_from=note_from,
                 # (a name the choice calls known is stored not held back; the list follows when the
                 # DM confirms it, at the hook's 1.0: only a connection's certainty is lowered for
                 # a smart guess, #2959)

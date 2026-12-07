@@ -82,7 +82,9 @@ class TheTrigger(DatabaseTest):
     async def _reader_rewrite(self, entity: str) -> int:
         """A reader (not the DM) updates the entry: DMbot rewriting its own work."""
         async with self.memory._write(GUILD, self.campaign.id, "extractor") as w:
-            await w.update(ENTITIES, entity, {"description": "seen again"})
+            await w.update(
+                ENTITIES, entity, {"description": "seen again", "description_from": "dm"}
+            )
         assert w.batch is not None
         return w.batch
 

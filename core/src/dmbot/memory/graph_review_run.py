@@ -25,6 +25,7 @@ from typing import Any, Protocol
 from psycopg.types.json import Jsonb
 
 from dmbot import lineage
+from dmbot.memory import description_from as dfrom
 from dmbot.memory import graph_review as gr
 from dmbot.memory.scene_step import parse_ref
 from dmbot.memory.store import MemoryStore
@@ -173,7 +174,9 @@ class GraphReviews:
         async with self._memory._read(guild_id, campaign_id, snapshot=True) as scope:
             cur = await scope.conn.execute(
                 "SELECT id, name, type, description, status, merged_into, unnamed,"
-                " made_by_commit FROM memory_entities WHERE guild_id = %s AND campaign_id = %s"
+                " made_by_commit, description_from, description_upload_kind,"
+                " description_speakers FROM memory_entities WHERE guild_id = %s"
+                " AND campaign_id = %s"
                 " AND id = ANY(%s::text[])",
                 (*scope.ids, ids),
             )
@@ -217,7 +220,7 @@ class GraphReviews:
                 eid, str(e["name"]), str(e["type"]), str(e["description"] or ""),
                 scenes.get(eid, ""), tuple(await self._lines(guild_id, campaign_id, eid, agreed)),
                 lore=tuple(held)[:6], made_by=e["made_by_commit"],
-                lore_kinds=tuple(held.values())[:6],
+                lore_kinds=tuple(held.values())[:6], description_from=dfrom.of_row(e),
             )  # fmt: skip
         out: list[gr.Fix] = []
         seen: set[tuple[str, str]] = set()
@@ -308,8 +311,11 @@ class GraphReviews:
         verdicts = list(verdicts)
         still = await self._people(guild_id) if any(v.in_story for v in verdicts) else set()
         for v in verdicts:  # (someone may have stopped during the call: their quotes go)
-            if v.in_story and not v.speaker_ids <= still:
+            # (a description's speakers too, #5333: their words are a quote of them)
+            if v.in_story and not (v.speaker_ids | set(v.description_speakers)) <= still:
                 v.in_story, v.quote, v.speaker_ids, v.sources = False, "", set(), ()
+                v.description_from, v.description_upload_kind = None, None
+                v.description_speakers = ()
         missed = [v for v in verdicts if v.in_story]
         now = int(self._clock())
         async with self._db.guild(guild_id) as conn:
@@ -346,7 +352,8 @@ class GraphReviews:
                 (
                     guild_id, campaign_id, uuid.uuid4().hex, now, len(verdicts), len(missed),
                     text,
-                    sorted({u for v in missed for u in v.speaker_ids}),
+                    # (with a quoted description's speakers, #5333, so their stop takes it too)
+                    sorted({u for v in missed for u in (*v.speaker_ids, *v.description_speakers)}),
                     commit, gr.PROMPT_VERSION,
                     str(getattr(self._ai, "model", "") or "unknown")[:80],
                     # (the same missed fixes as `report`, from one `_shown`, as structure for the

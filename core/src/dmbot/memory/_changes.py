@@ -14,6 +14,7 @@ from psycopg import errors, sql
 from psycopg.types.json import Jsonb
 
 from dmbot.db import Conn
+from dmbot.memory import description_from as dfrom
 from dmbot.memory import merge_restore
 from dmbot.memory.models import THREAD_TYPES, MemoryRuleError, TooLateToUndo, new_id
 from dmbot.memory.ontology import MIGRATED_KINDS, god_is_an_npc
@@ -106,6 +107,9 @@ ENTITIES = Table(
         "length_approx",
         "length_from",
         "described",
+        "description_from",  # where the description's words came from (#5333)
+        "description_upload_kind",
+        "description_speakers",
     ),
     # a clue's switch (#1649), the party, "players don't know this one yet" (#2321); a row written
     # now is after the pronoun gate (#2358)
@@ -134,6 +138,10 @@ ENTITIES = Table(
         "length_unit": None,
         "length_approx": False,
         "length_from": None,
+        # where the description's words came from (#5333): unknown until a writer says
+        "description_from": None,
+        "description_upload_kind": None,
+        "description_speakers": None,
     },
 )
 # What a being or thing is now, with the history of what it was (#1267): one current row for
@@ -692,6 +700,7 @@ class Changes(Scope):
         raise MemoryRuleError(DM_ONLY_TIE)
 
     async def insert(self, table: Table, row: dict[str, Any]) -> dict[str, Any]:
+        row = _description_marked(table, row)
         await self._dm_only_check(table, row)
         cols = ("guild_id", "campaign_id", *table.columns)
         query = sql.SQL("INSERT INTO {} ({}) VALUES ({}) RETURNING {}").format(
@@ -716,6 +725,7 @@ class Changes(Scope):
         unknown = set(changes) - set(table.columns)
         if unknown:
             raise ValueError(f"Not a column of {table.name}: {sorted(unknown)}")
+        changes = _description_marked(table, changes)
         before = await self.get(table, row_id)
         if before is None:
             raise MemoryRuleError(NOT_FOUND)
@@ -852,6 +862,7 @@ class Changes(Scope):
         (#253). Every row needs its own key. Returns the rows as written, in order."""
         if not rows:
             return []
+        rows = [_description_marked(table, row) for row in rows]
         cols = sql.SQL(", ").join(sql.Identifier(c) for c in table.columns)
         cur = await self.conn.execute(
             sql.SQL(
@@ -940,6 +951,7 @@ class Changes(Scope):
         values are left alone and not logged. Returns the rows after, in key order."""
         if not rows:
             return []
+        rows = {key: _description_marked(table, row) for key, row in rows.items()}
         if table.name in _GUARDED:  # (public never becomes secret by itself, #4524)
             rows = await self._held_rows(table, rows)
         columns = sorted({c for changes in rows.values() for c in changes})
@@ -1213,6 +1225,9 @@ _ADDED_LATER: dict[str, dict[str, Any]] = {
         "length_unit": None,
         "length_approx": False,
         "length_from": None,
+        "description_from": None,  # nobody recorded where a description came from before #5333
+        "description_upload_kind": None,
+        "description_speakers": None,
     },
     # nothing was pinned before the pin (#2447); nothing slept before a hide could put it to sleep
     # (#3082), so an Undo across the migration still finds the row as the batch left it
@@ -1227,6 +1242,21 @@ _ADDED_LATER: dict[str, dict[str, Any]] = {
         "from_set": None,
     },
 }  # fmt: skip
+
+
+def _description_marked(table: Table, row: dict[str, Any]) -> dict[str, Any]:
+    """An entry's description is written with where its words came from (#5333): a write that
+    sets words must name the mark (`description_from.columns`, None for unknown), so a new writer
+    can't forget it; a write that empties it clears the mark, since no words have no source."""
+    if table is not ENTITIES or "description" not in row:
+        return row
+    if not str(row["description"] or "").strip():
+        return {**row, **dict.fromkeys(dfrom.COLUMNS)}
+    if "description_from" not in row:
+        raise ValueError("a description is written with where its words came from (#5333)")
+    # (the mark is written whole: a kind or speakers left from the words before would not be these
+    # words', and the database refuses speakers on any mark but a session's)
+    return {**dict.fromkeys(dfrom.COLUMNS), **row}
 
 
 def _filled(table: Table, snapshot: Any) -> Any:
