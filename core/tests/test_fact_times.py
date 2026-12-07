@@ -193,6 +193,61 @@ class LearnedTime(ConfirmedMemoryTest):
                    if r.id == done.claim.fact_id]  # fmt: skip
         self.assertIsNone(kept.learned_game_time)
 
+    async def filed(self, *lines: str) -> Any:
+        """A waiting visit, as filed (#5424)."""
+        await self.claims.propose(
+            GUILD_A, self.c, [said("Bram", "is in", "Veldmoor", "dm_said", *lines)],
+            {"1": 7, "2": 8, "3": 7}, opted_in={7, 8}, prompt_version="p1", model="m1",
+            session_started_at=500,
+        )  # fmt: skip
+        (waiting,) = await self.claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
+        return waiting
+
+    async def test_a_waiting_visit_stores_the_minute_visit_times_gives(self) -> None:
+        await self.clock_row(100, None, DAY_5)
+        waiting = await self.filed("1")
+        self.assertEqual(waiting.learned_game_time, DAY_5)
+        times = await self.claims.visit_times(GUILD_A, self.c, [waiting])
+        self.assertEqual(times[waiting.id][0], "Day 5")
+
+    async def test_with_no_clock_or_from_an_import_none_is_stored(self) -> None:
+        self.assertIsNone((await self.filed("1")).learned_game_time)
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute("DELETE FROM memory_claims WHERE guild_id = %s", (GUILD_A,))
+            await conn.execute(
+                "INSERT INTO session_imports (guild_id, campaign_id, session_id, import_id,"
+                " file_name, imported_by, imported_at) VALUES (%s, %s, 's500', %s, 'a.txt', 7, 1)",
+                (GUILD_A, self.c, new_id()),
+            )
+        await self.clock_row(100, None, DAY_5)
+        self.assertIsNone((await self.filed("1")).learned_game_time)
+
+    async def test_visit_times_prefers_the_stored_minute(self) -> None:
+        await self.clock_row(100, None, DAY_5)
+        waiting = await self.filed("1")
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute(
+                "UPDATE memory_claims SET learned_game_time = %s WHERE id = %s",
+                (DAY_7, waiting.id),
+            )
+        (again,) = await self.claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
+        times = await self.claims.visit_times(GUILD_A, self.c, [again])
+        self.assertEqual(times[again.id][0], "Day 7")
+
+    async def test_a_line_taken_back_clears_it_and_it_is_worked_out_again(self) -> None:
+        from dmbot.memory import evidence
+
+        await self.clock_row(100, None, DAY_5)
+        await self.clock_row(600, None, DAY_7)  # (after line 1, before line 3)
+        waiting = await self.filed("3", "1")
+        self.assertEqual(waiting.learned_game_time, DAY_5)
+        async with self.db.guild(GUILD_A) as conn:
+            await evidence.scrub_claim_lines(conn, GUILD_A, refs=["1"])
+        (again,) = await self.claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
+        self.assertIsNone(again.learned_game_time)
+        times = await self.claims.visit_times(GUILD_A, self.c, [again])
+        self.assertEqual(times[again.id][0], "Day 7")  # (line 3 is the first left)
+
     async def split_with_wren(self, at: int) -> None:
         """Wren, played by 7, in group 1 from `at` on, group 1's clock at Day 7; together before,
         at Day 5. Speaker 8 plays nobody."""

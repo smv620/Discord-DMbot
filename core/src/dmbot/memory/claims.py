@@ -272,6 +272,8 @@ class Claim:
     # When it happened, as the reader said it (#5398): the lines' own words, or seen
     when_said: str = ""
     when_seen: bool = False
+    # A visit's game minute the table learned it, stored at filing (#5424); None: work it out.
+    learned_game_time: int | None = None
 
 
 def claim_of(r: Mapping[str, Any]) -> Claim:
@@ -282,7 +284,7 @@ def claim_of(r: Mapping[str, Any]) -> Claim:
         tuple(r["lines"]), tuple(r["speaker_ids"]), r["source"], r["prompt_version"], r["model"],
         r["status"], r["reason"], r["session_started_at"], r["created_at"], r["decided_at"],
         r["fact_id"], r.get("reading"), r.get("subject_picked"), r.get("object_picked"), note,
-        str(r.get("when_said") or ""), bool(r.get("when_seen")),
+        str(r.get("when_said") or ""), bool(r.get("when_seen")), r.get("learned_game_time"),
     )  # fmt: skip
 
 
@@ -1668,6 +1670,17 @@ class ClaimStore:
                         status=CLAIM_DROPPED if reason else CLAIM_PROPOSED, reason=reason,
                     )
                 )  # fmt: skip
+            for row in rows:
+                # A waiting visit keeps when the table learned it (#5424), so the website can word
+                # it without the clock history; the same value `visit_times` worked out before.
+                if (
+                    row["status"] == CLAIM_PROPOSED
+                    and row["object"]
+                    and place_words.is_visit(row["relationship"])
+                ):
+                    row["learned_game_time"] = await learned_at(
+                        w, row["session_started_at"], row["lines"]
+                    )
             await w.insert_many(CLAIMS, rows)
             pile = people_held - described_taken + described_held
             if pile or described_taken:
@@ -1868,6 +1881,7 @@ class ClaimStore:
                         "lines": [],
                         "speaker_ids": [],
                         "reading": None,  # the clue, the act and the character it named go too
+                        "learned_game_time": None,  # (read from those lines, #5424)
                     },
                 )
             return len(stale)
@@ -2027,7 +2041,10 @@ class ClaimStore:
         async with self._store._read(guild_id, campaign_id) as scope:
             calendar = await ClockStore._read_calendar(scope.conn, guild_id, campaign_id)
             for c in visits:
-                learned = await learned_at(scope, c.session_started_at, c.lines)
+                # (stored at filing, #5424; worked out for a row from before, as Discord did)
+                learned = c.learned_game_time
+                if learned is None:
+                    learned = await learned_at(scope, c.session_started_at, c.lines)
                 happened: place_words.Happened | None = None
                 if c.when_said and not c.when_seen:
                     got = when_words.read_when(c.when_said, learned, calendar)
@@ -2733,6 +2750,8 @@ class ClaimStore:
             object_kind = who[1] if from_object else other[1]
             # when the table learned it, from the clock at its first line (#5362): a visit only, the
             # same test the store keeps it by, so the clock is read for nothing else
+            # (worked out again from the lines as they are now, not the number stored at filing,
+            # #5424: the same value unless a line was taken back since, which then isn't known)
             learned = (
                 await learned_at(w, claim.session_started_at, claim.lines)
                 if whereabouts.is_visit(term.key, detail, subject_kind, object_kind)

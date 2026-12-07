@@ -1027,6 +1027,7 @@ def _with_definition_fields(rows: list[Any]) -> list[Any]:
                 "object_picked": None,
                 "when_said": "",  # (from before #5362: the reader gave no time)
                 "when_seen": False,
+                "learned_game_time": None,  # (from before #5424: worked out when read)
                 **raw,
             }  # (older files)
         elif isinstance(raw, dict) and raw.get("table") == "alias":

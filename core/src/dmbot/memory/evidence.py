@@ -310,8 +310,11 @@ async def scrub_claim_lines(
     for i in range(0, len(ordered), 1000):
         batch = ordered[i : i + 1000]
         cur = await conn.execute(
+            # (a waiting visit's stored learned time was read from its first line: it is worked
+            # out again from the lines left, #5424)
             "UPDATE memory_claims SET lines = ARRAY("
-            "  SELECT x FROM unnest(lines) AS x WHERE NOT (x = ANY(%s)))"
+            "  SELECT x FROM unnest(lines) AS x WHERE NOT (x = ANY(%s))),"
+            " learned_game_time = NULL"
             " WHERE guild_id = %s AND lines && %s RETURNING id",
             (batch, guild_id, batch),
         )
@@ -331,7 +334,7 @@ async def scrub_claim_lines(
         cur = await conn.execute(
             "UPDATE memory_claims SET lines = ARRAY("
             "  SELECT x FROM unnest(lines) AS x WHERE x !~ %s),"
-            " speaker_ids = array_remove(speaker_ids, %s)"
+            " speaker_ids = array_remove(speaker_ids, %s), learned_game_time = NULL"
             " WHERE guild_id = %s AND (%s = ANY(speaker_ids) OR EXISTS ("
             "  SELECT 1 FROM unnest(lines) AS y WHERE y ~ %s))"
             " AND (%s::text IS NULL OR campaign_id = %s)",
