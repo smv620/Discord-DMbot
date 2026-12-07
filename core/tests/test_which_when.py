@@ -4,14 +4,42 @@ link, and are read on keep as a plain lore visit's are (#5398). Invented names. 
 
 from __future__ import annotations
 
+import unittest
 from typing import Any
 
+from dmbot.memory import background as bg
+from dmbot.memory import who_resolve
 from dmbot.memory.backstory_links import DONE, BackstoryLinks, NewWhich
 from dmbot.timebot.calendar import minute_of
 from tests.test_memory_store import GUILD_A, ConfirmedMemoryTest
 
 
+def unsettled() -> bg.Unsettled:
+    """'She reached Bryn Shander on Day 3': the visit's person is a pronoun the check settles."""
+    made = bg.Connection(
+        "she", "located_in", "Bryn Shander", "She reached Bryn Shander on Day 3",
+        when_said="on Day 3",
+    )  # fmt: skip
+    return bg.Unsettled(made, True, "she", "Mara left. She reached Bryn Shander on Day 3")
+
+
+class TheWordsGoOn(unittest.TestCase):
+    """The first half of the path, with no database: what the check makes carries the words."""
+
+    def test_a_which_question_from_the_check_carries_them(self) -> None:
+        pick = who_resolve._pick(unsettled(), "She reached Bryn Shander on Day 3", ["Mara"], "")
+        assert pick is not None
+        self.assertEqual(pick.when_said, "on Day 3")
+
+    def test_a_visit_to_someone_unnamed_carries_them(self) -> None:
+        link = who_resolve._unnamed(unsettled(), "She reached Bryn Shander on Day 3", "")
+        self.assertEqual(link.when_said, "on Day 3")
+
+
 class ThePick(ConfirmedMemoryTest):
+    """From the question (`add_which`) through the DM's pick to the keep. The keep here is the
+    store's own call with the waiting row's words, as the card's keep makes it (#5398)."""
+
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         self.links = BackstoryLinks(self.db)
