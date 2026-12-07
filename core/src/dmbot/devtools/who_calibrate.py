@@ -11,7 +11,8 @@ Without `--yes` it calls nothing and prints how many calls the run makes and wha
 at the list prices on file.
 
 The set is `tests/fixtures/who_is_it_calibration.json`: invented passages only. The output is counts
-and percentages, never a passage, a name or the AI's words, so dev1 can post it on #2790 as it is.
+and percentages, plus the set's ids of the sure answers that were wrong, never a passage, a name or
+the AI's words, so dev1 can post it on #2790 as it is.
 Calls go out on the fast tier tagged `Feature.WHO_IS_IT`, as in a lore read, so they show in the
 spending totals. The key comes from ANTHROPIC_API_KEY and is never printed.
 """
@@ -98,7 +99,7 @@ async def run_set(
 
 
 def render(report: Report, left: int, metered: Metered | None = None, model: str = "") -> list[str]:
-    """The lines to print and post: counts only."""
+    """The lines to print and post: counts, and the ids of the wrong sure answers."""
     out = [f"passages asked: {report.total}" + (f" ({left} not asked: the cap)" if left else "")]
     for name, (total, right) in report.counts().items():
         out.append(f"  {name}: {right} of {total}")
@@ -108,6 +109,7 @@ def render(report: Report, left: int, metered: Metered | None = None, model: str
     out.append(who_calibration.sure_bar(report).line())
     out.append(who_calibration.LIKELY_LINE)
     out.append(who_calibration.open_line(report))
+    out.append(who_calibration.wrong_sure_line(report))
     ready = "yes" if who_calibration.ready(report) else "no"
     out.append(f"the check can go on in lore reads: {ready}")
     if report.ai_failed:
