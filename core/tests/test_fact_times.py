@@ -183,7 +183,7 @@ class LearnedTime(ConfirmedMemoryTest):
         lines are line numbers, so working it out again could read another line."""
         await self.clock_row(100, None, DAY_5)
         await self.claims.propose(
-            GUILD_A, self.c, [said("Bram", "is in", "Veldmoor", "dm_said", "1")],
+            GUILD_A, self.c, [said("Bram", "went to", "Veldmoor", "dm_said", "1")],
             {"1": 7, "2": 8, "3": 7}, opted_in={7, 8}, prompt_version="p1", model="m1",
             session_started_at=500,
         )  # fmt: skip
@@ -213,7 +213,7 @@ class LearnedTime(ConfirmedMemoryTest):
     async def filed(self, *lines: str) -> Any:
         """A waiting visit, as filed (#5424)."""
         await self.claims.propose(
-            GUILD_A, self.c, [said("Bram", "is in", "Veldmoor", "dm_said", *lines)],
+            GUILD_A, self.c, [said("Bram", "went to", "Veldmoor", "dm_said", *lines)],
             {"1": 7, "2": 8, "3": 7}, opted_in={7, 8}, prompt_version="p1", model="m1",
             session_started_at=500,
         )  # fmt: skip

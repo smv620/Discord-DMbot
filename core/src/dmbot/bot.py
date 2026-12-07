@@ -375,6 +375,7 @@ from dmbot.memory import (
     web_adventure_reads,
     web_adventure_removals,
     web_calendar_saves,
+    web_clock_marks,
     web_connection_reads,
     web_report_requests,
     web_sheets,
@@ -15797,6 +15798,19 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
 
         return calendar
 
+    def _clock_marks_of(self, guild_id: int) -> web_actions.ClockMarkFn:
+        """Runs the website's mark of the day (#5419): the same `ClockStore` calls Discord's
+        📌 Mark today makes, through `web_clock_marks.apply`."""
+
+        async def run(campaign_id: str, user_id: int, action: str, text: str) -> str:
+            if self.clocks is None:
+                return web_clock_marks.FAILED
+            return await web_clock_marks.apply(
+                self.clocks, guild_id, campaign_id, user_id, action, text
+            )
+
+        return run
+
     def _import_clock_choice(self, guild_id: int) -> web_actions.ClockChoiceFn:
         """The website's answer to an import clock offer (#3199), applied the way Discord's two
         buttons do it: the offer is held for this answer (a second answer, from either place,
@@ -16665,6 +16679,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                                 clock=self._import_clock_choice(guild.id),
                                 game_now=self._game_now(guild.id),
                                 calendar=self._calendar_of(guild.id),
+                                clock_marks=self._clock_marks_of(guild.id),
                                 maps=self.map_store,
                                 uploads=MapUploads(
                                     self.maps_staging,
