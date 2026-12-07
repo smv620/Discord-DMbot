@@ -3,36 +3,27 @@
 players: last known in Bryn Shander (Day 12)", the words of Discord's name card. One DM-only
 database door (`dmbot_web_kept_newer`, migration 0668) gives each mover's visit rows and the
 first transcript line numbers; this module builds the same `Relation` the store does and runs the
-one pure rule (`whereabouts.kept_newer`) and the one set of words (`ui.name_card.kept_newer_words`),
-so the website and Discord never disagree. Only the DM's own view asks (a player's response, and
+one pure rule (`whereabouts.kept_newer`) and the one set of time words
+(`memory.kept_newer_words`, Discord's card too), so the website and Discord never disagree. Only the DM's own view asks (a player's response, and
 "See as…", never carry it: rule 7), and the page never gets a row, a line number or a minute: only
 the finished words on the shown visit's connection."""
 
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
 from dmbot.db import Database
-from dmbot.memory import whereabouts
+from dmbot.memory import kept_newer_words, whereabouts
 from dmbot.memory.models import Relation
 from dmbot.memory.store import _relation
 from dmbot.timebot.calendar import Calendar, from_door
-from dmbot.ui.name_card import kept_newer_words
 from dmbot.web.names import _parse
 from dmbot.web.recaps import _guild_of, _scoped
 from dmbot.web.sessions import Session
 
 log = logging.getLogger(__name__)
-_PREFIX = "\n  ↳ 🤫 "
-_ESCAPED = re.compile(r"\\(.)")
-
-
-def _plain(card_line: str) -> str:
-    """Discord's line without its arrow, icon and markdown (the page shows words)."""
-    text = card_line.removeprefix(_PREFIX).replace("**", "")
-    return _ESCAPED.sub(r"\1", text)  # (names come escaped for Discord)
+LINE = "Kept from the players: last known in {place}{when}"  # (Discord's words, with no marks)
 
 
 def first_lines(claims: list[dict[str, Any]], visits: list[Relation]) -> dict[str, int]:
@@ -65,7 +56,8 @@ def lines_for(mover: dict[str, Any], calendar: Calendar | None) -> dict[str, str
         place = str((mover.get("places") or {}).get(kept.object_id) or "")
         if not place:
             return {}
-        return {shown.id: _plain(kept_newer_words(place, kept, calendar))}
+        when = kept_newer_words.when_words(kept, calendar, str)
+        return {shown.id: LINE.format(place=place, when=when)}
     except (
         KeyError,
         TypeError,
