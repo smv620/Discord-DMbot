@@ -219,6 +219,7 @@ def page_text(
     total: int,
     answered: Mapping[str, str] | None = None,
     hints: Mapping[str, str] | None = None,
+    times: Mapping[str, tuple[str, place_words.Happened | None]] | None = None,
 ) -> str:
     """A few questions, numbered, with a heading when a name has several. An answered one
     keeps its number and says what came of it, so the numbers never move under a thumb."""
@@ -239,7 +240,10 @@ def page_text(
         else:  # (why it is "something that happened to them" goes on its own line, not the details)
             why = f"\n   _{_md(claim.note)}_" if claim.note else ""
             hint = f"\n   {hints[claim.id]}" if hints and claim.id in hints else ""
-            lines.append(f"{number}. {question_text(claim)}{why}{hint}")
+            # (a visit's learned day and the day read from its words, #5398: `visit_times`)
+            learned, happened = (times or {}).get(claim.id, ("", None))
+            asked = question_text(claim, learned=learned, happened=happened)
+            lines.append(f"{number}. {asked}{why}{hint}")
     if total > len(page):
         lines.append(f"\n_{total - len(page)} more. Answer these and the next ones appear._")
     return "\n".join(lines)
@@ -353,6 +357,8 @@ class ClaimsReview(_Menu):
         self.busy = False  # a bulk press is writing: a second one waits (#3624)
         # A first meeting's "Starting feeling?" line, worked out with each page (#4229 slice 4b)
         self.feelings: dict[str, str] = {}
+        # each waiting visit's learned day and the day read from its words (#5398)
+        self.times: dict[str, tuple[str, place_words.Happened | None]] = {}
 
     async def current_text(self, interaction: discord.Interaction) -> str | None:
         """A fresh page (the oldest waiting questions), or None when none are left."""
@@ -370,6 +376,14 @@ class ClaimsReview(_Menu):
                 )
         except Exception:
             log.exception("starting feelings: read failed")
+        self.times = {}
+        try:  # (a visit's days are a nicety: a failed read leaves the card's words without them)
+            if self.page:
+                self.times = await ClaimStore(memory).visit_times(
+                    self.guild_id, self.campaign_id, self.page
+                )
+        except Exception:
+            log.exception("visit times: read failed")
         # (the current party, in the party list's order: #4537 rule 13.1)
         group = await memory.party_and_others(self.guild_id, self.campaign_id)
         members = [i for i, _ in group.party]
@@ -494,7 +508,7 @@ class ClaimsReview(_Menu):
         add_stop(self, self.walk, row=0)  # (row 0 has at most three buttons; row 4 can be full)
         done = min(self.first_total - self.total + len(self.answered) + 1, self.first_total)
         return progress(self.walk, done, self.first_total) + page_text(
-            self.page, self.total, self.answered, self._hints()
+            self.page, self.total, self.answered, self._hints(), self.times
         )
 
     def _some(self, claim_id: str) -> Any:

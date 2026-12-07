@@ -13,6 +13,8 @@ from typing import Any
 from dmbot.memory import extractor
 from dmbot.memory import place_words as pw
 from dmbot.memory.claims import ClaimStore, Extracted, parse_answer, when_of
+from dmbot.timebot.calendar import minute_of
+from dmbot.timebot.clock import day_of
 from dmbot.ui import claims_review
 from tests.test_memory_claims import EVERYONE
 from tests.test_memory_store import GUILD_A, ConfirmedMemoryTest
@@ -286,3 +288,94 @@ class TheStoreKeepsIt(ConfirmedMemoryTest):
         (kept,) = [r for r in await self.memory.relations(GUILD_A, self.c, include_secret=True)
                    if r.id == done.claim.fact_id]  # fmt: skip
         self.assertEqual((kept.when_from, kept.when_words), ("seen", ""))
+
+
+class TheDays(ConfirmedMemoryTest):
+    """#5397's parser on keep and on the card (part 3): code gives every number, never the AI."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.mara = await self.add("Mara", type="character")
+        self.town = await self.add("Bryn Shander", type="place")
+        self.claims = ClaimStore(self.memory)
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute(
+                "INSERT INTO transcript_sessions (id, guild_id, campaign_id, started_at)"
+                " VALUES ('s500', %s, %s, 500)",
+                (GUILD_A, self.c),
+            )
+            await conn.execute(
+                "INSERT INTO transcript_lines (guild_id, session_id, started_ms, user_id, heard)"
+                " VALUES (%s, 's500', 510000, 7, 'x')",
+                (GUILD_A,),
+            )
+
+    async def clock_at(self, day: int) -> int:
+        """The table's clock on that day from before the session's line (the line is at 510 s)."""
+        minute = minute_of(day, 12)
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute(
+                "INSERT INTO game_clock_log (guild_id, campaign_id, position, at, minute)"
+                " VALUES (%s, %s, NULL, 100, %s)",
+                (GUILD_A, self.c, minute),
+            )
+        return minute
+
+    async def propose(self, **when: Any) -> Any:
+        await self.claims.propose(
+            GUILD_A, self.c,
+            [Extracted("Mara", "went to", "Bryn Shander", "", ("1",), "dm_said", **when)],
+            {"1": 7}, opted_in={7}, prompt_version="p", model="m", session_started_at=500,
+        )  # fmt: skip
+        (waiting,) = await self.claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
+        return waiting
+
+    async def kept(self, waiting: Any) -> Any:
+        done = await self.claims.confirm(GUILD_A, self.c, waiting.id, opted_in={7})
+        (kept,) = [r for r in await self.memory.relations(GUILD_A, self.c, include_secret=True)
+                   if r.id == done.claim.fact_id]  # fmt: skip
+        return kept
+
+    async def test_a_documents_day_3_is_a_said_day(self) -> None:
+        made = await self.memory.add_relation(
+            GUILD_A, self.c, self.mara, "located_in", self.town, source="dm", confidence=1.0,
+            status="confirmed", when_words="on Day 3",
+        )  # fmt: skip
+        kept = made.value[0]
+        self.assertEqual((kept.when_from, kept.when_earliest), ("said", minute_of(3)))
+        self.assertEqual(kept.from_game_time, minute_of(3))  # (the day is known: 2.2)
+
+    async def test_two_days_ago_is_counted_back_from_when_it_was_learned(self) -> None:
+        learned = await self.clock_at(10)
+        waiting = await self.propose(when_said="two days ago")
+        kept = await self.kept(waiting)
+        self.assertEqual(kept.when_from, "worked_out")
+        self.assertEqual(day_of(kept.when_earliest), 8)
+        self.assertLessEqual(kept.when_latest, learned)  # (rule 3)
+
+    async def test_seen_happened_when_it_was_learned(self) -> None:
+        learned = await self.clock_at(10)
+        kept = await self.kept(await self.propose(when_seen=True))
+        self.assertEqual(
+            (kept.when_from, kept.when_earliest, kept.when_latest), ("seen", learned, learned)
+        )
+
+    async def test_a_day_after_it_was_learned_keeps_only_the_words(self) -> None:
+        """Rule 3: said on Day 10 that it happened on Day 20 is no day DMbot can stand behind."""
+        await self.clock_at(10)
+        kept = await self.kept(await self.propose(when_said="on Day 20"))
+        self.assertEqual((kept.when_words, kept.when_from), ("on Day 20", ""))
+        self.assertIsNone(kept.when_earliest)
+
+    async def test_the_card_says_the_learned_day_and_the_day_worked_out(self) -> None:
+        await self.clock_at(10)
+        waiting = await self.propose(when_said="two days ago")
+        times = await self.claims.visit_times(GUILD_A, self.c, [waiting])
+        self.assertEqual(times[waiting.id], ("Day 10", pw.Happened(pw.WORKED_OUT, "Day 8")))
+        text = claims_review.page_text([waiting], 1, times=times)
+        self.assertIn('about **Day 8** ("two days ago", said on Day 10)?', text)
+
+    async def test_with_no_clock_the_card_has_no_days(self) -> None:
+        waiting = await self.propose(when_said="two days ago")
+        times = await self.claims.visit_times(GUILD_A, self.c, [waiting])
+        self.assertEqual(times[waiting.id], ("", None))

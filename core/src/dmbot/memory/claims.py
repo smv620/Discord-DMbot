@@ -73,6 +73,7 @@ from dmbot.memory.models import (
     NAME_MAX,
     PLAYER_CHARACTER,
     PROPOSED,
+    SEEN,
     SPECIES,
     Flag,
     MemoryRuleError,
@@ -122,6 +123,9 @@ from dmbot.memory.voice import (
 )
 from dmbot.names import not_names
 from dmbot.session_locks import lock_sessions_of
+from dmbot.timebot import when_words
+from dmbot.timebot.calendar import Calendar
+from dmbot.timebot.store import ClockStore
 from dmbot.word_end import at_word_end
 
 logger = logging.getLogger(__name__)
@@ -440,7 +444,6 @@ def parse_answer(
     return out, bad
 
 
-SEEN = "seen"  # the reader's `when` for a visit that happened as the table watched (#5398)
 WHEN_MAX = 200  # the claim column's own limit (`models.WHEN_WORDS_MAX`, migration 0656)
 
 
@@ -462,6 +465,15 @@ def when_of(raw: object, cited: Sequence[str], texts: Mapping[str, str] | None) 
         if want and any(got[i : i + len(want)] == want for i in range(len(got) - len(want) + 1)):
             return words, False
     return "", False
+
+
+def _day_words(calendar: Calendar, minute: int) -> str:
+    """A game minute's day in the campaign's calendar words ("Day 10", "Hammer 3rd, 1492 DR"); ""
+    when the calendar can't word it (a card must never stop for a calendar)."""
+    try:
+        return calendar.words(minute)
+    except ValueError:
+        return ""
 
 
 def _time_words(text: str) -> list[str]:
@@ -2008,6 +2020,35 @@ class ClaimStore:
         found.sort(key=lambda c: name_key(c.subject))  # stable: oldest first within a name
         return found
 
+    async def visit_times(
+        self, guild_id: int, campaign_id: str, claims: Sequence[Claim]
+    ) -> dict[str, tuple[str, place_words.Happened | None]]:
+        """For each waiting visit, what its card says of when (#5398, fact_times.md 2.6): the
+        game day the table learned it and the day code read from its words (`read_when`), both in
+        the campaign's calendar words; ("", None) parts when not known. A season or moon time is
+        the story's own words, never a day. Read-only; nothing for any other kind of claim."""
+        visits = [c for c in claims if c.object and place_words.is_visit(c.relationship)]
+        if not visits:
+            return {}
+        out: dict[str, tuple[str, place_words.Happened | None]] = {}
+        async with self._store._read(guild_id, campaign_id) as scope:
+            calendar = await ClockStore._read_calendar(scope.conn, guild_id, campaign_id)
+            for c in visits:
+                learned = await learned_at(scope, c.session_started_at, c.lines)
+                happened: place_words.Happened | None = None
+                if c.when_said and not c.when_seen:
+                    got = when_words.read_when(c.when_said, learned, calendar)
+                    said = got.when_from in (when_words.SAID, when_words.WORKED_OUT)
+                    if said and got.earliest is not None:  # (Day 1 starts at minute 0)
+                        happened = place_words.Happened(
+                            got.when_from, _day_words(calendar, got.earliest)
+                        )
+                    elif got.when_in:
+                        happened = place_words.Happened(place_words.NAMED, c.when_said)
+                said_day = _day_words(calendar, learned) if learned is not None else ""
+                out[c.id] = (said_day, happened)
+        return out
+
     async def starting_feelings(
         self, guild_id: int, campaign_id: str, claims: Sequence[Claim]
     ) -> dict[str, str]:
@@ -2713,7 +2754,7 @@ class ClaimStore:
                     # when it happened, as the reader said it (#5398): the lines' own words, or
                     # seen (it happened as the table watched); the days come with #5397's parser
                     when_words=claim.when_said,
-                    when_from="seen" if claim.when_seen else "",
+                    when_from=SEEN if claim.when_seen else "",
                 )  # fmt: skip
             finally:
                 w.said_line = None

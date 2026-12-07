@@ -116,7 +116,8 @@ DM = "dm"
 # When a fact happened (#5362, docs/design/fact_times.md): its words and the reader's, and the
 # `when_in` value, each at most this long (the columns' own checks), and who said it ("" none).
 WHEN_WORDS_MAX = 200
-WHEN_FROMS = ("", "said", "worked_out", "seen", DM)
+SEEN = "seen"  # it happened as the table watched: happened = learned (fact_times.md 2.3)
+WHEN_FROMS = ("", "said", "worked_out", SEEN, DM)
 
 
 def when_fits(earliest: int | None, latest: int | None, learned: int | None) -> bool:
