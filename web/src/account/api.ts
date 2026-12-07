@@ -3250,6 +3250,8 @@ export interface WaitingClaim {
   id: string;
   /** The claim as one plain line, "Mira Voss knows Far Hall". */
   statement: string;
+  /** A visit's question with when, in the words of Discord's card: "Mira Voss was in Far Hall on Day 3? The party learned it on Day 5 (session of 14 Nov)." (#5400); missing for a claim that is no visit, which keeps its `statement`. */
+  question?: string;
   /** "True, but keep it secret" is not offered for a condition ("Roan is dead"). */
   canSecret: boolean;
   /** When the session it was said in began (Unix seconds). */

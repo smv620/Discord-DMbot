@@ -534,7 +534,7 @@ export default function WebWaiting({
             .filter((c) => c.choices?.length)
             .map((c) => (
               <div key={c.id} class="panel" id={itemDomId(c.id)} tabIndex={-1}>
-                <p id={`wc-${c.id}`}>{c.statement}</p>
+                <p id={`wc-${c.id}`}>{c.question ?? c.statement}</p>
                 <p class="small muted">{w.tiesWhy}</p>
                 {typeof c.at === "number" && c.at > 0 && <p class="muted small">{w.saidAt(sessionDay(c.at))}</p>}
                 <p class="small">{w.tiesPickHelp}</p>
@@ -591,7 +591,7 @@ export default function WebWaiting({
         <div class="stack">
           {list.claims.filter((c) => !c.choices?.length).map((c) => (
             <div key={c.id} class="panel" id={itemDomId(c.id)} tabIndex={-1}>
-              <p id={`wc-${c.id}`}>{c.statement}</p>
+              <p id={`wc-${c.id}`}>{c.question ?? c.statement}</p>
               <MeansLine means={c.means} />
               {FIRST_FEELING_LIVE && c.startingFeeling && (
                 <p class="small">
