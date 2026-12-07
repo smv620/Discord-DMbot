@@ -11,7 +11,7 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 | Okthandom Korran | `player_eri` |
 | Claude Ambere | `player_owe` |
 
-**Tiers:** `stated` the words are in the text · `inferred` only implied, offered as a suggestion and never extracted · `by_rule` made by a rule, not read. **Must find: no** means a good find if present, not a miss if absent. An `inferred` tie marked must-find is scored on whether DMbot *offers* it to the DM. **Current: no** is history: it was true and is not now.
+**Tiers:** `stated` the words are in the text · `inferred` only implied, offered as a suggestion and never extracted · `by_rule` made by a rule, not read. **Must find: no** means a good find if present, not a miss if absent. An `inferred` tie marked must-find is scored on whether DMbot *offers* it to the DM. **Current: no** is history: it was true and is not now. **`was_in`** is a visit: someone was in a place at some point (#4530). It never says which visit is the latest, so its current column is blank; DMbot holding it as the latest visit or as history both count as found (Supervisor's ruling on #4523, 2026-12-07).
 
 **Totals:** 89 entries, 126 connections (80 must-find), 19 events, 2 languages.
 
@@ -110,9 +110,9 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 | l020 | Temple of the Seldarine | in | Waterdeep | stated | yes | yes | 18 |  |
 | l021 | Cerric Vanya'elen | lived_in | Castle Ward | stated | no | no | 18 | raised in a mansion there |
 | l022 | Castle Ward | in | Waterdeep | inferred | no | yes | 18 |  |
-| l025 | Cerric Vanya'elen | last_seen_in | Neverwinter | stated | no | yes | 27 | fled there by teleportation rune |
-| l026 | Cerric Vanya'elen | last_seen_in | Icewind Dale | stated | no | yes | 27 | journeyed north into it |
-| l027 | Danneth | last_seen_in | Easthaven | inferred | no | yes | 27 | the note is addressed 'Danneth, Easthaven' |
+| l025 | Cerric Vanya'elen | was_in | Neverwinter | stated | no |  | 27 | fled there by teleportation rune |
+| l026 | Cerric Vanya'elen | was_in | Icewind Dale | stated | no |  | 27 | journeyed north into it |
+| l027 | Danneth | was_in | Easthaven | inferred | no |  | 27 | the note is addressed 'Danneth, Easthaven' |
 | l030 | Easthaven | in | Icewind Dale | stated | yes | yes | 27 |  |
 | l035 | The wind spirit | associate | Okthandom Korran | stated | yes | yes | 36 | guides and guards him |
 | l038 | Claude Ambere | comes_from | Spine of the World | stated | yes | yes | 48 |  |
@@ -144,7 +144,7 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 | l066 | Auril the Frostmaiden | associate | The Everlasting Rime | stated | yes | yes | 57 | casts it each night before midnight (line 4) |
 | l067 | The Everlasting Rime | in | Icewind Dale | stated | yes | yes | 4 | holds the Ten-Towns in a frozen vice |
 | l068 | Hlin Trollbane | works_in | Lonelywood | stated | yes | yes | 59 | operates out of it |
-| l074 | Sephek Kaltro | last_seen_in | Easthaven | stated | no | yes | 102 | his last known location |
+| l074 | Sephek Kaltro | was_in | Easthaven | stated | no |  | 102 | his last known location |
 | l078 | Veron Braig | works_in | The Blue Clam | stated | yes | yes | 67 | owner and proprietor |
 | l079 | The Blue Clam | in | Termalaine | stated | yes | yes | 67 |  |
 | l080 | The Lucky Liar | in | Lonelywood | stated | yes | yes | 73 |  |
@@ -153,10 +153,10 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 | l096 | Trex | associate | The ghost | stated | no | yes | 90 | a possessed ghost emerged when he fell |
 | l104 | Psi crystal | was_kept_in | The gemstone mine | inferred | yes | no | 90 | found there in the mind flayer's skull, then taken: the place is history |
 | l105 | Psi crystal | associate | Mind flayer | stated | no | yes | 90 | from its petrified skull |
-| l110 | Ice troll | last_seen_in | Maer Dualdon | stated | no | yes | 96 |  |
-| l112 | Boy | last_seen_in | Three Flags Sailing | stated | no | yes | 102 |  |
+| l110 | Ice troll | was_in | Maer Dualdon | stated | no |  | 96 |  |
+| l112 | Boy | was_in | Three Flags Sailing | stated | no |  | 102 |  |
 | l113 | Three Flags Sailing | in | Targos | inferred | no | yes | 102 |  |
-| l117 | Garret Velryn | last_seen_in | Kelvin's Cairn | stated | no | yes | 102 | vanished five days ago leading an expedition up it |
+| l117 | Garret Velryn | was_in | Kelvin's Cairn | stated | no |  | 102 | vanished five days ago leading an expedition up it |
 | l119 | Jebidiah | works_in | Targos | inferred | no | yes | 102 | a kennel master the party met there |
 | l120 | Cerric Vanya'elen | comes_from | Temple of the Seldarine | stated | no | yes | 18 | born in the Temple of the Seldarine (the more exact place; l019 says the city) |
 | l121 | Syllar Sparkwalker | mentor_of | Cerric Vanya'elen | stated | no | yes | 24 | served as Keeper of the Sparkwalker Spire "under Master Syllar Sparkwalker", "alongside rival apprentices Emmerich and Wit": an apprentice of his (l011 says works_for) |

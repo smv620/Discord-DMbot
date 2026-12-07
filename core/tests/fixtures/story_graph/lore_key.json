@@ -5,7 +5,7 @@
  "how_to_read": {
   "attitudes": "#4229 slice 4: a place's, group's or people's feeling toward a lineage or a named culture that the lore states, {holder, toward}. The sample lore states none, so every one read is extra",
   "tier": "stated = the words are in the text; inferred = only implied (offered to the DM as a suggestion, never extracted as a fact; one exception, #4636 part 3: a place the text lists as one of a region's, 'in', sure, with no other parent, is kept by an upload's sure step, and the key's row for it is stated); by_rule = made by a rule, not read",
-  "relation": "parent_of, grandparent_of, sibling, spouse, uncle_of, apprentice_of, mentor_of, owns, carries, knows (+ one of nine feeling words), member, leads, works_for, enemy_of, rival_of, held_captive_by, found, associate; place ties by word: lives_in, lived_in, works_in, comes_from, last_seen_in (a character, creature or group), kept_in, was_kept_in (an item); in (only a place inside a place)",
+  "relation": "parent_of, grandparent_of, sibling, spouse, uncle_of, apprentice_of, mentor_of, owns, carries, knows (+ one of nine feeling words), member, leads, works_for, enemy_of, rival_of, held_captive_by, found, associate; place ties by word: lives_in, lived_in, works_in, comes_from, was_in (a visit: a character, creature or group was there at some point, never which visit is the latest; current means nothing on it, #4523's ruling), kept_in, was_kept_in (an item); in (only a place inside a place)",
   "direction": "a to b: parent_of (a is the parent), owns (a owns b), leads (a leads b), member (a belongs to b), in (a place is inside place b); sibling, spouse and rival_of read the same both ways",
   "must_find": "false = a good find if present, not a miss if absent; an inferred tie that must be found is scored as an offered suggestion",
   "current": "false = history: it was true and is not now (the graph shows the most recent relationship, #3363)",
@@ -974,7 +974,7 @@
   {
    "id": "l025",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Neverwinter",
    "tier": "stated",
    "must_find": false,
@@ -985,7 +985,7 @@
   {
    "id": "l026",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Icewind Dale",
    "tier": "stated",
    "must_find": false,
@@ -996,7 +996,7 @@
   {
    "id": "l027",
    "a": "Danneth",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Easthaven",
    "tier": "inferred",
    "must_find": false,
@@ -1511,7 +1511,7 @@
   {
    "id": "l074",
    "a": "Sephek Kaltro",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Easthaven",
    "tier": "stated",
    "must_find": false,
@@ -1892,7 +1892,7 @@
   {
    "id": "l110",
    "a": "Ice troll",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Maer Dualdon",
    "tier": "stated",
    "must_find": false,
@@ -1914,7 +1914,7 @@
   {
    "id": "l112",
    "a": "Boy",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Three Flags Sailing",
    "tier": "stated",
    "must_find": false,
@@ -1967,7 +1967,7 @@
   {
    "id": "l117",
    "a": "Garret Velryn",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Kelvin's Cairn",
    "tier": "stated",
    "must_find": false,

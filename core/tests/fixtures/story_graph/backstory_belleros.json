@@ -8,7 +8,7 @@
     "knowers": "who knows the row before anything public names it, written out on every row: a list of names (the speaker, and every person or creature on the row, since what happens between two is known to both: #4523 ruling C, NPCs included), \"party\" (all four player characters), \"everyone\" (common knowledge) or \"dm\" (nobody: a real secret, not even the speaker)",
     "tier": "stated = the words are in the text; inferred = only implied (offered to the DM as a suggestion, never extracted as a fact)",
     "must_find": "false = a good find if present, not a miss if absent",
-    "current": "false = history: it was true and is not now",
+    "current": "false = history: it was true and is not now (never on a was_in row: a visit is an event, #4523's ruling)",
     "line": "the line of the document's plain-text export that supports it (blank lines count)",
     "reveals": "lore_key.json's reveals lists, by id, the rows of this key the public lore states; judged by what the lore says, row by row, never by matching ends alone",
     "threads": "kind quest, hook or mystery; taker = whose own pursuit it is; same_as = the lore key's thread for the same story",
@@ -333,7 +333,7 @@
     {
       "id": "b016",
       "a": "Belleros Stormgrace",
-      "relation": "last_seen_in",
+      "relation": "was_in",
       "b": "Ten-Towns",
       "tier": "stated",
       "must_find": true,
