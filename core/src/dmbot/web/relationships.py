@@ -442,6 +442,10 @@ async def read_web(
     await route_lengths.with_route_lengths(db, session, ref, page, full=bool(own_view))
     # when the table learned a visit (#5393): in the campaign's calendar words, for every reader
     await visit_learned.with_visit_learned(db, session, ref, page)
+    # ...and a player's own character's day where they learned it later (#5413); the DM's own
+    # view keeps the table's day
+    if not own_view:
+        await visit_learned.with_own_learned(db, session, ref, page)
     # which connections are kept visits the DM may change the time of (#5408; the DM's view only)
     await visit_whens.with_visit_whens(db, session, ref, page, full=bool(own_view))
     # the DM's line about a newer visit kept from the players (#5418): the DM's own view only
