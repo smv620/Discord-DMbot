@@ -884,6 +884,10 @@ function pretendWaiting(ref = ""): Waiting {
   const companion: WaitingClaim[] = ref.endsWith(".companion")
     ? [{ id: "c-companion", statement: "Glyph travels with Cerric", canSecret: false, means: "a companion who goes along, like a hireling, a familiar or a rescued prisoner" }]
     : [];
+  // A visit claim (#5400), only for a campaign whose ref ends `.visit`: the question the API words as Discord's card does.
+  const visit: WaitingClaim[] = ref.endsWith(".visit")
+    ? [{ id: "c-visit", statement: "Mira Voss went to Far Hall", canSecret: true, question: "Mira Voss was in Far Hall on Day 3? The party learned it on Day 5 (session of 14 Nov)." }]
+    : [];
   const shownHeld: WaitingClaim[] = ref.endsWith(".shown-held")
     ? [
         { id: "c3-shown", statement: "Tavin is Mira's cousin", canSecret: false },
@@ -895,6 +899,7 @@ function pretendWaiting(ref = ""): Waiting {
   return {
     claims: [
       ...companion,
+      ...visit,
       {
         id: "c1",
         statement: "Mira Voss knows Far Hall",
