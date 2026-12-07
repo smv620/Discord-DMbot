@@ -55,7 +55,8 @@ class Marks(ThreadWeb):
 
     async def read(self, who: Any = None) -> list[dict[str, str]]:
         got = await clock_marks.read(self.web, who or self.session, self.cref)
-        return got["marks"]
+        marks: list[dict[str, str]] = got["marks"]
+        return marks
 
     async def bob_session(self) -> Any:
         who: Any = BOB
@@ -158,14 +159,16 @@ class Acting(Marks):
         self.assertEqual(await self.clocks.marks(self.g, self.one.id), [])
 
     async def test_bad_bodies_are_refused(self) -> None:
-        for body in ({}, {"words": 5}, {"words": "  "}, 5, None):
+        bad_sets: list[object] = [{}, {"words": 5}, {"words": "  "}, 5, None]
+        for body in bad_sets:
             with self.assertRaises(RecapError) as bad:
                 await clock_marks.queue_set(self.web, self.session, self.cref, body)
             self.assertEqual(bad.exception.code, "bad_action")
         with self.assertRaises(RecapError) as long:
             await clock_marks.queue_set(self.web, self.session, self.cref, {"words": "x" * 61})
         self.assertEqual(long.exception.code, "too_long")
-        for body in ({}, {"cycle": "year"}, {"cycle": 1}, "season"):
+        bad_clears: list[object] = [{}, {"cycle": "year"}, {"cycle": 1}, "season"]
+        for body in bad_clears:
             with self.assertRaises(RecapError) as bad:
                 await clock_marks.queue_clear(self.web, self.session, self.cref, body)
             self.assertEqual(bad.exception.code, "bad_action")
