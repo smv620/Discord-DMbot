@@ -6,7 +6,12 @@ Pure: no Discord, no database."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NamedTuple
+
+from dmbot.timebot import when_words
+from dmbot.timebot.calendar import Calendar
+from dmbot.timebot.marks import Mark
 
 LIVES, WORKS, KEPT, FROM, LAST_SEEN = "lives", "works", "kept", "from", "last_seen"
 
@@ -154,6 +159,33 @@ class Happened(NamedTuple):
 
     kind: str
     day: str
+
+
+def happened_of(
+    words: str,
+    seen: bool,
+    learned: int | None,
+    calendar: Calendar,
+    marks: Iterable[Mark] = (),
+) -> Happened | None:
+    """When a waiting visit happened, for its card (#5431, fact_times.md 2.6): the day its words say
+    or work out to (with the DM's marks, 2.4a), in the campaign's calendar words; else the season
+    or moon time in the story's own words; else None. Nothing for a visit the table saw (its learned
+    day says it) or one with no words. The one rule both Discord's card (`ClaimStore.visit_times`)
+    and the website's (`web/waiting_visits`) use, so they never say different things. A day the
+    calendar can't word gives None: a card never stops for a calendar."""
+    if not words or seen:
+        return None
+    got = when_words.read_when(words, learned, calendar, marks)
+    if got.when_from in (when_words.SAID, when_words.WORKED_OUT) and got.earliest is not None:
+        try:
+            day = calendar.words(got.earliest)
+        except ValueError:
+            return None
+        return Happened(got.when_from, day) if day else None
+    if got.when_in:
+        return Happened(NAMED, words)
+    return None
 
 
 def visit_card(

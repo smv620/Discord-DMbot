@@ -13,6 +13,7 @@ from dmbot.timebot.calendar import Calendar, minute_of
 from dmbot.web import relationships, waiting_visits
 from dmbot.web.recaps import RecapError
 from tests.test_memory_claims import said
+from tests.test_web_api import ALICE
 from tests.test_web_link_actions import Editing
 
 VISIT = {"subject": "Mira Voss", "relationship": "went to", "object": "Far Hall", "details": ""}
@@ -103,6 +104,24 @@ class TheDoor(Editing):
         )
         self.assertTrue(row["question"].startswith("Mira Voss was in Far Hall on Day 3?"))
         self.assertNotIn(str(LEARNED), str(row))  # (the minute never reaches the page)
+
+    async def test_the_dms_mark_reaches_the_question_through_the_door(self) -> None:
+        """0667 (#5431): the door gives the marks: a marked summer is a day here as on Discord."""
+        from dmbot.timebot import mark_phrases
+        from dmbot.timebot.clock import MINUTES_PER_DAY, Clock
+        from dmbot.timebot.store import ClockStore
+
+        clocks = ClockStore(self.db)
+        await clocks.change(
+            self.g, self.one.id, ALICE.id, lambda _c: Clock(11 * MINUTES_PER_DAY, 0)
+        )
+        mark = mark_phrases.find_mark("today is the 10th day of summer")
+        assert mark is not None
+        await clocks.set_mark(self.g, self.one.id, ALICE.id, mark)
+        found = await self.visit(when_said="on the 2nd day of summer")
+        await self.put(found, learned_game_time=minute_of(12, 10))
+        (row,) = [c for c in (await self.waiting())["claims"] if c["id"] == found]
+        self.assertTrue(row["question"].startswith("Mira Voss was in Far Hall about Day 4"))
 
     async def test_a_claim_from_before_has_no_learned_day_and_no_guess(self) -> None:
         found = await self.visit(when_said="Day 3")
