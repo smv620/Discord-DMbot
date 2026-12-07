@@ -15738,8 +15738,8 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         (#5408): the same `clocks.calendar` Discord's screen reads."""
 
         async def calendar(campaign_id: str) -> Calendar:
-            # (a read that fails is left to fail: the action says "try again", never a guess from Day N
-            # that could write a typed date on the wrong day)
+            # (a read that fails is left to fail, so the DM is told to try again: never a guess from
+            # Day N that could write a typed date on the wrong day)
             if self.clocks is None:
                 return Calendar()
             found: Calendar = await self.clocks.calendar(guild_id, campaign_id)
