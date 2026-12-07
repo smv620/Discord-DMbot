@@ -38,6 +38,7 @@ from dmbot.memory import (
     visit_when,
     whereabouts,
 )
+from dmbot.memory import kept_newer_words as kept_newer_words_of
 from dmbot.memory.backstory_keep import undo_batches
 from dmbot.memory.entity_words import in_sentence
 from dmbot.memory.gate import NameGuard, safe_label
@@ -895,23 +896,7 @@ def kept_newer_words(place: str, kept: Relation, calendar: Calendar | None) -> s
     """The DM's line about a newer visit kept from the players (#5417, fact_times.md 8, answer 2),
     in the card's time words (2.6, 2.8): its day when it happened on one known day, else the words
     it was said with, else the day it was noted, else no time (never a guess)."""
-    when = ""
-    try:
-        if (
-            kept.when_earliest is not None
-            and kept.when_latest is not None
-            and kept.when_earliest // whereabouts.MINUTES_PER_DAY
-            == kept.when_latest // whereabouts.MINUTES_PER_DAY
-            and calendar is not None
-        ):
-            when = f" ({calendar.words(kept.when_earliest)})"
-        elif kept.when_words:
-            when = f" ({_md(kept.when_words)})"
-        elif kept.learned_game_time is not None and calendar is not None:
-            # ("noted", not "learned": the players were not told, the ux-critic)
-            when = f" (noted {calendar.words(kept.learned_game_time)})"
-    except ValueError:  # (a calendar that no longer reads must never stop the card)
-        when = ""
+    when = kept_newer_words_of.when_words(kept, calendar, _md)
     return KEPT_NEWER.format(place=_md(place), when=when)
 
 
