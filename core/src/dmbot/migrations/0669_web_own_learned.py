@@ -65,6 +65,7 @@ SQL = r"""
                         ON r.guild_id = k.guild_id AND r.campaign_id = k.campaign_id
                        AND r.id = k.relation_id
                       WHERE k.guild_id = g AND k.campaign_id = c
+                        AND cardinality(k.hidden_by) = 0  -- (rows a hide put to sleep are left out)
                         AND k.relation_id = ANY (ids) AND r.status = 'confirmed'
                         AND r.predicate = 'located_in'
                         AND k.perspective_id IN (SELECT p.id FROM memory_perspectives p
