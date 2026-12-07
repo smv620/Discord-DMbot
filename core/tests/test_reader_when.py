@@ -201,3 +201,88 @@ class TheClaimKeepsIt(ConfirmedMemoryTest):
         waiting = await claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
         got = sorted((c.when_said, c.when_seen, c.details) for c in waiting)
         self.assertEqual(got, [("", True, ""), ("two days ago", False, "")])
+
+
+class TheLoreRead(unittest.TestCase):
+    """The lore reader gives the same `when`, words only (Supervisor's ruling on #5398)."""
+
+    def test_words_its_quote_holds_are_kept_and_others_dropped(self) -> None:
+        from dmbot.memory.background import when_in_quote
+
+        quote = "Danrel left Eastvale two days ago, the note says"
+        self.assertTrue(when_in_quote("Two days ago", quote))
+        self.assertFalse(when_in_quote("three days ago", quote))
+        self.assertFalse(when_in_quote("", quote))
+
+    def test_the_shape_asks_for_it_and_the_list_says_how(self) -> None:
+        from dmbot.memory import background, lore_read
+
+        connection = background.SCHEMA["properties"]["connections"]["items"]
+        self.assertIn("when", connection["required"])
+        self.assertIn(
+            "' | when: <the text's own words for the time>'", lore_read.read_instructions()
+        )
+        self.assertIn("Never a date you worked out", lore_read.read_instructions())
+        self.assertIn("when (the words in its 'when:'", lore_read.shape_instructions())
+
+
+class TheStoreKeepsIt(ConfirmedMemoryTest):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.mara = await self.add("Mara", type="character")
+        self.town = await self.add("Bryn Shander", type="place")
+        self.dale = await self.add("Icewind Dale", type="place")
+
+    async def keep(self, subject: str, obj: str, **when: Any) -> Any:
+        made = await self.memory.add_relation(
+            GUILD_A, self.c, subject, "located_in", obj, source="dm", confidence=1.0,
+            status="confirmed", **when,
+        )  # fmt: skip
+        return made.value[0]
+
+    async def test_a_documents_two_days_ago_stays_as_words_with_no_number(self) -> None:
+        kept = await self.keep(self.mara, self.town, when_words="two days ago")
+        self.assertEqual(
+            (kept.when_words, kept.when_from, kept.when_earliest, kept.when_latest),
+            ("two days ago", "", None, None),
+        )
+
+    async def test_seen_is_kept_with_no_words(self) -> None:
+        kept = await self.keep(self.mara, self.town, when_from="seen")
+        self.assertEqual((kept.when_words, kept.when_from), ("", "seen"))
+
+    async def test_a_places_own_is_in_keeps_no_time(self) -> None:
+        kept = await self.keep(self.town, self.dale, when_words="long ago", when_from="said")
+        self.assertEqual((kept.when_words, kept.when_from), ("", ""))
+
+    async def test_a_twin_with_no_time_gains_one_and_keeps_the_first(self) -> None:
+        await self.keep(self.mara, self.town)
+        again = await self.keep(self.mara, self.town, when_words="two days ago")
+        self.assertEqual(again.when_words, "two days ago")
+        last = await self.keep(self.mara, self.town, when_words="last winter")
+        self.assertEqual(last.when_words, "two days ago")
+
+    async def test_the_waiting_lore_row_keeps_its_words(self) -> None:
+        from dmbot.memory.backstory_links import BackstoryLinks, NewLink
+
+        links = BackstoryLinks(self.db)
+        await links.add(
+            GUILD_A, self.c,
+            [NewLink(self.mara, "located_in", self.town, "Mara reached Bryn Shander two days ago",
+                     when_said="two days ago")],
+        )  # fmt: skip
+        (waiting,) = await links.waiting(GUILD_A, self.c)
+        self.assertEqual(waiting.when_said, "two days ago")
+
+    async def test_a_claim_kept_says_seen_or_its_words(self) -> None:
+        claims = ClaimStore(self.memory)
+        await claims.propose(
+            GUILD_A, self.c,
+            [Extracted("Mara", "went to", "Bryn Shander", "", ("1",), "dm_said", when_seen=True)],
+            {"1": 7}, opted_in={7}, prompt_version="p", model="m", session_started_at=500,
+        )  # fmt: skip
+        (waiting,) = await claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
+        done = await claims.confirm(GUILD_A, self.c, waiting.id, opted_in={7})
+        (kept,) = [r for r in await self.memory.relations(GUILD_A, self.c, include_secret=True)
+                   if r.id == done.claim.fact_id]  # fmt: skip
+        self.assertEqual((kept.when_from, kept.when_words), ("seen", ""))

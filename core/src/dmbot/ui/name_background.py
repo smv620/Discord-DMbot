@@ -3822,6 +3822,11 @@ async def queue_links(
                     or ""
                 ),
                 hand_over=c.change if prev else "",
+                # a visit's time words, only when its quote holds them (#5398; a document is never
+                # watched, so never "seen"); none on any other kind of tie
+                when_said=c.when_said
+                if how == "located_in" and bg.when_in_quote(c.when_said, c.quote)
+                else "",
             )
         )
     if settled.unnamed:  # (nothing here runs when the check is off: the rows are as they were)
@@ -4921,6 +4926,7 @@ class ConnectionOffer(_Menu):
                     from_session_at=start if old else None,  # (starts as the old one ends)
                     to_session_at=late_at if late_why else None, end_reason=late_why,
                     hand_over=c.hand_over, hand_over_from=c.hand_over_from,
+                    when_words=c.when_said,  # (a visit's time words from the text, #5398)
                     # a secret SPELLING in the text never hides what the players were shown (#3025);
                     # the DM's own 🤫 button is their word and does
                     keep_flags=not secret and not view.reveal and knowers is None,

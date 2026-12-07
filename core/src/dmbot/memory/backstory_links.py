@@ -41,6 +41,7 @@ DECIDED_MAX = 60  # how a pronoun was settled (#2790), in fixed words (the colum
 DECIDED_BY_DM = "who-is-it: picked by the DM"  # the DM chose one of the names offered
 DECIDED_ELSE = "who-is-it: kept as someone else"  # the DM chose "someone else"
 UPLOAD_MAX = 120  # the upload's name and date (the column's limit)
+WHEN_MAX = 200  # a visit's time words (the column's limit, migration 0657)
 ID_MAX = 40  # an entry id (the column's limit)
 MERGE_HOPS = 6  # a merge chain is followed this far; a longer one is dropped
 
@@ -96,6 +97,8 @@ class NewLink:
     # A place's parent DMbot assumed from where the story was (#4173 slice 3): never a question,
     # kept by itself once both places are kept (`backstory_keep.keep_assumed`).
     assumed: bool = False
+    # When a visit happened, in the text's own words, checked against the quote (#5398), else ""
+    when_said: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +177,7 @@ class Waiting:
     # this" carried to the card (its 👥 Some know, hand-over and secret-name rules), never into the
     # kept row, whose view is the gate's (Supervisor's ruling (a) on #4823)
     clue_end: bool = False
+    when_said: str = ""  # a visit's time words from the text (#5398), else ""
 
     @property
     def own_secret(self) -> bool:
@@ -256,16 +260,16 @@ class BackstoryLinks:
                     "INSERT INTO backstory_links (guild_id, campaign_id, subject_id, predicate,"
                     " object_id, quote, secret, detail, truth, created_at, upload, decided,"
                     " known_by, world, inferred_reason, npc_guesses, hand_over_from, hand_over,"
-                    " assumed, inferred_sure)"
+                    " assumed, inferred_sure, when_said)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                    " %s, %s, %s)"
+                    " %s, %s, %s, %s)"
                     " ON CONFLICT DO NOTHING",  # (a pair already waiting keeps its first check)
                     (guild_id, campaign_id, link.subject_id, link.predicate, link.object_id,
                      link.quote[:QUOTE_MAX], link.secret, link.detail, link.truth, now,
                      link.upload[:UPLOAD_MAX], link.decided[:DECIDED_MAX], link.known_by[:ID_MAX],
                      int(link.world), link.inferred[:INFERRED_MAX],
                      Jsonb(_guesses(link.npc_guesses)), *_hand_over(link), link.assumed,
-                     bool(link.inferred and link.inferred_sure)),
+                     bool(link.inferred and link.inferred_sure), link.when_said[:WHEN_MAX]),
                 )  # fmt: skip
                 added += cur.rowcount
                 if cur.rowcount == 0 and link.truth and not link.inferred:
@@ -549,7 +553,7 @@ class BackstoryLinks:
             cur = await conn.execute(
                 "SELECT id, subject_id, predicate, object_id, quote, secret, detail, truth,"
                 " created_at, upload, told, decided, known_by, world, inferred_reason, npc_guesses,"
-                " hand_over_from, hand_over, assumed, inferred_sure"
+                " hand_over_from, hand_over, assumed, inferred_sure, when_said"
                 " FROM backstory_links"
                 " WHERE guild_id = %s AND campaign_id = %s AND assumed = %s"
                 " ORDER BY created_at, subject_id, predicate, object_id",
@@ -621,6 +625,7 @@ class BackstoryLinks:
                         str(entities[prev]["name"]) if prev else "",
                         str(r["hand_over"]) if prev else "", bool(r["assumed"]),
                         bool(r["inferred_sure"]), hidden and not r["secret"],
+                        str(r["when_said"] or ""),
                     )
                 )  # fmt: skip
             # Deletes first, then inserts: a moved row may land on a key a dropped row had.
@@ -631,9 +636,9 @@ class BackstoryLinks:
                     "INSERT INTO backstory_links (guild_id, campaign_id, subject_id,"
                     " predicate, object_id, quote, secret, detail, truth, created_at, id, upload,"
                     " told, decided, known_by, world, inferred_reason, npc_guesses,"
-                    " hand_over_from, hand_over, assumed, inferred_sure)"
+                    " hand_over_from, hand_over, assumed, inferred_sure, when_said)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                    " %s, %s, %s, %s, %s)"
+                    " %s, %s, %s, %s, %s, %s)"
                     # (a stated one moved by a merge onto a key DMbot's assumption holds takes it
                     # over: the DM's question is never lost to a guess, #4173 slice 3)
                     " ON CONFLICT (guild_id, campaign_id, subject_id, predicate, object_id, means)"
@@ -644,7 +649,7 @@ class BackstoryLinks:
                      r["detail"], r["truth"], r["created_at"], r["id"], r["upload"], r["told"],
                      r["decided"], r["known_by"], int(r["world"]), r["inferred_reason"],
                      Jsonb(_guesses(r["npc_guesses"])), r["hand_over_from"], r["hand_over"],
-                     r["assumed"], r["inferred_sure"]),
+                     r["assumed"], r["inferred_sure"], r["when_said"]),
                 )  # fmt: skip
         return out
 

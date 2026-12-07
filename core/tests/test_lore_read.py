@@ -1347,6 +1347,7 @@ class TheKeptDirection(unittest.IsolatedAsyncioTestCase):
                 truth=False, decided="", known_by="", world=0, upload="", inferred="",
                 npc_guesses={}, hand_over="", hand_over_from="",  # (no hand-over, #4115)
                 clue_end=False, own_secret=False,  # (the kept row's own secret, #4823)
+                when_said="",  # (no time said, #5398)
             )  # fmt: skip
 
         await keep_all(memory, store, 1, "c", [waiting("parent"), waiting("")])  # type: ignore[arg-type]

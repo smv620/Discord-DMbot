@@ -2710,6 +2710,10 @@ class ClaimStore:
                     if term.key == KNOWS_PREDICATE
                     else "",
                     learned_game_time=learned,
+                    # when it happened, as the reader said it (#5398): the lines' own words, or
+                    # seen (it happened as the table watched); the days come with #5397's parser
+                    when_words=claim.when_said,
+                    when_from="seen" if claim.when_seen else "",
                 )  # fmt: skip
             finally:
                 w.said_line = None

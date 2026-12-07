@@ -508,6 +508,9 @@ async def keep_all(
                     from_session_at=start if old else None,  # (starts as the old one ends)
                     to_session_at=late_at if late_why else None, end_reason=late_why,
                     hand_over=c.hand_over, hand_over_from=c.hand_over_from,
+                    # a visit's time words from the text, as said (#5398); who said them is set
+                    # once #5397's parser gives them a day or a season
+                    when_words=c.when_said,
                     keep_flags=flags,
                     # (🤫 Keep as secret or Players: hide is the DM's own word, #4524)
                     dm_chose_secret=not keep_flags or players == "hide" or bool(knowers),
@@ -687,6 +690,7 @@ async def _undo_all(
                     # (back with who had it before, so keeping it again ends their part, #4115)
                     hand_over_from=c.hand_over_from,
                     hand_over=c.hand_over,
+                    when_said=c.when_said,  # (its time words wait with it again, #5398)
                 )
             ],
         )

@@ -190,6 +190,8 @@ from dmbot.memory.models import (
     THREAD_TYPES,
     UPLOAD_KINDS,
     UPLOAD_OWN_WRITING,
+    WHEN_FROMS,
+    WHEN_WORDS_MAX,
     WHO_SOURCE,
     WORKED_OUT_SOURCE,
     Alias,
@@ -8785,6 +8787,8 @@ class MemoryStore:
         hand_over: str = "",
         hand_over_from: str = "",
         end_reason: str | None = None,
+        when_words: str = "",
+        when_from: str = "",
     ) -> Written[tuple[Relation, list[Flag]]]:
         """Store a fact, checked against the rules. Problems become flags for the DM to
         review; the fact is stored as given either way. A fact already known is only
@@ -8807,6 +8811,7 @@ class MemoryStore:
                 directional=directional, decided=decided, keep_flags=keep_flags,
                 by_hand=by_hand, knows_how=knows_how, assumed=assumed, route_state=route_state,
                 hand_over=hand_over, hand_over_from=hand_over_from, end_reason=end_reason,
+                when_words=when_words, when_from=when_from,
             )  # fmt: skip
             if known_by and w.source == DM and (value[0].secret or value[0].unrevealed):
                 # The characters who know it from the start (#2935): the same change as the
@@ -8861,6 +8866,8 @@ class MemoryStore:
         hand_over_from: str = "",
         end_reason: str | None = None,
         learned_game_time: int | None = None,
+        when_words: str = "",
+        when_from: str = "",
     ) -> tuple[Relation, list[Flag]]:
         """`add_relation` inside a write that is already open (#1301), with the same checks;
         the write's own source is the fact's source. The caller opened `w` for the right
@@ -8881,7 +8888,10 @@ class MemoryStore:
         there gains the hand-over when it has none, and a twin is never ended here.
         `learned_game_time` (#5362): the game minute the table learned it (`learned_at`), kept on a
         visit only in this slice (fact_times.md, slice 2); any other kind keeps None. A twin that
-        has none gains it; one that has one keeps it (the first time it was learned)."""
+        has none gains it; one that has one keeps it (the first time it was learned).
+        `when_words` and `when_from` (#5398): when the visit happened, in the story's own words, and
+        who said it (`models.WHEN_FROMS`); on a visit only, as the learned time, and a twin with
+        none gains them."""
         source = made_by or w.source
         if bool(hand_over) != bool(hand_over_from) or (hand_over and hand_over not in END_REASONS):
             raise ValueError("A hand-over is a reason and who it came from.")
@@ -8952,6 +8962,11 @@ class MemoryStore:
         )
         if learned is not None and (isinstance(learned, bool) or learned < 0):
             raise ValueError("A game time is a minute from Day 1.")
+        _check_choice(when_from, WHEN_FROMS, "when it happened")
+        is_visit = whereabouts.is_visit(pred.key, detail, types[subject_id], types[object_id])
+        happened_words = " ".join(when_words.split())[:WHEN_WORDS_MAX] if is_visit else ""
+        # (who said it goes with words, or alone for "seen": it happened as it was learned)
+        happened_from = when_from if is_visit and (happened_words or when_from == "seen") else ""
         if pred.key == route_words.ROUTE_TO:
             detail = route_words.canonical(detail)  # ("by road" and "highway" are one road)
         elif route_state:
@@ -8988,6 +9003,7 @@ class MemoryStore:
             both_ways=both_ways, assumed=assumed, route_state=route_state,
             end_reason=end_reason, hand_over=hand_over, hand_over_from=hand_over_from,
             learned_game_time=learned,
+            when_words=happened_words, when_from=happened_from,
         )  # fmt: skip
         existing = await _relations_touching(w, s, o)
         same = duplicate_of(
@@ -9025,6 +9041,13 @@ class MemoryStore:
                 # (a visit kept before the clock ran, or before #5362, learns when it was learned;
                 # one that has a time keeps the first)
                 upgrade = {**upgrade, "learned_game_time": learned}
+            if (
+                (happened_words or happened_from)
+                and live
+                and not (same.when_words or same.when_from)
+            ):
+                # (a visit kept again with words for when it happened, where it had none, #5398)
+                upgrade = {**upgrade, "when_words": happened_words, "when_from": happened_from}
             if same.assumed and not assumed and live and status == CONFIRMED:
                 # (stated and kept now: the guess was right; a mere proposal changes nothing)
                 upgrade = {**upgrade, "assumed": False}
