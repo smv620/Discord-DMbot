@@ -50,6 +50,7 @@ class UnnamedLink:
     role: str
     secret: bool = False  # set by the caller from the named end, as `keep_connections` does
     decided: str = ""  # how it was settled, in fixed words (#2790)
+    when_said: str = ""  # a visit's time words from the text (#5402), checked when it is queued
 
 
 @dataclass
@@ -209,6 +210,7 @@ def _unnamed(u: bg.Unsettled, quote: str, decided: str) -> UnnamedLink:
         anchored=kin,
         role=u.made.words or u.made.how,
         decided=decided,
+        when_said=u.made.when_said,  # (a visit to someone unnamed keeps its time words, #5402)
     )
 
 
@@ -238,7 +240,7 @@ def _pick(
         return None
     return bg.Pick(
         _fixed(u), not u.missing_is_a, u.phrase, tuple(chosen), u.made.how, quote, False,
-        u.made.words, decided,
+        u.made.words, decided, when_said=u.made.when_said,  # (a visit's time words, #5402)
     )  # fmt: skip
 
 

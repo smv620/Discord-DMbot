@@ -322,6 +322,7 @@ class Pick:
     secret: bool = False
     words: str = ""
     decided: str = ""  # how the pronoun was checked (#2790), else ""
+    when_said: str = ""  # a visit's time words from the text (#5402), checked when it is queued
 
 
 @dataclass(frozen=True, slots=True)
@@ -1614,7 +1615,7 @@ def keep_connections(
                 seen_picks.add(again)
                 made_pick = Pick(
                     fixed.name or "", bool(second.ambiguous), word, other.ambiguous or (),
-                    c.how, c.quote, secret, c.words,
+                    c.how, c.quote, secret, c.words, when_said=c.when_said,
                 )  # fmt: skip
                 if c.how == "kin_of" and kin.directional(c.words):
                     # The same contradiction check as for a plain connection: a role said both

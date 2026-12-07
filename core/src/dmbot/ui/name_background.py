@@ -4017,7 +4017,21 @@ async def _unnamed_rows(
         a, b = (fixed, other) if u.fixed_is_a else (other, fixed)
         rows.append(
             NewLink(
-                a, u.how, b, u.quote, u.secret, u.words, truth, upload, u.decided, known_by, world
+                a,
+                u.how,
+                b,
+                u.quote,
+                u.secret,
+                u.words,
+                truth,
+                upload,
+                u.decided,
+                known_by,
+                world,
+                # a visit's time words, only when its stored quote holds them (#5402)
+                when_said=u.when_said
+                if u.how == "located_in" and bg.when_in_quote(u.when_said, u.quote[:QUOTE_MAX])
+                else "",
             )
         )
     return rows
@@ -4072,6 +4086,11 @@ async def _queue_picks(
                     in world_links
                     else 0
                 ),
+                # a visit's time words, only when its stored quote holds them (#5402, as a plain
+                # lore visit's, #5398)
+                when_said=p.when_said
+                if p.how == "located_in" and bg.when_in_quote(p.when_said, p.quote[:QUOTE_MAX])
+                else "",
             )
         )
     added = int(await store.add_which(campaign.guild_id, campaign.id, rows)) if rows else 0
