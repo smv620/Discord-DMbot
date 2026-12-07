@@ -47,7 +47,7 @@ export default function VisitWhen({
     } catch (error) {
       const kind = error instanceof ApiError ? error.kind : "";
       // A refusal of the rules arrives as the store's own sentence: shown as it is, so the DM learns why.
-      const text = error instanceof ApiError && kind === "visit-when" && error.note ? error.note : kind === "gone" ? w.gone : kind === "not-allowed" ? w.notAllowed : w.couldNot;
+      const text = error instanceof ApiError && kind === "visit-when" && error.note ? `${w.couldNotChange} ${error.note}` : kind === "gone" ? w.gone : kind === "not-allowed" ? w.notAllowed : w.couldNot;
       setSaid({ ok: false, text });
     } finally {
       setBusy(false);
@@ -64,6 +64,7 @@ export default function VisitWhen({
       {open && (
         <div class="stack" role="group" aria-label={w.heading}>
           <p class="small muted">{w.heading}</p>
+          <p class="small muted">{w.hint}</p>
           <div class="row">
             <button type="button" class="button secondary" aria-expanded={asking} disabled={busy} onClick={() => setAsking(!asking)}>
               {w.choiceDay}

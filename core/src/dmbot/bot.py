@@ -15735,18 +15735,15 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
 
     def _calendar_of(self, guild_id: int) -> web_actions.CalendarFn:
         """The campaign's calendar, for reading a date the DM typed on the website's 📅 Change when
-        (#5408): the same `clocks.calendar` Discord's screen reads. Day N when it can't be read, so
-        the box still takes "Day 12"."""
+        (#5408): the same `clocks.calendar` Discord's screen reads."""
 
         async def calendar(campaign_id: str) -> Calendar:
-            try:
-                if self.clocks is None:
-                    return Calendar()
-                found: Calendar = await self.clocks.calendar(guild_id, campaign_id)
-                return found
-            except Exception:
-                log.warning("Couldn't read the campaign's calendar for Change when", exc_info=True)
+            # (a read that fails is left to fail: the action says "try again", never a guess from Day N
+            # that could write a typed date on the wrong day)
+            if self.clocks is None:
                 return Calendar()
+            found: Calendar = await self.clocks.calendar(guild_id, campaign_id)
+            return found
 
         return calendar
 

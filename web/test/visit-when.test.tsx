@@ -85,7 +85,7 @@ describe("a DM's 📅 Change when", () => {
     fireEvent.click(screen.getByRole("button", { name: w.choiceDay }));
     fireEvent.input(screen.getByLabelText(w.dayLabel), { target: { value: "Day 40" } });
     fireEvent.click(screen.getByRole("button", { name: w.save }));
-    expect(await screen.findByText("That day is after the table heard about it. Pick Day 10 or earlier.")).toBeTruthy();
+    expect(await screen.findByText("📅 Couldn't change it. That day is after the table heard about it. Pick Day 10 or earlier.")).toBeTruthy();
   });
 
   it("nothing is drawn for a player, for a visit with no offer, or with the switch off", () => {

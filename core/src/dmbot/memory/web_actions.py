@@ -2152,7 +2152,7 @@ _AFTER_HEAD, _, _AFTER_TAIL = visit_when_mod.AFTER_LEARNED.partition("{day}")
 def visit_when_words(error: str) -> str:
     """The store's own sentence for a `visit_when_<code>` error, else "" (not one of these)."""
     code = error.removeprefix(VISIT_WHEN_ERROR) if error.startswith(VISIT_WHEN_ERROR) else ""
-    if code.startswith("after_") and code[6:].isdigit():
+    if code.startswith("after_") and code[6:].isascii() and code[6:].isdigit():
         return visit_when_mod.AFTER_LEARNED.format(day=int(code[6:]))
     return VISIT_WHEN_WORDS.get(code, "")
 
@@ -2164,7 +2164,7 @@ def _visit_when_code(message: str) -> str | None:
             return code
     if message.startswith(_AFTER_HEAD) and message.endswith(_AFTER_TAIL):
         day = message[len(_AFTER_HEAD) : len(message) - len(_AFTER_TAIL)]
-        if day.isdigit():
+        if day.isascii() and day.isdigit():
             return f"after_{day}"
     return None
 
