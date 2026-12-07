@@ -8,6 +8,8 @@ wherever it is set. Outcome words only: nothing here logs the DM's words.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 from dmbot.campaigns.models import CampaignError
 from dmbot.timebot import mark_phrases
 from dmbot.timebot.store import NO_MARK_CLOCK, NOT_A_DM, ClockStore
@@ -31,18 +33,25 @@ def words_of(error: str) -> str:
 
 
 async def apply(
-    clocks: ClockStore, guild_id: int, campaign_id: str, user_id: int, action: str, text: str
+    clocks: ClockStore,
+    guild_id: int,
+    campaign_id: str,
+    user_id: int,
+    action: str,
+    text: str,
+    redate: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
     """Do one queued mark action and say how it ended: '' for done (also when nothing needed
-    changing), else an error word."""
+    changing), else an error word. `redate` (#5428) runs once after a mark that changed, never
+    otherwise; it logs its own failure, so it never changes the answer."""
     try:
         if action == SET:
             said = mark_phrases.read_words(text)
             if said is None:
                 return CANT_READ
-            await clocks.set_mark(guild_id, campaign_id, user_id, said)
+            change = await clocks.set_mark(guild_id, campaign_id, user_id, said)
         elif action == CLEAR and text in ("season", "moon"):
-            await clocks.clear_mark(guild_id, campaign_id, user_id, (text, ""))
+            change = await clocks.clear_mark(guild_id, campaign_id, user_id, (text, ""))
         else:
             return GONE
     except CampaignError as exc:
@@ -50,4 +59,6 @@ async def apply(
         if message == NOT_A_DM:
             return NOT_ALLOWED
         return NO_CLOCK if message == NO_MARK_CLOCK else FAILED
+    if change.changed and redate is not None:
+        await redate()
     return ""

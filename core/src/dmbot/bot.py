@@ -352,6 +352,7 @@ from dmbot.memory import (
     importance_step,
     lore_context,
     lore_queue,
+    mark_redate,
     meaning,
     name_groups,
     name_reader,
@@ -6972,6 +6973,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                     ],
                     mark_undo=change.token,
                 )
+                await mark_redate.after_mark(self.memory, table.guild_id, campaign.id)  # (#5428)
         except CampaignError:
             pass  # (no game clock yet, or not a DM: nothing to mark, nothing to say)
         except Exception:
@@ -15806,7 +15808,13 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             if self.clocks is None:
                 return web_clock_marks.FAILED
             return await web_clock_marks.apply(
-                self.clocks, guild_id, campaign_id, user_id, action, text
+                self.clocks,
+                guild_id,
+                campaign_id,
+                user_id,
+                action,
+                text,
+                redate=lambda: mark_redate.after_mark(self.memory, guild_id, campaign_id),
             )
 
         return run

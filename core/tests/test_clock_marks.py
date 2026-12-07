@@ -224,6 +224,32 @@ class AtTheTableMarks(test_timebot.AtTheTable):
         self.assertEqual([(m.game_day, m.time) for m in got], [(first_day + 2, SUMMER_12)])
         self.assertTrue(any("It replaces the 10th day of summer" in t for t in self.posted))
 
+    # The re-date of the told visits after a mark (#5428)
+    def memory(self, fails: bool = False) -> AsyncMock:
+        mem = AsyncMock()
+        if fails:
+            mem.redate_named.side_effect = RuntimeError("boom")
+        self.bot.memory = cast(Any, mem)
+        return mem
+
+    async def test_a_spoken_mark_re_dates_once_and_a_repeat_or_a_player_does_not(self) -> None:
+        mem = self.memory()
+        await self.press("set", set_to=NOON4)
+        await self.say(PLAYER, "Today is the 10th day of summer.")
+        mem.redate_named.assert_not_awaited()
+        await self.say(DM, "Today is the 10th day of summer.")
+        mem.redate_named.assert_awaited_once_with(GUILD_A, self.a.id)
+        self.table.clock_said.clear()
+        await self.say(DM, "Today is the 10th day of summer.")  # (nothing changed)
+        mem.redate_named.assert_awaited_once()
+
+    async def test_a_failed_re_date_leaves_the_spoken_mark_and_its_line(self) -> None:
+        self.memory(fails=True)
+        await self.press("set", set_to=NOON4)
+        await self.say(DM, "Today is the 10th day of summer.")
+        self.assertEqual([m.time for m in await self.marks()], [SUMMER_10])
+        self.assertTrue(any("marked it" in t for t in self.posted))
+
 
 class Words(ClockCase):
     def test_what_dmbot_says_back(self) -> None:
@@ -333,6 +359,67 @@ class Buttons(test_gametime.PlayersClock):
         again = self.interaction()
         await clock_marks.ClockMarkUndoButton(self.a.id, change.token).callback(cast(Any, again))
         self.assertEqual(self.said(again), clock_marks.STALE)
+
+    # The re-date of the told visits after a mark (#5428)
+    def memory(self, fails: bool = False) -> AsyncMock:
+        mem = AsyncMock()
+        if fails:
+            mem.redate_named.side_effect = RuntimeError("boom")
+        self.discord.memory = mem
+        return mem
+
+    async def test_the_form_re_dates_once_after_a_change_and_not_after_none(self) -> None:
+        mem = self.memory()
+        await self.press("set", set_to=test_gametime.NOON4)
+        await clock_marks.mark_today(
+            cast(Any, self.interaction()), self.a.id, "the middle of summer"
+        )
+        await clock_marks.mark_today(
+            cast(Any, self.interaction(test_gametime.PLAYER)), self.a.id, "the 10th day of summer"
+        )
+        mem.redate_named.assert_not_awaited()
+        await clock_marks.mark_today(cast(Any, self.interaction()), self.a.id, "10th of summer")
+        await clock_marks.mark_today(
+            cast(Any, self.interaction()), self.a.id, "the 10th day of summer"
+        )
+        mem.redate_named.assert_awaited_once_with(test_gametime.GUILD, self.a.id)
+        await clock_marks.mark_today(
+            cast(Any, self.interaction()), self.a.id, "the 10th day of summer"
+        )  # (the same again changes nothing)
+        mem.redate_named.assert_awaited_once()
+
+    async def test_undo_re_dates_once_and_a_stale_or_player_undo_does_not(self) -> None:
+        mem = self.memory()
+        await self.press("set", set_to=test_gametime.NOON4)
+        change = await self.clocks.set_mark(
+            test_gametime.GUILD, self.a.id, test_gametime.DM, SUMMER_10
+        )
+        undo = clock_marks.ClockMarkUndoButton(self.a.id, change.token)
+        await undo.callback(cast(Any, self.interaction(test_gametime.PLAYER)))
+        mem.redate_named.assert_not_awaited()
+        await undo.callback(cast(Any, self.interaction()))
+        mem.redate_named.assert_awaited_once_with(test_gametime.GUILD, self.a.id)
+        await undo.callback(cast(Any, self.interaction()))  # (stale now)
+        mem.redate_named.assert_awaited_once()
+
+    async def test_a_failed_re_date_still_gives_the_dm_the_usual_answer(self) -> None:
+        self.memory(fails=True)
+        await self.press("set", set_to=test_gametime.NOON4)
+        it = self.interaction()
+        await clock_marks.mark_today(cast(Any, it), self.a.id, "the 10th day of summer")
+        self.assertIn(
+            "📌 Marked: today is the 10th day of summer", it.followup.send.await_args.args[0]
+        )
+        self.assertEqual([m.time for m in await self.marks()], [SUMMER_10])
+        change = await self.clocks.set_mark(
+            test_gametime.GUILD, self.a.id, test_gametime.DM, SUMMER_12
+        )
+        undo = self.interaction()
+        await clock_marks.ClockMarkUndoButton(self.a.id, change.token).callback(cast(Any, undo))
+        self.assertEqual(
+            undo.edit_original_response.await_args.kwargs["content"], clock_marks.UNDONE
+        )
+        self.assertEqual([m.time for m in await self.marks()], [SUMMER_10])
 
     async def test_a_player_cannot_press_undo(self) -> None:
         await self.press("set", set_to=test_gametime.NOON4)
