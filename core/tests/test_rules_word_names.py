@@ -104,7 +104,7 @@ class TheRules(unittest.TestCase):
         self.assertEqual((kept, why), ([], {"perception": nr.RULES_WORD}))
 
     def test_the_instructions_ask_for_the_sense(self) -> None:
-        self.assertEqual(nr.PROMPT_VERSION, "names-3")
+        self.assertEqual(nr.PROMPT_VERSION, "names-4")  # (4: the calendar words, #5378)
         self.assertIn('"sense": "name"', nr.SYSTEM)
         self.assertIn('"sense": "unsure"', nr.SYSTEM)
 

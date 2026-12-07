@@ -16,9 +16,9 @@ Supervisor's ruling on #5133):
    typed one, else the most heard, else the first found (rule 4); with capitals when nothing typed
    or capitalised was heard;
 6. the groups are ordered by how sure DMbot is: introduced or typed first, then times heard; a
-   rules word the reader was unsure was used as a name comes after every other suggestion, needs 2
-   hearings, and at most `UNSURE_CAP` are offered a session (#5214 part 2a; the rest end
-   `UNSURE_OVER`, dropped and traced, never held).
+   rules or calendar word the reader was unsure was used as a name comes after every other
+   suggestion, needs 2 hearings, and at most `UNSURE_CAP` are offered a session (#5214 part 2a,
+   #5378; the rest end `UNSURE_OVER`, dropped and traced, never held).
 
 Every spelling ends exactly once: offered (the shown one), or with one fixed reason. Pure: no store,
 no Discord, no AI. Names, never lines, so nothing here is logged.
@@ -55,7 +55,8 @@ GROUPED = "grouped_into_another"  # one spelling of a group whose shown spelling
 # Slice 4 (#5133): close to a known name and asked of PlotBot's name pass, which fixed it, said
 # it is new, or asked the DM: never a second "Sounds like" question
 TO_NAME_PASS = "decided_by_name_pass"
-# #5214 part 2a: a rules word the reader was unsure was used as a name, past the session's cap
+# #5214 part 2a (and #5378): a rules or calendar word the reader was unsure was used as a name,
+# past the session's cap
 UNSURE_OVER = "unsure_over_the_number"
 UNSURE_CAP = 2  # (Supervisor's ruling on #5214: 2, revisited with the scored counts)
 # Close to a known name, but past the pass's limit: the card asks it (the Expert, on #5133)
@@ -76,7 +77,7 @@ class Spelling:
     typed: int = 0
     kind: str = ""
     ordinary: bool = False  # (the loosened scan's mark: every word also said in lower case)
-    unsure: bool = False  # a rules word the reader was unsure was used as a name (#5214 2a)
+    unsure: bool = False  # a rules or calendar word the reader was unsure of (#5214, #5378)
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,12 +112,12 @@ class Group:
     kind: str  # the reader's kind given most, '' when none gave one
     heard_wrong: Match | None = None  # the known name it is close to (the card asks, until slice 4)
     typed_times: int = 0  # of its hearings, how many a person typed (the card says so, 3c)
-    unsure: bool = False  # every spelling a rules word the reader was unsure of (#5214 2a)
+    unsure: bool = False  # every spelling a rules or calendar word it was unsure of (#5214)
 
     @property
     def sure(self) -> bool:
-        """Introduced by name or typed: offered first (section 6). Never an unsure rules word: it
-        comes after every other suggestion, whatever its reason (#5214 2a)."""
+        """Introduced by name or typed: offered first (section 6). Never an unsure rules or
+        calendar word: it comes after every other suggestion, whatever its reason (#5214, #5378)."""
         return not self.unsure and (self.why == INTRODUCED or self.typed)
 
     def suggestion(self) -> Suggestion:
@@ -156,7 +157,8 @@ def _why(whys: Iterable[str]) -> str:
 
 def needed(why: str, typed: bool, unsure: bool = False) -> int:
     """The hearings a group needs (section 5's table): introduced or typed, once; anything else,
-    twice in the group; a rules word the reader was unsure of, twice whatever its reason (#5214)."""
+    twice in the group; a rules or calendar word the reader was unsure of, twice whatever its
+    reason (#5214, #5378)."""
     if unsure:
         return MIN_TIMES
     return 1 if why == INTRODUCED or typed else MIN_TIMES
@@ -358,9 +360,9 @@ def settle(
                 unsure,
             )
         )
-    # (an unsure rules word after every other suggestion, and at most UNSURE_CAP of them: #5214.
-    # Capped here, before the name pass takes its groups: a kept one it takes is not replaced by
-    # one dropped, so the session asks at most 2, never more.)
+    # (an unsure rules or calendar word after every other suggestion, and at most UNSURE_CAP of
+    # them: #5214, #5378. Capped here, before the name pass takes its groups: a kept one it takes
+    # is not replaced by one dropped, so the session asks at most 2, never more.)
     out.offered.sort(key=lambda g: (g.unsure, not g.sure, -g.times, g.name.casefold()))
     unsure_seen = 0
     kept: list[Group] = []

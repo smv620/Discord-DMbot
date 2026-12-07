@@ -6353,6 +6353,21 @@ class MemoryStore:
             return set()
         return {name_key(n) for n in calendar_names(clock["calendar_kind"], clock["calendar_def"])}
 
+    async def calendar_words(self, guild_id: int, campaign_id: str) -> list[str]:
+        """The campaign's calendar words as its calendar spells them ("Ches'tal", "Midwinter"), for
+        the name reader, which matches the lines' own spelling (#5378); `calendar_keys` is the same
+        set as name keys. Empty for Days, no clock, or a definition that no longer reads."""
+        async with self._read(guild_id, campaign_id) as scope:
+            cur = await scope.conn.execute(
+                "SELECT calendar_kind, calendar_def FROM game_clocks"
+                " WHERE guild_id = %s AND campaign_id = %s",
+                scope.ids,
+            )
+            clock = await cur.fetchone()
+        if clock is None:
+            return []
+        return sorted(set(calendar_names(clock["calendar_kind"], clock["calendar_def"])))
+
     async def refused_spellings(self, guild_id: int, campaign_id: str) -> set[tuple[str, str]]:
         """(entry id, `name_key`) of every other name the DM turned down: "No, two places" (#3037)
         is remembered, so that spelling is never offered as the same place again."""

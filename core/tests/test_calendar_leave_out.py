@@ -7,9 +7,10 @@ import unittest
 
 from psycopg.types.json import Jsonb
 
+from dmbot.memory.models import name_key
 from dmbot.timebot import calendar as cal
 from dmbot.timebot import layout as lay
-from tests.test_memory_store import GUILD_A, MemoryTest
+from tests.test_memory_store import DM, GUILD_A, GUILD_B, MemoryTest
 
 VALE = lay.Layout(
     "Vale",
@@ -82,6 +83,23 @@ class TheStore(MemoryTest):
         self.assertEqual(await self.memory.calendar_keys(GUILD_A, self.c), set())
         await self.put_calendar("custom", 1201, 91, {"layout": {}, "weekday": 0})
         self.assertEqual(await self.memory.calendar_keys(GUILD_A, self.c), set())  # (never raises)
+
+    async def test_the_reader_gets_the_calendars_own_spelling(self) -> None:
+        await self.put_calendar("custom", 1201, 91, cal.def_of(OWN))
+        words = await self.memory.calendar_words(GUILD_A, self.c)
+        self.assertEqual(
+            {name_key(w) for w in words}, await self.memory.calendar_keys(GUILD_A, self.c)
+        )
+        self.assertEqual(words, sorted(words))
+
+    async def test_another_campaigns_calendar_is_never_this_ones(self) -> None:
+        """#5378: only this campaign's own words, never another campaign's, in its server or not."""
+        await self.put_calendar("harptos", 1492, 195, None)
+        other = (await self.campaigns.create(GUILD_A, "Elsewhere", DM)).id
+        elsewhere = (await self.campaigns.create(GUILD_B, "Far away", DM)).id
+        for guild, campaign in ((GUILD_A, other), (GUILD_B, elsewhere)):
+            self.assertEqual(await self.memory.calendar_keys(guild, campaign), set())
+            self.assertEqual(await self.memory.calendar_words(guild, campaign), [])
 
     async def test_no_game_clock_is_no_names(self) -> None:
         self.assertEqual(await self.memory.calendar_keys(GUILD_A, self.c), set())

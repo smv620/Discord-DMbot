@@ -19,7 +19,9 @@ Rules held in code, not trust (design section 11):
   offered when the reader says the lines use it as a name (`sense`): "name", or "unsure" (asked,
   at most `name_groups.UNSURE_CAP` a session, after every other suggestion). Its hearings are only
   the lines the reader cited, never one with a roll after it ("insight check"). The list only
-  ever refuses; the reader's word only decides whether the DM is asked.
+  ever refuses; the reader's word only decides whether the DM is asked. A word of the campaign's
+  own calendar (`calendar_word`, #5364) opens the same way (#5378): an NPC called Autumn, a town
+  called Hammer, heard only in a cited line that doesn't use it as a date ("Hammer 3rd").
 - **The transcript is data.** A name that reads like an instruction is refused (`instruction`).
 - **How many hearings** (section 5): a name introduced ("a dwarf called …") needs one; addressed,
   a place or spoken of needs two. Grouping by sound is slice 3, so here a name's hearings are
@@ -58,7 +60,9 @@ from dmbot.names import not_names
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "names-3"  # (2: "singled_out", #5173; 3: a rules word used as a name, #5214)
+# (2: "singled_out", #5173; 3: a rules word used as a name, #5214; 4: the campaign's calendar words
+# and their sense, sent only when it has some, #5378)
+PROMPT_VERSION = "names-4"
 BATCH_LINES = 60  # lines a call reads; a few before it go with it for context, never cited
 CONTEXT_LINES = 4
 MIN_SPLIT = 8  # a cut or overfull answer is asked again in halves, down to this many lines
@@ -151,7 +155,7 @@ class Heard:
     kind: str  # the lore read's word (`background.KINDS` keys)
     why: str  # one of WHYS
     lines: tuple[str, ...]  # the cited lines that hold it
-    sense: str = ""  # a rules word used as a name: AS_NAME or UNSURE (#5214 2a); '' otherwise
+    sense: str = ""  # a rules or calendar word used as a name: AS_NAME or UNSURE (#5214, #5378)
 
     @property
     def key(self) -> str:
@@ -180,6 +184,23 @@ def known_block(known: Iterable[str]) -> str:
     `KNOWN_SENT`; any others are left out by code all the same)."""
     names = sorted({" ".join(n.split()) for n in known if n.strip()})[:KNOWN_SENT]
     return "<known>\n" + "\n".join(names) + "\n</known>"
+
+
+CALENDAR_NOTE = """The words in <calendar> are this game's own dates: its months, seasons,
+festivals and days of the week. Leave one out when the lines use it as a date ("on hammer 3rd", "in
+autumn"). List it only when the lines use it as the own name of one particular someone or something
+("autumn said", "we rode into hammer"), and then add "sense": "name", or "sense": "unsure" if you
+can't tell."""
+
+
+def calendar_block(words: Iterable[str]) -> str:
+    """The campaign's calendar words with what to do with them (#5378), or "" when it has none:
+    then the batch reads exactly as it did before, so a campaign with no calendar is not moved."""
+    shown = sorted({" ".join(w.split()).replace("<", "‹").replace(">", "›") for w in words})
+    shown = [w for w in shown if w]
+    if not shown:
+        return ""
+    return "<calendar>\n" + "\n".join(shown) + "\n</calendar>\n" + CALENDAR_NOTE + "\n"
 
 
 def _text(value: object) -> str:
@@ -211,6 +232,90 @@ def holds(line: str, name: str) -> bool:
 _ROLLS = [w.split() for w in ROLL_WORDS] + [
     [*w.split()[:-1], w.split()[-1] + "s"] for w in ROLL_WORDS
 ]
+
+
+# A date said with a calendar word (#5378): the day as a number ("3", "3rd") or a spoken ordinal
+# ("third", "twenty-third", "twenty third"), a year ("1492"). Only next to the word with nothing but
+# spaces between, so "On Hammer 3rd, Autumn said" is still a hearing of Autumn.
+_ORDINALS = frozenset(
+    [
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "eleventh",
+        "twelfth",
+        "thirteenth",
+        "fourteenth",
+        "fifteenth",
+        "sixteenth",
+        "seventeenth",
+        "eighteenth",
+        "nineteenth",
+        "twentieth",
+        "thirtieth",
+    ]
+)
+_NUMBER = re.compile(r"\d{1,3}")
+_NUMBERED = re.compile(r"\d{1,3}(?:st|nd|rd|th)")
+_YEAR = re.compile(r"\d{4}")
+_TOKEN = re.compile(r"[^\W_]+(?:'[^\W_]+)*|[^\w\s]")  # (a word, or one mark that ends a run)
+
+
+def _tokens(line: str) -> list[str]:
+    # (as `_words`, but a mark stays as its own token, so nothing reaches across it; a hyphen
+    # splits a word as it does there: "twenty-third" is "twenty", "third")
+    folded = line.translate(_APOSTROPHES).casefold()
+    return [t for t in _TOKEN.findall(folded) if t != "-"]
+
+
+def said_as_date(line: str, name: str) -> bool:
+    """Whether every place this line holds the name says it as a date (#5378):
+    - a day after it: "Hammer 3rd", "Hammer the third", or a plain "Hammer 3" that ends the words
+      there ("Hammer 3, we left"), never "Autumn 3 times";
+    - a year after it: "Hammer 1492";
+    - a day before it: "3rd Hammer", "the 3rd of Hammer", "the third day of Hammer", "3 of Hammer".
+    Nothing but spaces may stand between, so "On Hammer 3rd, Autumn said" is a hearing of Autumn.
+    "In autumn" is left to the reader's stated sense, as the ruling says: a season alone has no
+    day. A line that also says it plainly is a hearing."""
+    want, toks = _words(name), _tokens(line)
+    if not want:
+        return False
+    n = len(want)
+    places = [i for i in range(len(toks) - n + 1) if toks[i : i + n] == want]
+
+    def at(k: int) -> str:
+        return toks[k] if 0 <= k < len(toks) else ""
+
+    def day(t: str) -> bool:
+        return bool(_NUMBERED.fullmatch(t)) or t in _ORDINALS
+
+    def ends(k: int) -> bool:  # (no word follows: the end, or a mark)
+        return not at(k) or not at(k)[0].isalnum()
+
+    def dated(i: int) -> bool:
+        after = i + n
+        if day(at(after)) or _YEAR.fullmatch(at(after)):
+            return True
+        if at(after) == "the" and at(after + 1) in _ORDINALS:
+            return True
+        if _NUMBER.fullmatch(at(after)) and ends(after + 1):
+            return True
+        before = i - 1
+        if day(at(before)):
+            return True
+        if at(before) == "of":
+            k = before - 1 - (at(before - 1) == "day")
+            return day(at(k)) or bool(_NUMBER.fullmatch(at(k)))
+        return False
+
+    return bool(places) and all(dated(i) for i in places)
 
 
 def holds_as_name(line: str, name: str) -> bool:
@@ -272,8 +377,9 @@ def check(
     """One item of an answer, checked: (the name heard, LISTED) or (None, the reason it was
     refused). `lines`: this batch's citable lines, by number; `skip`: name keys never to suggest,
     each with its own reason (`KNOWN_NAME`, `AT_TABLE`, `NOT_A_NAME`), so a trace can tell them
-    apart; `rules`: the campaign's (target, fallback) rulesets, whose spells and kinds of monster
-    are not the campaign's names."""
+    apart, except `CALENDAR_WORD`, which the reader's stated sense may open (#5378); `rules`: the
+    campaign's (target, fallback) rulesets, whose spells and kinds of monster are not the
+    campaign's names."""
     if not isinstance(item, dict):
         return None, BAD_LINES
     name = _text(item.get("name"))
@@ -306,8 +412,20 @@ def check(
     key = name_key(name)
     if not key:
         return None, NOT_IN_LINES
-    if key in skip:
+    if key in skip and skip[key] != CALENDAR_WORD:
         return None, skip[key]
+    if key in skip:
+        # A word of the campaign's calendar used as a name (#5378, as a rules word below): offered
+        # only on the reader's stated sense, heard only in a cited line that is no date of it
+        sense = _text(item.get("sense")).casefold()
+        holding = tuple(
+            n for n in holding if holds_as_name(lines[n], name) and not said_as_date(lines[n], name)
+        )  # (a weekday called "Strength": "make a strength check" is no hearing either)
+        if sense not in SENSES or not holding:
+            return None, CALENDAR_WORD
+        if key in COMMON or not_names.is_not_name(name) or not_names.shape_of(name) is not None:
+            return None, ORDINARY_WORD
+        return Heard(name, kind, why, holding, sense), LISTED
     core = name_key(without_roll(name))
     if core != key:
         # ("Strahd check": a hearing of a name DMbot has, or else never a new name, #5214)
@@ -380,7 +498,7 @@ class Found:
     why: str
     times: int
     lines: tuple[str, ...]
-    sense: str = ""  # a rules word used as a name: AS_NAME, or UNSURE when no batch was sure
+    sense: str = ""  # a rules or calendar word used as a name: AS_NAME, or UNSURE when none sure
 
 
 def tally(
@@ -462,7 +580,9 @@ class Read:
     stopped_speaking: int = 0  # names dropped: a speaker of their lines stopped meanwhile
 
 
-def _ask(rows: Sequence[Row], context: Sequence[Row], known: Iterable[str]) -> str:
+def _ask(
+    rows: Sequence[Row], context: Sequence[Row], known: Iterable[str], calendar: Iterable[str] = ()
+) -> str:
     def line(r: Row) -> str:
         text = " ".join(r.text.split()).replace("<", "‹").replace(">", "›")
         return f"{r.number} {'DM' if r.dm else 'Player'}: {text}"
@@ -470,7 +590,8 @@ def _ask(rows: Sequence[Row], context: Sequence[Row], known: Iterable[str]) -> s
     before = "\n".join(line(r) for r in context)
     body = "\n".join(line(r) for r in rows)
     lead = f"<before>\n{before}\n</before>\n" if before else ""
-    return f"{known_block(known)}\n{lead}<transcript>\n{body}\n</transcript>"
+    dates = calendar_block(calendar)
+    return f"{known_block(known)}\n{dates}{lead}<transcript>\n{body}\n</transcript>"
 
 
 async def read(
@@ -483,6 +604,7 @@ async def read(
     max_tokens: int,
     rules: tuple[str, str] | None = None,
     progress: Callable[[int, int], Awaitable[None]] | None = None,
+    calendar: Sequence[str] = (),
 ) -> Read:
     """Read the session's `rows` batch by batch (design section 4). Who is recorded is asked
     before each batch (a line of someone who stopped is never sent) and again after its answer (a
@@ -492,7 +614,8 @@ async def read(
     that still fails is counted `unread`, never as "no names". The calls are capped at
     `CALLS_PER_BATCH` per batch for the whole session, so no answer can make the read loop; what
     the cap leaves is counted `unread`. `progress` is awaited with (batch n, of m) before each
-    one. Counts only in the log."""
+    one. `calendar`: the campaign's calendar words still open to the reader's sense, as its calendar
+    spells them (#5378), sent with each batch only when there are some. Counts only in the log."""
     out = Read()
     known = list(known)
     starts = list(range(0, len(rows), BATCH_LINES))
@@ -504,7 +627,7 @@ async def read(
             except Exception as exc:  # (the wait's line is a nicety: never stops the read)
                 log.warning("Name reader: progress failed (%s)", type(exc).__name__)
         await _read_part(client, rows, start, start + BATCH_LINES, skip, known, consenting,
-                         max_tokens, rules, out)  # fmt: skip
+                         max_tokens, rules, out, calendar)  # fmt: skip
     log.info(  # counts only
         "Name reader: %d call(s), %d name(s) checked, %d refused, %d batch(es) not read",
         out.calls, len(out.heard), sum(out.refused.values()), out.unread,
@@ -523,6 +646,7 @@ async def _read_part(
     max_tokens: int,
     rules: tuple[str, str] | None,
     out: Read,
+    calendar: Sequence[str] = (),
 ) -> None:
     end = min(end, len(rows))  # (a short last batch is halved by the lines it has)
     agreed = set(await consenting())
@@ -538,7 +662,11 @@ async def _read_part(
             return
         out.calls += 1
         try:
-            reply = await client.complete(SYSTEM, _ask(part, context, known), max_tokens=max_tokens)
+            # (only the calendar words still open: one that is a name DMbot has, a person at the
+            # table or "Not a name" stays shut, so the reader is never asked about it, #5378)
+            open_words = [w for w in calendar if skip.get(name_key(w)) == CALENDAR_WORD]
+            asked = _ask(part, context, known, open_words)
+            reply = await client.complete(SYSTEM, asked, max_tokens=max_tokens)
         except Exception as exc:  # (never fatal: the batch is reported as not read)
             log.warning("Name reader: a call failed (%s)", type(exc).__name__)
             continue
@@ -550,9 +678,9 @@ async def _read_part(
     if halve and end - start > MIN_SPLIT:
         middle = start + (end - start) // 2
         await _read_part(client, rows, start, middle, skip, known, consenting, max_tokens, rules,
-                         out)  # fmt: skip
+                         out, calendar)  # fmt: skip
         await _read_part(client, rows, middle, end, skip, known, consenting, max_tokens, rules,
-                         out)  # fmt: skip
+                         out, calendar)  # fmt: skip
         return
     if got is None or got.unreadable:
         out.unread += 1
