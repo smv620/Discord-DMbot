@@ -46,3 +46,15 @@ class TheWords(Visits):
         )
         links = [link for e in got["edges"] for link in e["links"]]
         self.assertTrue(any(link.get("learned") == "learned on Day 10" for link in links))
+
+    async def test_a_line_that_is_no_visit_or_not_confirmed_gets_none(self) -> None:
+        async with self.memory._write(self.g, self.one.id, "dm") as w:
+            await w.update(RELATIONS, self.visit, {"status": "proposed"})
+        page = await self.shown()
+        self.assertNotIn("learned", page["edges"][0]["links"][0])  # (unconfirmed)
+        self.assertNotIn("learned", page["edges"][0]["links"][1])  # (a road)
+
+    async def test_an_id_of_another_campaign_and_a_made_up_one_get_none(self) -> None:
+        page = {"edges": [{"links": [{"id": "a" * 32}]}]}
+        await visit_learned.with_visit_learned(self.web, self.session, self.cref, page)
+        self.assertNotIn("learned", page["edges"][0]["links"][0])

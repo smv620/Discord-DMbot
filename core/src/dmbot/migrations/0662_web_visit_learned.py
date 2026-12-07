@@ -9,7 +9,8 @@ the card does. Unlike the clock door it is not DM-only: it answers any member of
 server, as the route-length door (0589) does, because Discord's card shows the same words to them.
 It gives no game minute to the page (the API words it) and nothing for a connection that is not
 confirmed. The ids come from the page the API has already shaped for the reader, so a held-back
-connection is never asked about. Read only: no table or row changes.
+connection is never asked about (a caller that guessed a 32-hex id could ask the door directly
+and would get only a game day of a confirmed visit). Read only: no table or row changes.
 """
 
 from __future__ import annotations
