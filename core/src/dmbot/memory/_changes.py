@@ -161,14 +161,15 @@ CLAIMS = Table(
     ("id", "subject", "relationship", "object", "details", "how", "lines", "speaker_ids",
      "source", "prompt_version", "model", "status", "reason", "session_started_at",
      "created_at", "decided_at", "fact_id", "reading", "subject_picked", "object_picked",
-     "when_said", "when_seen"),
+     "when_said", "when_seen", "learned_game_time"),
     logged=False,
     # a claim that is a belief for the DM to place (#2412); the entries the DM picked for a name
     # that could mean two (#3238); the reader's words for when it happened, and whether the table
-    # saw it (#5362, written from slice 3 of docs/design/fact_times.md)
+    # saw it (#5362, written from slice 3 of docs/design/fact_times.md); for a visit, the game
+    # minute the table learned it, stored at filing for the website (#5424; None: not known)
     defaults={
         "reading": None, "subject_picked": None, "object_picked": None, "when_said": "",
-        "when_seen": False,
+        "when_seen": False, "learned_game_time": None,
     },
 )  # fmt: skip
 # A character's links to the rules (#1034): species, creature type, stat block, class,
