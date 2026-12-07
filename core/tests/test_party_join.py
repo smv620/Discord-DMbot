@@ -150,8 +150,10 @@ class TheQuestion(Party):
 
     async def test_what_the_party_knows_is_dated_to_the_join_not_the_answer(self) -> None:
         """#5412 (Supervisor's review of #5414): Cara joins during one session, the DM answers
-        only after a later one, and what she is given carries the session she joined in. (Join
-        questions are sent outside play only, so each session here has ended before the answer.)"""
+        only after a later one, and what the answer gives her carries the session she joined in.
+        (Join questions are sent outside play only, so each session here has ended before the
+        answer. Rows Cara had before the answer, such as knowing her own entry, are not the
+        answer's and keep their own time.)"""
         sid = await self.sessions.open_session(GUILD, self.c, 9_000)  # (the session Cara joins in)
         async with self.db.guild(GUILD) as conn:
             await conn.execute(
@@ -163,17 +165,25 @@ class TheQuestion(Party):
         self.now = 30_000
         [q] = await self.memory.join_questions_to_send(GUILD, self.c)
         assert q.group_id is not None
+        before = await self.cara_times(cara)
         await self.memory.join_answer_party(GUILD, self.c, q.group_id)
+        given = {k: v for k, v in (await self.cara_times(cara)).items() if k not in before}
+        self.assertTrue(given)
+        self.assertEqual(set(given.values()), {(9_000, None)})  # (no clock ran: never a guess)
+
+    async def cara_times(self, cara: str) -> dict[str, tuple[object, object]]:
         async with self.db.guild(GUILD) as conn:
             cur = await conn.execute(
-                "SELECT DISTINCT k.learned_session_at, k.learned_game_time FROM memory_knowers k"
+                "SELECT k.id, k.learned_session_at, k.learned_game_time FROM memory_knowers k"
                 " JOIN memory_perspectives p ON p.id = k.perspective_id"
                 " AND p.guild_id = k.guild_id AND p.campaign_id = k.campaign_id"
                 " WHERE k.guild_id = %s AND k.campaign_id = %s AND p.entity_id = %s",
                 (GUILD, self.c, cara),
             )
-            got = {(r["learned_session_at"], r["learned_game_time"]) for r in await cur.fetchall()}
-        self.assertEqual(got, {(9_000, None)})  # (no clock ran: the session, never a guess)
+            return {
+                str(r["id"]): (r["learned_session_at"], r["learned_game_time"])
+                for r in await cur.fetchall()
+            }
 
     async def test_what_the_party_knows_copies_the_counted_things_once_with_undo(self) -> None:
         cara = await self.pc("Cara", CARA)
