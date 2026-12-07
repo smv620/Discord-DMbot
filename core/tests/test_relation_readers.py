@@ -199,6 +199,8 @@ STORE = {
     "group_hints": "confirmed member_of ties for the DM's name question; names only",
     "_confirm_group_memberships": "writes: confirms the DM's own proposed member_of; no reading",
     "_settle_whereabouts": "writes: ends an item's other whereabouts; shows players nothing",
+    "kept_newer_visit": DM_ONLY + ": the DM's card's line about a newer visit kept from the "
+    "players (#5417); a player's view never asks",
     "_resettle": CONFIRMED_ONLY
     + ": writes: re-orders a mover's confirmed visits by their times, after a confirm (#5404); "
     "shows players nothing",

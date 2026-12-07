@@ -9768,6 +9768,26 @@ class MemoryStore:
             viewer = gate.Viewer.player(mine) if mine else gate.Viewer.the_world()
             return await gate.entries_for(scope, viewer) | mine
 
+    async def kept_newer_visit(
+        self, guild_id: int, campaign_id: str, mover_id: str
+    ) -> tuple[Relation, Relation] | None:
+        """For the DM's card only (#5417, fact_times.md 8, answer 2): (the visit the players see as
+        last known, the newer one kept from them), by `whereabouts.kept_newer`, or None. Reads
+        only; never for a player's view."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            mover = await scope.get(ENTITIES, mover_id, lock=False)
+            if mover is None:
+                return None
+            rows = await scope.select(
+                RELATIONS, " AND subject_id = %s AND predicate = %s AND status = %s",
+                [mover_id, whereabouts.LOCATED, CONFIRMED],
+            )  # fmt: skip
+            visits = [_relation(r) for r in rows]
+            if sum(1 for v in visits if v.secret or v.unrevealed) == 0:
+                return None  # (nothing kept from the players: the common case, one read)
+            lines = await _first_lines(scope, visits)
+            return whereabouts.kept_newer(visits, str(mover["type"]), lines.get)
+
     async def own_learned_times(
         self, guild_id: int, campaign_id: str, user_id: int, relation_ids: Sequence[str]
     ) -> dict[str, int | None]:
@@ -12264,7 +12284,7 @@ async def _resettle(
     return changes
 
 
-async def _first_lines(w: Changes, facts: Sequence[Relation]) -> dict[str, int]:
+async def _first_lines(w: Scope, facts: Sequence[Relation]) -> dict[str, int]:
     """The first transcript line of the claim that made each of these facts, in the fact's own
     session, to order two visits said in one session (#4530). Numbers only, never words; a claim
     whose lines went with a speaker's consent has none, and nothing orders it."""

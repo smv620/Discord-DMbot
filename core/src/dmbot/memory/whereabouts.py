@@ -330,6 +330,41 @@ def replay_visits(
     return out
 
 
+def kept_newer(
+    visits: Sequence[Relation], kind: str, line_of: Callable[[str], int | None]
+) -> tuple[Relation, Relation] | None:
+    """The DM's "Kept from the players" visit (fact_times.md 8, answer 2; #5417): the
+    mover's visit the players may not see that 2.5's order puts after the one they see as last
+    known. A hidden visit never ends a shown one (rule 7), so both stay "last seen"; the players'
+    last known is their one live visit, unchanged. None when the players have no one live visit
+    (a mover whose visits are all hidden: the DM's card shows it as today), when no hidden visit is
+    ordered after it (older, or nothing orders the two: never a guess), or when several are and
+    none is after all the others. Returns (the visit the players see, the newer one kept from
+    them), so the card puts its line under exactly the visit worked out here. Only for a mover
+    (`_moves`): an item's or a place's "located in" is no visit.
+
+    Its sighting is matched by its stored word alone, so a home ("lives in") is never the visit
+    the players see (the reviewer)."""
+    if not _moves(kind):
+        return None
+    present = [
+        v
+        for v in visits
+        if v.predicate == LOCATED
+        and v.status == CONFIRMED
+        and v.to_session_at is None
+        and place_words.slot(v.detail, kind) == (place_words.LAST_SEEN, False)
+    ]
+    shown = [v for v in present if not _hidden(v)]
+    if len(shown) != 1:
+        return None
+    newer = [v for v in present if _hidden(v) and visit_order(v, shown[0], line_of) == 1]
+    for v in newer:
+        if all(o is v or visit_order(v, o, line_of) == 1 for o in newer):
+            return shown[0], v
+    return None
+
+
 def _replayable(v: Relation) -> bool:
     """A visit the order placed: live with its present word, or made history by the order (ended,
     "was in", no other reason than a move). Never a "was in" said as the past with no end, nor an
