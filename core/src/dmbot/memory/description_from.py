@@ -54,6 +54,13 @@ def heard(speakers: Iterable[int]) -> From:
     return From(SESSION, speakers=tuple(sorted({int(s) for s in speakers})))
 
 
+def heard_or_unknown(speakers: Iterable[int]) -> From | None:
+    """Words read from these speakers' lines; unknown when none is known, since a session mark with
+    no speakers would read as "nobody to check" (the reviewer, #5333)."""
+    said = tuple(speakers)
+    return heard(said) if said else None
+
+
 def columns(mark: From | None) -> dict[str, Any]:
     """The three columns for a write that sets a description, from its mark (None: unknown)."""
     if mark is None:
@@ -68,13 +75,14 @@ def columns(mark: From | None) -> dict[str, Any]:
 def of_row(row: Mapping[str, Any]) -> From | None:
     """The mark a row holds (None: unknown, or a row read without the columns)."""
     source = row.get("description_from")
-    if source is None:
+    if source not in ORDER:
         return None
-    return From(
-        str(source),
-        row.get("description_upload_kind") if source == UPLOAD else None,
-        tuple(int(s) for s in row.get("description_speakers") or ()) if source == SESSION else (),
-    )
+    if source == SESSION:  # (no speakers recorded: nobody to check is not "nobody spoke")
+        return heard_or_unknown(int(s) for s in row.get("description_speakers") or ())
+    if source == UPLOAD:  # (a kind not recorded is not known to be the DM's own writing)
+        kind = row.get("description_upload_kind")
+        return uploaded(kind if kind in UPLOAD_KINDS else UPLOAD_UNKNOWN)
+    return From(str(source))
 
 
 def least(a: From | None, b: From | None) -> From | None:

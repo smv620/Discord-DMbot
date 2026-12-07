@@ -14,6 +14,7 @@ from psycopg import errors, sql
 from psycopg.types.json import Jsonb
 
 from dmbot.db import Conn
+from dmbot.memory import description_from as dfrom
 from dmbot.memory import merge_restore
 from dmbot.memory.models import THREAD_TYPES, MemoryRuleError, TooLateToUndo, new_id
 from dmbot.memory.ontology import MIGRATED_KINDS, god_is_an_npc
@@ -1250,13 +1251,12 @@ def _description_marked(table: Table, row: dict[str, Any]) -> dict[str, Any]:
     if table is not ENTITIES or "description" not in row:
         return row
     if not str(row["description"] or "").strip():
-        return {**row, **dict.fromkeys(DESCRIPTION_MARK)}
+        return {**row, **dict.fromkeys(dfrom.COLUMNS)}
     if "description_from" not in row:
         raise ValueError("a description is written with where its words came from (#5333)")
-    return row
-
-
-DESCRIPTION_MARK = ("description_from", "description_upload_kind", "description_speakers")
+    # (the mark is written whole: a kind or speakers left from the words before would not be these
+    # words', and the database refuses speakers on any mark but a session's)
+    return {**dict.fromkeys(dfrom.COLUMNS), **row}
 
 
 def _filled(table: Table, snapshot: Any) -> Any:

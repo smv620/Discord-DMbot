@@ -1702,9 +1702,9 @@ def _check_states(onto: Ontology, by_tag: dict[str, list[dict[str, Any]]]) -> No
         or (r.get("form") is not None and not onto.is_a(r["type"], "place"))
         or (r.get("form") is None) != (r.get("form_from") is None)
         or not _length_whole(r, on_a_route=r.get("form") == "route")
-        # an upload's kind only with an upload, speakers only with a session (#5333)
-        or (r.get("description_upload_kind") is not None and r.get("description_from") != "upload")
-        or (r.get("description_speakers") is not None and r.get("description_from") != "session")
+        # an upload has its kind and a session its speakers, and nothing else has either (#5333)
+        or (r.get("description_upload_kind") is not None) != (r.get("description_from") == "upload")
+        or bool(r.get("description_speakers")) != (r.get("description_from") == "session")
         for r in by_tag["entity"]
     ):
         raise CampaignError(DAMAGED)

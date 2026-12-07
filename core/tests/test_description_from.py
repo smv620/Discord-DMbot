@@ -86,6 +86,21 @@ class TheWriteCheck(unittest.TestCase):
         cleared = _description_marked(ENTITIES, {"description": " "})
         self.assertEqual({c: cleared[c] for c in dfrom.COLUMNS}, dict.fromkeys(dfrom.COLUMNS))
 
+    def test_the_mark_is_written_whole(self) -> None:
+        """A kind or speakers left from the words before are not these words' (the reviewer)."""
+        row = _description_marked(ENTITIES, {"description": "x", "description_from": "dm"})
+        self.assertEqual(
+            {c: row[c] for c in dfrom.COLUMNS},
+            {**dict.fromkeys(dfrom.COLUMNS), "description_from": "dm"},
+        )
+
+    def test_a_row_with_half_a_mark_reads_safely(self) -> None:
+        self.assertEqual(
+            dfrom.of_row({"description_from": "upload"}), dfrom.uploaded(UPLOAD_UNKNOWN)
+        )
+        self.assertIsNone(dfrom.of_row({"description_from": "session", "description_speakers": []}))
+        self.assertIsNone(dfrom.heard_or_unknown(()))
+
     def test_a_write_without_a_description_is_untouched(self) -> None:
         self.assertEqual(_description_marked(ENTITIES, {"name": "Vell"}), {"name": "Vell"})
 
@@ -127,6 +142,22 @@ class TheVerdict(unittest.TestCase):
         got = verdict("an old friend", ("An old friend.", dfrom.uploaded(UPLOAD_OWN_WRITING)))
         self.assertEqual(
             (got.description_from, got.description_upload_kind), (dfrom.UPLOAD, UPLOAD_OWN_WRITING)
+        )
+
+    def test_the_stored_verdicts_carry_the_mark_for_the_poster(self) -> None:
+        described = ("Met in play: an old friend", dfrom.heard([ADA]))
+        got = verdict("an old friend", described)
+        _, stored = gr.report_and_verdicts(
+            "c" * 32, [fix(described)], [got], now=1_700_000_000, review_commit=None
+        )
+        (item,) = stored["items"]
+        self.assertEqual(
+            (
+                item["description_from"],
+                item["description_upload_kind"],
+                item["description_speakers"],
+            ),
+            ("session", None, [ADA]),
         )
 
     def test_no_note_holding_it_leaves_it_empty(self) -> None:
@@ -191,16 +222,40 @@ class TheStore(MemoryTest):
         self.assertIn("Carries a lantern.", description)
         self.assertIsNone(mark)  # (the label's words have no recorded source)
 
-    async def test_a_backup_keeps_the_marks(self) -> None:
+    async def test_a_backup_keeps_the_marks_and_the_speakers_big_ids(self) -> None:
         mara = await self.add("Mara Vell", status=PROPOSED)
         await self.memory.set_note(GUILD_A, self.c, mara, "Carries a lantern.", source="dm")
+        await self.memory.add_names(
+            GUILD_A, self.c,
+            [NewName("Brannoc", "npc", PROPOSED, note="Met in play: a guard",
+                     note_from=dfrom.heard([ADA, BRAM]))],
+            source="dm",
+        )  # fmt: skip
         raw = encode_backup(await self.campaigns.export(GUILD_A, self.c))
         restored = await self.campaigns.import_backup(GUILD_B, decode_backup(raw), DM)
         copy = await self.snapshot(GUILD_B, restored.id)
+        marks = {r["name"]: dfrom.of_row(r) for r in copy["memory_entities"]}
         self.assertEqual(
-            [r["description_from"] for r in copy["memory_entities"] if r["name"] == "Mara Vell"],
-            ["dm"],
+            (marks["Mara Vell"], marks["Brannoc"]), (dfrom.BY_DM, dfrom.heard([ADA, BRAM]))
         )
+
+    async def test_undo_across_a_cleared_quote_still_takes_the_names_back(self) -> None:
+        """The quote is blanked in the change log with its mark (the reviewer): Undo of the
+        confirm, then of the names, finds the row as the log says."""
+        written = await self.memory.add_names(
+            GUILD_A, self.c,
+            [NewName("Mara Vell", "npc", PROPOSED, note='Background: "an old friend"',
+                     note_from=dfrom.uploaded(UPLOAD_OWN_WRITING))],
+            source="dm", entity_source="background",
+        )  # fmt: skip
+        (mara,) = written.value
+        assert mara is not None and written.batch is not None
+        kept = await self.memory.confirm_kinds(GUILD_A, self.c, [mara], "npc", source="dm")
+        self.assertEqual(await self.marks(mara), ("", None, None, None))
+        assert kept.batch is not None
+        await self.memory.undo(GUILD_A, self.c, kept.batch)
+        await self.memory.undo(GUILD_A, self.c, written.batch)
+        self.assertIsNone(await self.memory.entity(GUILD_A, self.c, mara))
 
     async def test_an_older_backup_with_no_marks_restores_them_unknown(self) -> None:
         mara = await self.add("Mara Vell", status=PROPOSED)
@@ -226,6 +281,8 @@ class TheStore(MemoryTest):
             {"description_from": "dmbot"},  # (off the list)
             {"description_upload_kind": UPLOAD_OWN_WRITING},  # (a kind on the DM's note)
             {"description_speakers": [ADA]},  # (speakers on the DM's note)
+            {"description_from": "upload"},  # (an upload with no kind)
+            {"description_from": "session"},  # (a session with nobody recorded)
         ):
             with self.subTest(damage=damage):
                 data = await self.campaigns.export(GUILD_A, self.c)

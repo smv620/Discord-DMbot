@@ -2449,9 +2449,12 @@ class MemoryStore:
 
             if suggestion_id:  # (one read from a session starts at that session, #4522)
                 began = await thread_suggestions.session_at_in(w, suggestion_id)
+            # (#5333: the DM typed the aim of a thread made by hand; one kept from a reading
+            # carries DMbot's read words, of no recorded source)
             row = await self._new_thread_in(
-                w, onto, name, subtype, state, aim, parts, source, from_session_at=began
-            )
+                w, onto, name, subtype, state, aim, parts, source, from_session_at=began,
+                aim_from=None if suggestion_id else dfrom.BY_DM,
+            )  # fmt: skip
             if suggestion_id:
                 reads, branches = await thread_suggestions.lines_in(w, suggestion_id)
                 clues = await thread_suggestions.clues_in(w, suggestion_id)  # (#4624 6b)
@@ -2641,6 +2644,7 @@ class MemoryStore:
         source: str,
         *,
         from_session_at: int | None = None,
+        aim_from: dfrom.From | None = None,
     ) -> dict[str, Any]:
         """A kept thread inside the caller's write: the entry, its name, its state and its people
         (merged ones followed, gone ones skipped). For `keep_thread`, its thread and branches;
@@ -2654,7 +2658,7 @@ class MemoryStore:
             {
                 "id": new_id(), "type": subtype, "name": name,
                 "description": clean_text(aim)[:DESCRIPTION_MAX] if aim else "",
-                **dfrom.columns(dfrom.BY_DM if source == DM else None),
+                **dfrom.columns(aim_from),  # (where the aim's words came from, #5333)
                 "status": CONFIRMED, "merged_into": None, "source": source,
                 "created_at": w.now, "played_by": None, "role": None, "needs_look": False,
                 "unique_item": None, "audience_limited": False, "party": False,
@@ -3835,6 +3839,7 @@ class MemoryStore:
         source: str,
         from_session_at: int | None = None,
         kind: str = "",
+        heard_from: Sequence[int] | None = None,
     ) -> Written[Entity]:
         """The DM records a deed (#1732): something a player character or the party did that
         mattered to up to five NPCs, groups or places, and how it landed (`DEED_EFFECTS`). One
@@ -3880,7 +3885,12 @@ class MemoryStore:
                 {
                     "id": new_id(), "type": DEED, "name": words[:DEED_NAME_MAX],
                     "description": words, "status": CONFIRMED, "merged_into": None,
-                    **dfrom.columns(dfrom.BY_DM if source == DM else None),
+                    # (#5333: `heard_from`, a reading's speakers when the words are theirs;
+                    # otherwise the DM's own words when the DM wrote it)
+                    **dfrom.columns(
+                        dfrom.heard_or_unknown(heard_from) if heard_from is not None
+                        else dfrom.BY_DM if source == DM else None
+                    ),
                     "source": source, "created_at": w.now, "played_by": None, "role": None,
                     "needs_look": False, "unique_item": None, "audience_limited": False,
                     "party": False,
@@ -5148,7 +5158,7 @@ class MemoryStore:
                     "id": new_id(), "type": kind, "name": name,
                     "description": _met_description(str(row["what"]), int(row["count"])),
                     # (the words the table said when they met them, #5333)
-                    **dfrom.columns(dfrom.heard(int(u) for u in row["speaker_ids"])),
+                    **dfrom.columns(dfrom.heard_or_unknown(int(u) for u in row["speaker_ids"])),
                     "status": CONFIRMED, "merged_into": None, "source": DM,
                     "created_at": w.now, "played_by": None, "role": role,
                     "needs_look": False, "unique_item": None,
@@ -11053,6 +11063,14 @@ def _note_cleared(row: dict[str, Any]) -> dict[str, Any]:
     return {"description": ""} if waiting else {}  # (a decided entry's later note is the DM's)
 
 
+# (the quote blanked with its mark, #5333: no words have no source, as the row itself now holds,
+# so an Undo across the blanking finds the row as the log says)
+_BLANK_NOTE: LiteralString = (
+    "jsonb_build_object('description', ''::text, 'description_from', NULL,"
+    " 'description_upload_kind', NULL, 'description_speakers', NULL)"
+)
+
+
 async def _forget_quotes(w: Changes, entity_ids: Sequence[str]) -> None:
     """Blank the quote in the change log too (`before` and `after` of those entries), so an
     entry decided on keeps nothing of the DM's text there either. An Undo of the decision then
@@ -11062,9 +11080,9 @@ async def _forget_quotes(w: Changes, entity_ids: Sequence[str]) -> None:
     await w.conn.execute(
         "UPDATE memory_changes SET"
         " before = CASE WHEN before ->> 'source' = %s AND before ->> 'status' = 'proposed'"
-        " THEN before || jsonb_build_object('description', ''::text) ELSE before END,"
+        f" THEN before || {_BLANK_NOTE} ELSE before END,"
         " after = CASE WHEN after ->> 'source' = %s AND after ->> 'status' = 'proposed'"
-        " THEN after || jsonb_build_object('description', ''::text) ELSE after END"
+        f" THEN after || {_BLANK_NOTE} ELSE after END"
         " WHERE guild_id = %s AND campaign_id = %s AND table_name = 'memory_entities'"
         " AND row_id = ANY(%s)",
         (BACKGROUND_SOURCE, BACKGROUND_SOURCE, *w.ids, list(entity_ids)),

@@ -125,6 +125,28 @@ class Consent(Base):
         await ClaimStore(self.memory).forget_speaker(GUILD_A, ALICE)
         self.assertEqual(await self.waiting(), [])
 
+    async def marks(self) -> list[tuple[object, ...]]:
+        async with self.db.guild(GUILD_A) as conn:
+            cur = await conn.execute(
+                "SELECT description, description_from, description_speakers FROM memory_entities"
+                " WHERE description = 'Saved the mill'"
+            )
+            return [tuple(r.values()) for r in await cur.fetchall()]
+
+    async def test_a_recorded_deeds_words_are_its_speakers_until_they_stop(self) -> None:
+        """#5333: the words were read from the lines, not typed by the DM; a stop keeps the words
+        and drops who said them, so they are of unknown source and never quoted."""
+        from dmbot.memory.claims import ClaimStore
+
+        await self.put((deed(), (ALICE, DM_ID)))
+        (waiting,) = await self.waiting()
+        await self.deeds.record(GUILD_A, self.c, waiting.id, opted_in=RECORDED, source="dm")
+        self.assertEqual(
+            await self.marks(), [("Saved the mill", "session", sorted((ALICE, DM_ID)))]
+        )
+        await ClaimStore(self.memory).forget_speaker(GUILD_A, ALICE)
+        self.assertEqual(await self.marks(), [("Saved the mill", None, None)])
+
     async def test_the_count_leaves_out_what_a_stopped_speaker_made(self) -> None:
         await self.put((deed(), (DM_ID,)))
         self.assertEqual(await self.deeds.count_waiting(GUILD_A, self.c, opted_in=RECORDED), 1)
