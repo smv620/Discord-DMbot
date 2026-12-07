@@ -193,11 +193,13 @@ class TheClaimKeepsIt(ConfirmedMemoryTest):
     async def test_the_claim_stores_its_when_in_its_own_columns_never_in_details(self) -> None:
         await self.add("Mara", type="character")
         await self.add("Bryn Shander", type="place")
+        await self.add("Targos", type="place")
         claims = ClaimStore(self.memory)
+        # (two places: one statement said twice is kept once, as a repeat)
         found = [
             Extracted("Mara", "went to", "Bryn Shander", "", ("1",), "dm_said",
                       when_said="two days ago"),
-            Extracted("Mara", "went to", "Bryn Shander", "", ("2",), "dm_said", when_seen=True),
+            Extracted("Mara", "went to", "Targos", "", ("2",), "dm_said", when_seen=True),
         ]  # fmt: skip
         await claims.propose(
             GUILD_A, self.c, found, {"1": 7, "2": 7}, opted_in={7}, prompt_version="p",
