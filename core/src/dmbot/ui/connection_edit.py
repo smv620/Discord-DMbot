@@ -26,7 +26,7 @@ from dmbot.memory.models import CONFIRMED, DM, KNOWS_HOWS, MemoryRuleError, Rela
 from dmbot.memory.store import MemoryStore
 from dmbot.memory.who_resolve import checked_line
 from dmbot.mentions import NO_PINGS
-from dmbot.ui import all_names, logic, route_condition
+from dmbot.ui import all_names, logic, route_condition, visit_when
 from dmbot.ui.dmbot_commands import (
     VIEW_TIMEOUT_S,
     _answer_first,
@@ -381,6 +381,9 @@ class OneConnection(_Menu):
                 self.add_item(
                     _Button(self._keep_length, label=KEEP_LENGTH_BUTTON, style=grey, row=3)
                 )
+        if found.secrets and subject is not None and visit_when.is_visit(r, subject.type):
+            # when a kept visit happened: the DM's word, then the order is put right (#5407)
+            self.add_item(_Button(self._when, label=visit_when.BUTTON, style=grey, row=3))
         if meets(found) and found.secrets:  # whether they've met: the DM's word (#3881)
             self.how = _Select(
                 self._how_picked,
@@ -421,6 +424,10 @@ class OneConnection(_Menu):
             interaction, self.campaign_id, r.subject_id, r.object_id, self.entity_id,
             replacing_id=r.id,
         )  # fmt: skip
+
+    async def _when(self, interaction: discord.Interaction) -> None:
+        self.stop()
+        await visit_when.show(interaction, self.campaign_id, self.entity_id, self.relation_id)
 
     async def _condition(self, interaction: discord.Interaction) -> None:
         self.stop()
