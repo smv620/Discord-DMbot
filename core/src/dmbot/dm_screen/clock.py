@@ -97,6 +97,8 @@ ACTIONS: dict[str, tuple[str, str, discord.ButtonStyle, int]] = {
     "who": ("Who is where", "🧭", discord.ButtonStyle.secondary, 1),
     # The campaign's calendar (#5364), in the private Rests & time… panel: a DM's setting.
     "calendar": ("Game calendar", "📅", discord.ButtonStyle.secondary, 1),
+    # The DM's mark (#5416): "today is the 10th day of summer", in the same panel.
+    "mark": ("Mark today", "📌", discord.ButtonStyle.secondary, 1),
     # Combat (#1127): the DM's correction for what DMbot heard (or missed).
     "cstart": ("Start combat", "⚔️", discord.ButtonStyle.success, 1),
     "cnext": ("Next round", "⏭️", discord.ButtonStyle.primary, 1),
@@ -104,7 +106,7 @@ ACTIONS: dict[str, tuple[str, str, discord.ButtonStyle, int]] = {
 }
 # On the pinned DM-screen message: no rests, which are in the private Rests & time… panel.
 PINNED = ("m10", "h1", "set", "timer")
-PANEL = ("short", "long", "dawn", "typed", "calendar")
+PANEL = ("short", "long", "dawn", "typed", "calendar", "mark")
 COMBAT_ACTIONS = ("cstart", "cnext", "cend", "cround")  # "cround": a named round, said
 # The actions that move game time: they say dawn, noon and dusk as they pass, and the 24-hour
 # line (#1173: one list instead of two that could drift apart).
@@ -583,13 +585,20 @@ async def say(
     undo: str | None = None,
     combat_undo: str | None = None,
     split_undo: tuple[str, str] | None = None,
+    mark_undo: str | None = None,
 ) -> None:
     """The short lines (dawn, noon, dusk, tired, combat) on the DM screen, nowhere else.
-    `split_undo` is (kind, token): the Undo under a split or a rejoin (#1607)."""
+    `split_undo` is (kind, token): the Undo under a split or a rejoin (#1607); `mark_undo` is the
+    token of the Undo under a mark of the day (#5416)."""
     if campaign.dm_screen_channel_id is None or not lines:
         return
     view = None
-    if split_undo:
+    if mark_undo:
+        from dmbot.dm_screen import clock_marks
+
+        view = discord.ui.View(timeout=None)
+        view.add_item(clock_marks.ClockMarkUndoButton(campaign.id, mark_undo))
+    elif split_undo:
         view = discord.ui.View(timeout=None)
         view.add_item(SplitUndoButton(campaign.id, *split_undo))
     elif undo:
@@ -933,7 +942,7 @@ class ClockButton(
     template=(
         rf"dmbot:clock:{_ID}:"
         r"(?P<action>m10|h1|short|long|dawn|set|typed|timer|open|cstart|cnext|cend|split|rejoin|who"
-        r"|calendar)"
+        r"|calendar|mark)"
     ),
 ):
     """One of the clock's buttons (`open` is the ⚙️ Manage DMbot button that starts or shows it)."""
@@ -992,6 +1001,12 @@ class ClockButton(
 
                 async with asyncio.timeout(2):  # (a form must open in Discord's 3 seconds)
                     await calendar_setup.open_panel(interaction, self.campaign_id)
+                return
+            if self.action == "mark":
+                from dmbot.dm_screen import clock_marks
+
+                async with asyncio.timeout(2):  # (a form must open in Discord's 3 seconds)
+                    await clock_marks.open_form(interaction, self.campaign_id)
                 return
             if self.action in ("set", "typed", "open"):
                 await self._form_or_show(interaction, client, guild.id)
