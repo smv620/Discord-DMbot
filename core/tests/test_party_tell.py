@@ -93,6 +93,33 @@ class CatchingUp(Party):
         await self.memory.undo(GUILD, self.c, done.batch)
         self.assertEqual(await self.rows(), before)
 
+    async def test_what_cara_is_told_carries_when_she_was_told(self) -> None:
+        """#5412: rows written by the catch-up carry its moment (the session then; no clock ran,
+        so no game minute), and the rows Cara already had keep theirs (as the fact says)."""
+        await self.played(5_000, 6_000)
+        await self.played(9_000, None)  # (the session live now)
+        before = await self.times()
+        await self.memory.tell_member(GUILD, self.c, self.cara, self.npc)
+        after = await self.times()
+        new = {k: v for k, v in after.items() if k not in before}
+        self.assertTrue(new)
+        self.assertEqual(set(new.values()), {(9_000, None)})
+        self.assertEqual({k: after[k] for k in before}, before)
+
+    async def times(self) -> dict[str, tuple[Any, Any]]:
+        async with self.db.guild(GUILD) as conn:
+            cur = await conn.execute(
+                "SELECT k.id, k.learned_session_at, k.learned_game_time FROM memory_knowers k"
+                " JOIN memory_perspectives p ON p.id = k.perspective_id"
+                " AND p.guild_id = k.guild_id AND p.campaign_id = k.campaign_id"
+                " WHERE k.guild_id = %s AND k.campaign_id = %s AND p.entity_id = %s",
+                (GUILD, self.c, self.cara),
+            )
+            return {
+                str(r["id"]): (r["learned_session_at"], r["learned_game_time"])
+                for r in await cur.fetchall()
+            }
+
     async def test_a_quests_card_brings_the_places_it_names(self) -> None:
         done = await self.memory.tell_member(GUILD, self.c, self.cara, self.bell)
         self.assertGreaterEqual(done.value, 3)  # (the quest, its connection, Kesh it names…)

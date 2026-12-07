@@ -373,7 +373,8 @@ class RevealProposals:
                 "UPDATE memory_reveal_proposals SET status = 'kept', decided_at = %s"
                 " WHERE guild_id = %s AND campaign_id = %s AND id = %s AND status = 'proposed'"
                 " AND speaker_ids <@ %s::bigint[]"
-                " RETURNING character_id, statement_kind, statement_id",
+                " RETURNING character_id, statement_kind, statement_id, session_started_at,"
+                " lines",
                 (int(self._store._clock()), *scope.ids, proposal_id, sorted(set(opted_in))),
             )
             row = await cur.fetchone()
@@ -383,6 +384,8 @@ class RevealProposals:
             written = await self._store.learn_statement(
                 guild_id, campaign_id, str(row["statement_kind"]), str(row["statement_id"]),
                 str(row["character_id"]), source=source,
+                # (they learned it then, in those lines: their own time, #5412)
+                heard_in=(row["session_started_at"], [str(x) for x in row["lines"]]),
             )  # fmt: skip
         except MemoryRuleError as exc:
             # (the statement or the character is gone: nothing to keep, never asked again)

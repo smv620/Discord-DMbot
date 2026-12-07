@@ -60,7 +60,9 @@ async def tell(w: Changes, alias_id: str, character_id: str) -> bool:
             KNOWERS,
             {"id": new_id(), "perspective_id": view_id, "about_entity_id": alias["entity_id"],
              "state_id": None, "relation_id": None, "alias_id": None, "created_at": w.now,
-             "confidence": 1.0},
+             "confidence": 1.0,
+             # (told now: the session and their own group's clock, #5412)
+             **(await knowers.learned_now(w, character_id)).columns()},
         )  # fmt: skip
     await w.insert(
         TOLD,
