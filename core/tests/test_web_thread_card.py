@@ -327,6 +327,26 @@ class TheChanges(Card):
             found = await cur.fetchone()
         self.assertIsNone(found and found["r"])
 
+    async def test_the_clock_door_gives_the_dms_marks_and_a_plain_clock_none(self) -> None:
+        await self.put_clock(10_000)
+
+        async def door() -> Any:
+            async with self.web.user(self.session.user_id, session=self.session.id_hash) as conn:
+                await _scoped(conn, self.g)
+                cur = await conn.execute(
+                    "SELECT dmbot_web_game_clock(%s, %s) AS r", (self.g, self.one.id)
+                )
+                found = await cur.fetchone()
+            assert found is not None
+            return found["r"]
+
+        self.assertEqual((await door())["marks"], "")  # (the column's default)
+        text = '[{"day":7,"in":{"cycle":"season","day":10,"time":"summer"}}]'
+        await self.sql("UPDATE game_clocks SET marks = %s WHERE guild_id = %s", text, self.g)
+        got = await door()
+        self.assertEqual(got["marks"], text)
+        self.assertEqual(got["minute"], 10_000)  # (what the door gave before is still there)
+
     async def test_the_clock_door_gives_a_custom_calendars_definition_and_a_plain_one_none(
         self,
     ) -> None:

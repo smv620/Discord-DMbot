@@ -12,6 +12,8 @@ split, which is the clock again at Rejoin.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import secrets
 import time
@@ -25,10 +27,13 @@ from dmbot.campaigns.models import CampaignError
 from dmbot.db import Conn, Database
 from dmbot.timebot import calendar as calendar_mod
 from dmbot.timebot import clock as game
+from dmbot.timebot import marks as marks_mod
 from dmbot.timebot import split
 from dmbot.timebot.calendar import Calendar, DayOne
 from dmbot.timebot.clock import Clock
 from dmbot.timebot.layout import Layout
+from dmbot.timebot.marks import Mark
+from dmbot.timebot.named_times import NamedTime
 from dmbot.timebot.split import Group
 
 log = logging.getLogger(__name__)
@@ -39,6 +44,7 @@ NO_CLOCK = "Set the game clock first (⚙️ Manage DMbot, then Game clock)."
 NOT_A_PLAYER_CHARACTER = "Only this campaign's player characters can be placed in a group."
 BAD_CALENDAR = "That is not a date this calendar has. Check the year, the month and the day."
 GONE = "That group is gone. The party may have rejoined, so check the clock message."
+NO_MARK_CLOCK = "Set the game clock first, then mark the day."
 MOVED_ON = (
     "The clocks have moved on since, so there is nothing to undo. "
     "Use **Rejoin the party** to bring them together."
@@ -75,6 +81,27 @@ class Stored:
         return next((g for g in self.groups if g.position == self.picked), None)
 
 
+NOT_A_MARK = "That is not a day DMbot can count from."
+
+
+@dataclass(frozen=True, slots=True)
+class MarksChange:
+    """What setting or clearing a mark did (#5416): the list before and after, the token the Undo
+    carries (it names the list as it now stands, so an Undo made stale by a later change is
+    refused), and whether anything changed at all."""
+
+    before: tuple[Mark, ...]
+    after: tuple[Mark, ...]
+    token: str
+    changed: bool = False
+
+
+def marks_token(text: str) -> str:
+    """A short name for a stored list of marks, for an Undo button (a custom id has little room;
+    eight hex letters is enough to tell one list from the one a later change left)."""
+    return hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:8]
+
+
 @dataclass(frozen=True, slots=True)
 class Rejoined:
     """What Rejoin did: the groups it joined, the clock it left, and Undo's token."""
@@ -96,6 +123,7 @@ class Restored:
     # the clock's log (#3091): (position or None, real time, game minute), oldest first
     log: tuple[tuple[int | None, int, int], ...] = ()
     calendar: Calendar = field(default_factory=Calendar)  # (#3091)
+    marks: tuple[Mark, ...] = ()  # the DM's marks (#5416); none from a file that had none
 
 
 def _pack(clock: Clock) -> list[int | None]:
@@ -301,6 +329,110 @@ class ClockStore:
             # only that it happened (never the definition's words).
             log.warning("A campaign's calendar no longer reads; the clock says Day N")
             return Calendar()
+
+    async def marks(self, guild_id: int, campaign_id: str) -> list[Mark]:
+        """The DM's marks for this campaign (#5416), what the parser reads to turn "the 2nd day of
+        summer" into a game day. None set, no clock yet, or a value that no longer reads: no marks,
+        never an error (a damaged value must not stop the story reading)."""
+        async with self._db.guild(guild_id) as conn:
+            return (await self._read_marks(conn, guild_id, campaign_id))[0]
+
+    @staticmethod
+    async def _read_marks(
+        conn: Conn, guild_id: int, campaign_id: str, *, lock: bool = False
+    ) -> tuple[list[Mark], str]:
+        """(the marks, the stored text) of the campaign's clock row; ([], "") without a row."""
+        cur = await conn.execute(
+            "SELECT marks FROM game_clocks WHERE guild_id = %s AND campaign_id = %s"
+            + (" FOR UPDATE" if lock else ""),
+            (guild_id, campaign_id),
+        )
+        row = await cur.fetchone()
+        text = "" if row is None else str(row["marks"])
+        found = marks_mod.marks_from_json(text)
+        if found is None:
+            log.warning("A campaign's marks no longer read; they count as none")
+            return [], text
+        return found, text
+
+    async def set_mark(
+        self, guild_id: int, campaign_id: str, user_id: int, said: NamedTime
+    ) -> MarksChange:
+        """Mark today as `said` ("the 10th day of summer"): the clock's game day (the picked
+        group's while the party is split) is pinned to that place in its cycle. A mark for the same
+        cycle and "which one" is replaced. Only a DM of the campaign, and only once it has a game
+        clock; the clock row is locked, so the day and the list are read together. While the party
+        is split the day is the picked group's (the clock the buttons act on). Returns what changed,
+        with the token its Undo carries."""
+        async with self._db.guild(guild_id) as conn:
+            if not await self._is_dm(conn, guild_id, campaign_id, user_id):
+                raise CampaignError(NOT_A_DM)
+            current = await self._read(conn, guild_id, campaign_id, lock=True)
+            if current is None:
+                raise CampaignError(NO_MARK_CLOCK)
+            try:
+                mark = Mark(game.day_of(current.clock.minute), said)
+            except ValueError:
+                raise CampaignError(NOT_A_MARK) from None
+            before, text = await self._read_marks(conn, guild_id, campaign_id)
+            after = [m for m in before if m.key != mark.key] + [mark]
+            return await self._write_marks(conn, guild_id, campaign_id, before, text, after)
+
+    async def clear_mark(
+        self, guild_id: int, campaign_id: str, user_id: int, key: tuple[str, str]
+    ) -> MarksChange:
+        """Take away the mark for one cycle and "which one" (the website's Clear). Nothing to
+        clear leaves the list as it was (`changed` is False)."""
+        async with self._db.guild(guild_id) as conn:
+            if not await self._is_dm(conn, guild_id, campaign_id, user_id):
+                raise CampaignError(NOT_A_DM)
+            if await self._read(conn, guild_id, campaign_id, lock=True) is None:
+                raise CampaignError(NO_MARK_CLOCK)
+            before, text = await self._read_marks(conn, guild_id, campaign_id)
+            after = [m for m in before if m.key != key]
+            return await self._write_marks(conn, guild_id, campaign_id, before, text, after)
+
+    async def _write_marks(
+        self,
+        conn: Conn,
+        guild_id: int,
+        campaign_id: str,
+        before: list[Mark],
+        text: str,
+        after: list[Mark],
+    ) -> MarksChange:
+        if after == before:
+            return MarksChange(tuple(before), tuple(after), marks_token(text))
+        written = marks_mod.marks_to_json(after) if after else ""
+        # (the old text, as stored, is what Undo brings back: even a damaged one, so Undo is exact)
+        await conn.execute(
+            "UPDATE game_clocks SET marks = %s, marks_undo = %s, updated_at = %s"
+            " WHERE guild_id = %s AND campaign_id = %s",
+            (written, text, int(self._now()), guild_id, campaign_id),
+        )
+        return MarksChange(tuple(before), tuple(after), marks_token(written), changed=True)
+
+    async def undo_marks(self, guild_id: int, campaign_id: str, user_id: int, token: str) -> bool:
+        """Undo the last change of the marks, if nothing has changed them since (`token` is the
+        one that change gave). False when something has: the Undo is stale. Only a DM of the
+        campaign."""
+        async with self._db.guild(guild_id) as conn:
+            if not await self._is_dm(conn, guild_id, campaign_id, user_id):
+                raise CampaignError(NOT_A_DM)
+            cur = await conn.execute(
+                "SELECT marks, marks_undo FROM game_clocks"
+                " WHERE guild_id = %s AND campaign_id = %s FOR UPDATE",
+                (guild_id, campaign_id),
+            )
+            row = await cur.fetchone()
+            if row is None or marks_token(str(row["marks"])) != token or row["marks_undo"] is None:
+                return False
+            await conn.execute(
+                "UPDATE game_clocks SET marks = marks_undo, marks_undo = NULL, updated_at = %s"
+                " WHERE guild_id = %s AND campaign_id = %s",
+                (int(self._now()), guild_id, campaign_id),
+            )
+            return True
 
     async def set_custom_calendar(
         self,
@@ -856,7 +988,7 @@ class ClockSection:
 
     name = "game_clock"
     _KEYS = frozenset({"minute", "last_long_rest"})
-    _OPTIONAL = frozenset({"groups", "picked", "log", "calendar"})
+    _OPTIONAL = frozenset({"groups", "picked", "log", "calendar", "marks"})
     _CALENDAR_KEYS = frozenset({"kind", "year", "ordinal"})
     _CUSTOM_KEYS = _CALENDAR_KEYS | {"def"}  # (a campaign's own calendar, #5364)
     _LOG_KEYS = frozenset({"position", "at", "minute"})
@@ -908,6 +1040,9 @@ class ClockSection:
                 "ordinal": calendar.layout_start.ordinal,
                 "def": calendar_mod.def_of(calendar),
             }
+        text = (await ClockStore._read_marks(conn, guild_id, campaign_id))[1]
+        if text and marks_mod.marks_from_json(text):
+            row["marks"] = json.loads(text)  # (the DM's marks go with the campaign, #5416)
         return [row]
 
     def check(self, rows: list[Any]) -> Restored | None:
@@ -932,7 +1067,21 @@ class ClockSection:
             picked,
             self._log(row.get("log", [])),
             self._calendar(row.get("calendar")),
+            self._marks(row.get("marks")),
         )
+
+    @staticmethod
+    def _marks(raw: Any) -> tuple[Mark, ...]:
+        """The DM's marks from a file: none from a file that had none, and a list that no longer
+        reads counts as none, as it does on the clock (never a refused backup for it)."""
+        if raw is None:
+            return ()
+        if not isinstance(raw, list):
+            raise CampaignError(DAMAGED)
+        found = marks_mod.marks_from_json(json.dumps(raw)) or []
+        if len(marks_mod.marks_to_json(found)) > 2000:  # (the column's limit: none, not a refusal)
+            return ()
+        return tuple(found)
 
     def _calendar(self, raw: Any) -> Calendar:
         """The calendar from a file: none (Day N), or a kind and the date of Day 1 as numbers, and
@@ -1039,6 +1188,15 @@ class ClockSection:
                 Jsonb(calendar_mod.def_of(calendar))
                 if calendar.kind == calendar_mod.CUSTOM
                 else None,
+                guild_id,
+                campaign_id,
+            ),
+        )
+        await conn.execute(
+            "UPDATE game_clocks SET marks = %s, marks_undo = NULL WHERE guild_id = %s"
+            " AND campaign_id = %s",
+            (
+                marks_mod.marks_to_json(restored.marks) if restored.marks else "",
                 guild_id,
                 campaign_id,
             ),

@@ -389,6 +389,7 @@ class Buttons(unittest.TestCase):
                 "Skip to dawn",
                 "Type the time…",
                 "Game calendar",
+                "Mark today",  # the DM's mark of the day (#5416)
                 "Split the party",
             ],
         )
@@ -450,6 +451,7 @@ class SetTimePanel(PlayersClock):
                 "Skip to dawn",
                 "Type the time…",
                 "Game calendar",
+                "Mark today",  # the DM's mark of the day (#5416)
                 "Split the party",
             ],
         )

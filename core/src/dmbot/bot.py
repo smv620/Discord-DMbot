@@ -183,6 +183,7 @@ from dmbot.dm_screen import (
     web_settings,
 )
 from dmbot.dm_screen import clock as clock_screen
+from dmbot.dm_screen import clock_marks as clock_marks_screen
 from dmbot.dm_screen import effects as timer_screen
 from dmbot.dm_screen import house_voice as house_voice_screen
 from dmbot.dm_screen import import_time as import_time_screen
@@ -572,7 +573,7 @@ from dmbot.test_recording import library as test_library
 from dmbot.test_recording.session import TestSession
 from dmbot.test_recording.store import TestVoiceStore
 from dmbot.timebot import clock as clock_game
-from dmbot.timebot import combat_phrases, durations, import_time, where_are_we
+from dmbot.timebot import combat_phrases, durations, import_time, mark_phrases, where_are_we
 from dmbot.timebot import phrases as clock_phrases
 from dmbot.timebot import suggest as time_suggest
 from dmbot.timebot.calendar import Calendar
@@ -2191,6 +2192,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             clock_screen.ClockButton, clock_screen.ClockUndoButton, clock_screen.SuggestionButton
         )
         self.add_dynamic_items(clock_screen.CombatUndoButton)  # #1127
+        self.add_dynamic_items(clock_marks_screen.ClockMarkUndoButton)  # the DM's marks, #5416
         self.add_dynamic_items(time_suggest_screen.TimeJumpButton)  # #1758
         self.add_dynamic_items(import_time_screen.ImportTimeButton)  # #2979
         self.add_dynamic_items(clock_screen.ClockPicker, clock_screen.SplitUndoButton)  # #1607
@@ -6911,6 +6913,8 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             return
         said = clock_phrases.find_clock(line)
         if said is None:
+            if await self._note_mark_phrase(table, user_id, line):
+                return  # ("today is the 10th day of summer": a mark, never also a time to suggest)
             if not held:  # (a held line waits for its label, then `_suggest_after_label`)
                 await self._maybe_suggest_time(table, user_id, line)  # (#1758) a suggestion at most
             return
@@ -6929,6 +6933,52 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             if not moved:
                 for key in marked:
                     table.clock_said.pop(key, None)
+
+    async def _note_mark_phrase(self, table: Table, user_id: int, line: str) -> bool:
+        """A DM's clear words that mark today ("today is the 10th day of summer", #5416): the
+        clock's day is pinned to that place in its season or moon, with one short line and an Undo
+        on the DM screen. True when the line was one (set or already so), so nothing else reads it.
+        Only a DM's line (the caller checked, and the store checks again), only while the table is
+        recorded, never a player's words, a question or a maybe (`timebot.mark_phrases`). The same
+        words said twice within a few minutes count once, like the clock phrases."""
+        said = mark_phrases.find_mark(line)
+        if said is None or self.clocks is None or table.campaign_id is None:
+            return False
+        key = f"mark:{said.to_json()}"  # (a correction to another day is a new mark)
+        now = time.monotonic()
+        last = table.clock_said.get(key)
+        if last is not None and now - last < CLOCK_PHRASE_GAP_S:
+            return True
+        table.clock_said[key] = now  # (before any await, as for a clock phrase)
+        changed = False
+        try:
+            campaign = await self.campaigns.get(table.guild_id, table.campaign_id)
+            if campaign is None or user_id not in campaign.dm_user_ids:
+                return True
+            if not self._still_recorded(table, user_id) or user_id not in table.dm_user_ids:
+                return True
+            change = await self.clocks.set_mark(table.guild_id, campaign.id, user_id, said)
+            changed = change.changed
+            if changed:
+                place = mark_phrases.words(said)
+                await clock_screen.say(
+                    self,
+                    campaign,
+                    [
+                        clock_marks_screen.heard_line(
+                            place, clock_marks_screen.replaced_place(change, said)
+                        )
+                    ],
+                    mark_undo=change.token,
+                )
+        except CampaignError:
+            pass  # (no game clock yet, or not a DM: nothing to mark, nothing to say)
+        except Exception:
+            log.warning("Couldn't mark the day", exc_info=True)  # (never the line)
+        finally:
+            if not changed:
+                table.clock_said.pop(key, None)
+        return True
 
     async def _maybe_suggest_time(self, table: Table, user_id: int, line: str) -> None:
         """Vague narration that probably passes game time ("you walk for a while"), which the
