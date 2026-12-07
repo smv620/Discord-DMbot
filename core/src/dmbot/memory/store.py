@@ -9597,7 +9597,8 @@ class MemoryStore:
         `said` or `worked_out`, with `when_in` and a learned minute): the DM's own (`dm`) and a seen
         one never do (2.7). The movers it touched are put in order again (`_resettle`, rule 7
         holds). One change, written as the DM's, since the DM changed the mark. Safe to call
-        again. Returns how many visits changed."""
+        again: a damaged marks value counts as none, so a visit a mark placed goes back to words
+        until the marks read again. Returns how many visits changed."""
         async with self._write(guild_id, campaign_id, DM) as w:
             rows = await w.select(
                 RELATIONS,
@@ -9615,18 +9616,25 @@ class MemoryStore:
                 got = when_words_mod.read_when(
                     rel.when_words, rel.learned_game_time, calendar, marks
                 )
+                if not got.when_in:
+                    # (its words now read as something else, such as a date of a calendar set
+                    # since: that is no mark's to change, the reviewer; left as it is)
+                    continue
                 span = (got.earliest, got.latest)
                 if not when_fits(span[0], span[1], rel.learned_game_time):
                     span = (None, None)  # (rule 3: nothing happened after it was learned)
-                happened_from = (
-                    when_words_mod.WORKED_OUT if span[0] is not None else when_words_mod.SAID
+                # (as the keep path words it: worked out from a mark, else a named time said)
+                happened_from = (got.when_from if span[0] is not None else "") or (
+                    when_words_mod.SAID
                 )
-                if (rel.when_earliest, rel.when_latest, rel.when_from) == (*span, happened_from):
+                # (`from_game_time` is the known day, 2.2, so an as-of reading sees it too)
+                now = (rel.when_earliest, rel.when_latest, rel.when_from, rel.from_game_time)
+                if now == (*span, happened_from, span[0]):
                     continue
                 await w.update(
                     RELATIONS, rel.id,
                     {"when_earliest": span[0], "when_latest": span[1],
-                     "when_from": happened_from},
+                     "when_from": happened_from, "from_game_time": span[0]},
                 )  # fmt: skip
                 changed += 1
                 moved.setdefault(rel.subject_id, rel)

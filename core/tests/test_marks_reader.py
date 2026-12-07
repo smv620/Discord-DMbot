@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import unittest
 
-from dmbot.memory import whereabouts as wb
 from dmbot.memory.models import CONFIRMED, Relation
 from dmbot.timebot import mark_phrases
 from dmbot.timebot.calendar import Calendar, minute_of
@@ -81,22 +80,32 @@ class Redating(ConfirmedMemoryTest):
         await self.clocks.set_mark(GUILD_A, self.c, DM, SUMMER_10)
         self.assertEqual(await self.memory.redate_named(GUILD_A, self.c), 1)
         now = await self.current(kept.id)
-        self.assertEqual((now.when_from, now.when_earliest), (WORKED_OUT, minute_of(4)))
+        self.assertEqual(
+            (now.when_from, now.when_earliest, now.from_game_time),
+            (WORKED_OUT, minute_of(4), minute_of(4)),  # (the as-of reading sees it, 2.2)
+        )
         self.assertEqual(await self.memory.redate_named(GUILD_A, self.c), 0)  # (again: no change)
         await self.clocks.clear_mark(GUILD_A, self.c, DM, Mark(12, SUMMER_10).key)
         self.assertEqual(await self.memory.redate_named(GUILD_A, self.c), 1)
         back = await self.current(kept.id)
-        self.assertEqual((back.when_from, back.when_earliest), (SAID, None))
+        self.assertEqual(
+            (back.when_from, back.when_earliest, back.from_game_time), (SAID, None, None)
+        )
+        self.assertTrue(back.when_in)  # (still the 2nd day of summer, in words)
 
-    async def test_the_dms_own_time_is_never_moved(self) -> None:
-        kept = await self.told(self.bryn, "on the 2nd day of summer")
-        async with self.db.guild(GUILD_A) as conn:  # (as 📅 Change when leaves it, #5407)
-            await conn.execute(
-                "UPDATE memory_relations SET when_from = 'dm' WHERE id = %s", (kept.id,)
-            )
-        await self.clocks.set_mark(GUILD_A, self.c, DM, SUMMER_10)
-        self.assertEqual(await self.memory.redate_named(GUILD_A, self.c), 0)
-        self.assertEqual((await self.current(kept.id)).when_from, "dm")
+    async def test_the_dms_own_time_and_a_seen_one_are_never_moved(self) -> None:
+        for who in ("dm", "seen"):  # (as 📅 Change when leaves it, #5407, and as the table saw)
+            with self.subTest(when_from=who):
+                kept = await self.told(self.bryn, "on the 2nd day of summer")
+                async with self.db.guild(GUILD_A) as conn:
+                    await conn.execute(
+                        "UPDATE memory_relations SET when_from = %s WHERE id = %s",
+                        (who, kept.id),
+                    )
+                await self.clocks.set_mark(GUILD_A, self.c, DM, SUMMER_10)
+                self.assertEqual(await self.memory.redate_named(GUILD_A, self.c), 0)
+                now = await self.current(kept.id)
+                self.assertEqual((now.when_from, now.when_earliest), (who, None))
 
     async def test_a_redated_visit_is_put_in_order(self) -> None:
         """Targos was told for the 5th day of summer, Bryn for the 2nd: once a mark places both,
@@ -108,4 +117,6 @@ class Redating(ConfirmedMemoryTest):
         visits = [await self.current(targos.id), await self.current(bryn.id)]
         live = [v.object_id for v in visits if v.to_session_at is None]
         self.assertEqual(live, [self.targos])
-        self.assertTrue(wb.has_time(visits[1]))
+        self.assertEqual(
+            [v.when_earliest for v in visits], [minute_of(7), minute_of(4)]
+        )  # (the 5th and the 2nd day of summer, by the mark on the 10th, Day 12)
