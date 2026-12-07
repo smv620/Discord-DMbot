@@ -8987,11 +8987,9 @@ class MemoryStore:
             got = when_words_mod.read_when(
                 happened_words, learned, await ClockStore._read_calendar(w.conn, *w.ids)
             )
-            span, happened_in, happened_from = (
-                (got.earliest, got.latest),
-                got.when_in,
-                got.when_from,
-            )
+            # (a season or moon time alone is a time said too: Supervisor's ruling 4 on #5398)
+            span, happened_in = (got.earliest, got.latest), got.when_in
+            happened_from = got.when_from or (when_words_mod.SAID if got.when_in else "")
         if len(happened_in) > WHEN_WORDS_MAX:
             happened_in = ""
         if not when_fits(span[0], span[1], learned):
@@ -9079,11 +9077,21 @@ class MemoryStore:
                 and live
                 and not (same.when_words or same.when_from)
             ):
-                # (a visit kept again with words for when it happened, where it had none, #5398)
+                # (a visit kept again with words for when it happened, where it had none, #5398).
+                # The twin keeps the first learned time, so rule 3 is held to that one: a "two
+                # days ago" said later may be after it, and then only the words are kept
+                first = same.learned_game_time if same.learned_game_time is not None else learned
+                twin_span, twin_in, twin_from = span, happened_in, happened_from
+                if twin_from == SEEN:
+                    twin_span = (first, first)
+                elif not when_fits(twin_span[0], twin_span[1], first):
+                    twin_span, twin_in, twin_from = (None, None), "", ""
                 upgrade = {
-                    **upgrade, "when_words": happened_words, "when_from": happened_from,
-                    "when_earliest": span[0], "when_latest": span[1], "when_in": happened_in,
+                    **upgrade, "when_words": happened_words, "when_from": twin_from,
+                    "when_earliest": twin_span[0], "when_latest": twin_span[1], "when_in": twin_in,
                 }  # fmt: skip
+                if same.from_game_time is None and twin_span[0] is not None:
+                    upgrade["from_game_time"] = twin_span[0]  # (a known day: 2.2)
             if same.assumed and not assumed and live and status == CONFIRMED:
                 # (stated and kept now: the guess was right; a mere proposal changes nothing)
                 upgrade = {**upgrade, "assumed": False}

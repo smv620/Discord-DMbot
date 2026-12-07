@@ -162,7 +162,9 @@ def question_text(
         asked = place_words.visit_card(
             _md(claim.subject), _md(claim.object), details, when,
             seen=claim.when_seen, words=_md(claim.when_said),
-            learned=_md(learned), happened=happened,
+            learned=_md(learned),
+            # (the story's words or a calendar's own day words: escaped like every other part)
+            happened=happened._replace(day=_md(happened.day)) if happened else None,
         )  # fmt: skip
         return f"{asked} _({by})_"
     means = (

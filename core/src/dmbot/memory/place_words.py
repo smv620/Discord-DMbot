@@ -190,10 +190,27 @@ def visit_card(
     if happened is not None and happened.kind == WORKED_OUT and learned:
         return f'🗺️ {at} about **{happened.day}** ("{words}", said on {learned})?'
     if happened is not None and happened.kind == NAMED:
-        return f"🗺️ {at} on **{happened.day}**?" + (f" Said {in_session}." if session else "")
+        # (the story's own words, never a day; a preposition the reader copied stays outside the
+        # bold and none is added: "on **the 2nd day of summer**", "**last winter**")
+        lead, rest = _preposition(happened.day)
+        named = f"{lead} **{rest}**" if lead else f"**{rest}**"
+        return f"🗺️ {at} {named}?" + (f" Said {in_session}." if session else "")
     if words:
         return f"🗺️ {at} **{words}**?" + (f" Said {in_session}." if session else "")
     return f"🗺️ {at} at some point?" + (f" Learned {in_session}." if session else "")
+
+
+_LEADS = ("on", "in", "during", "at", "by", "since", "until")
+
+
+def _preposition(words: str) -> tuple[str, str]:
+    """("on", "the 2nd day of summer") for "on the 2nd day of summer" or "the 2nd day of summer";
+    ("", words) for words with no leading preposition ("last winter")."""
+    first, _, rest = words.partition(" ")
+    if first.casefold() in _LEADS and rest:
+        return first, rest
+    # ("the 2nd day of summer" said bare is on that day; "last winter" needs nothing)
+    return ("on", words) if first.casefold() == "the" else ("", words)
 
 
 def canonical(text: str, kind: str = "") -> str | None:

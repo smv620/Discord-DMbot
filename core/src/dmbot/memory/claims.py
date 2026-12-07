@@ -42,6 +42,7 @@ from dmbot.memory import (
     scenes,
     trace_note,
     unique_item,
+    when_said,
     whereabouts,
     who_answers,
 )
@@ -75,6 +76,7 @@ from dmbot.memory.models import (
     PROPOSED,
     SEEN,
     SPECIES,
+    WHEN_WORDS_MAX,
     Flag,
     MemoryRuleError,
     clean_text,
@@ -444,9 +446,6 @@ def parse_answer(
     return out, bad
 
 
-WHEN_MAX = 200  # the claim column's own limit (`models.WHEN_WORDS_MAX`, migration 0656)
-
-
 def when_of(raw: object, cited: Sequence[str], texts: Mapping[str, str] | None) -> tuple[str, bool]:
     """A claim's `when` (#5398, fact_times.md 2.10): (the time words, seen). `seen` is kept as the
     reader's judgement; words are kept only when the cited lines hold them, letter for letter apart
@@ -457,13 +456,10 @@ def when_of(raw: object, cited: Sequence[str], texts: Mapping[str, str] | None) 
     words = " ".join(raw.split())
     if words.casefold() == SEEN:
         return "", True
-    if not words or len(words) > WHEN_MAX or reads_like_instruction(words):
+    if not words or len(words) > WHEN_WORDS_MAX or reads_like_instruction(words):
         return "", False
-    want = _time_words(words)
-    for line in cited:
-        got = _time_words(line)
-        if want and any(got[i : i + len(want)] == want for i in range(len(got) - len(want) + 1)):
-            return words, False
+    if any(when_said.holds(line, words) for line in cited):
+        return words, False
     return "", False
 
 
@@ -474,11 +470,6 @@ def _day_words(calendar: Calendar, minute: int) -> str:
         return calendar.words(minute)
     except ValueError:
         return ""
-
-
-def _time_words(text: str) -> list[str]:
-    # (words and numbers only, in lower case: "Two days ago," holds "two days ago")
-    return re.findall(r"[^\W_]+(?:'[^\W_]+)*", text.replace("’", "'").casefold())
 
 
 def reads_like_instruction(text: str) -> bool:

@@ -379,3 +379,76 @@ class TheDays(ConfirmedMemoryTest):
         waiting = await self.propose(when_said="two days ago")
         times = await self.claims.visit_times(GUILD_A, self.c, [waiting])
         self.assertEqual(times[waiting.id], ("", None))
+
+
+class TheReview(unittest.TestCase):
+    """The reviewer's cases on #5398."""
+
+    def test_the_guard_never_joins_two_sentences(self) -> None:
+        line = "We rested that day. 2 goblins came at dusk."
+        self.assertEqual(when_of("Day 2", [line], {"1": line}), ("", False))
+
+    def test_a_season_card_keeps_one_preposition(self) -> None:
+        for words, shown in (
+            ("on the 2nd day of summer", "on **the 2nd day of summer**?"),
+            ("the 2nd day of summer", "on **the 2nd day of summer**?"),
+            ("during the full moon", "during **the full moon**?"),
+            ("last winter", "**Bryn Shander** **last winter**?"),
+        ):
+            with self.subTest(words):
+                card = pw.visit_card(
+                    "Mara", "Bryn Shander", "", SESSION, words=words,
+                    happened=pw.Happened(pw.NAMED, words),
+                )  # fmt: skip
+                self.assertIn(shown, card)
+                self.assertNotIn("on **on", card)
+
+
+class TheReviewOnTheStore(TheDays):
+    async def test_a_twin_learned_earlier_never_takes_a_day_after_it(self) -> None:
+        """Kept on Day 5 with no time; said again on Day 10 as "two days ago" (Day 8): that is
+        after the twin was first learned, so only the words are kept (rule 3)."""
+        for learned, words in ((minute_of(5, 12), ""), (minute_of(10, 12), "two days ago")):
+            async with self.memory._write(GUILD_A, self.c, "dm") as w:
+                again, _ = await self.memory.add_relation_in(
+                    w, self.mara, "located_in", self.town, confidence=1.0, status="confirmed",
+                    learned_game_time=learned, when_words=words,
+                )  # fmt: skip
+        self.assertEqual(again.learned_game_time, minute_of(5, 12))  # (the first is kept)
+        self.assertEqual((again.when_words, again.when_from), ("two days ago", ""))
+        self.assertIsNone(again.when_earliest)
+
+    async def test_a_twin_that_gains_a_said_day_gains_its_game_time(self) -> None:
+        await self.memory.add_relation(
+            GUILD_A, self.c, self.mara, "located_in", self.town, source="dm", confidence=1.0,
+            status="confirmed",
+        )  # fmt: skip
+        made = await self.memory.add_relation(
+            GUILD_A, self.c, self.mara, "located_in", self.town, source="dm", confidence=1.0,
+            status="confirmed", when_words="on Day 3",
+        )  # fmt: skip
+        self.assertEqual(made.value[0].from_game_time, minute_of(3))
+
+    async def test_day_1_is_minute_0(self) -> None:
+        made = await self.memory.add_relation(
+            GUILD_A, self.c, self.mara, "located_in", self.town, source="dm", confidence=1.0,
+            status="confirmed", when_words="on Day 1",
+        )  # fmt: skip
+        kept = made.value[0]
+        self.assertEqual((kept.when_from, kept.when_earliest, kept.from_game_time), ("said", 0, 0))
+
+    async def test_a_season_alone_is_a_time_said(self) -> None:
+        made = await self.memory.add_relation(
+            GUILD_A, self.c, self.mara, "located_in", self.town, source="dm", confidence=1.0,
+            status="confirmed", when_words="last winter",
+        )  # fmt: skip
+        kept = made.value[0]
+        self.assertEqual(kept.when_from, "said")  # (Supervisor's ruling 4 on #5398)
+        self.assertTrue(kept.when_in)
+        self.assertIsNone(kept.when_earliest)
+
+    async def test_the_season_card_through_the_review(self) -> None:
+        waiting = await self.propose(when_said="on the 2nd day of summer")
+        times = await self.claims.visit_times(GUILD_A, self.c, [waiting])
+        text = claims_review.page_text([waiting], 1, times=times)
+        self.assertIn("was in **Bryn Shander** on **the 2nd day of summer**? Said in the", text)

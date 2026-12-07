@@ -30,6 +30,7 @@ from dmbot.memory import (
     route_words,
     trace_note,
     unique_item,
+    when_said,
 )
 from dmbot.memory import reputation_words as feeling_words
 from dmbot.memory.backstory_links import QUOTE_MAX
@@ -1433,19 +1434,9 @@ def _own_ends(seen: Sequence[str], forms: Callable[[str], list[str]]) -> set[str
 
 
 def when_in_quote(words: str, quote: str) -> bool:
-    """Whether a lore line's time words are in its quote, letter for letter apart from capitals,
-    spacing and the marks around words (#5398, the guard every reader field has): DMbot never
+    """Whether a lore line's time words are in its quote (#5398, `when_said.holds`): DMbot never
     keeps a time the text did not say. The quote is itself checked against the text."""
-    want = _time_words(words)
-    got = _time_words(quote)
-    return bool(want) and any(
-        got[i : i + len(want)] == want for i in range(len(got) - len(want) + 1)
-    )
-
-
-def _time_words(text: str) -> list[str]:
-    # (words and numbers only, in lower case: "Two days ago," holds "two days ago")
-    return re.findall(r"[^\W_]+(?:'[^\W_]+)*", text.replace("’", "'").casefold())
+    return when_said.holds(quote, words)
 
 
 def _via(

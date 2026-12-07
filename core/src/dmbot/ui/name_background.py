@@ -68,6 +68,7 @@ from dmbot.memory import unnamed as unnamed_mod
 from dmbot.memory.backstory_links import (
     DONE,
     FULL,
+    QUOTE_MAX,
     UPLOAD_MAX,
     BackstoryLinks,
     NewLink,
@@ -3825,7 +3826,7 @@ async def queue_links(
                 # a visit's time words, only when its quote holds them (#5398; a document is never
                 # watched, so never "seen"); none on any other kind of tie
                 when_said=c.when_said
-                if how == "located_in" and bg.when_in_quote(c.when_said, c.quote)
+                if how == "located_in" and bg.when_in_quote(c.when_said, c.quote[:QUOTE_MAX])
                 else "",
             )
         )
@@ -4694,6 +4695,12 @@ class ConnectionOffer(_Menu):
             # #4569); an upload's "when" is the file it came from
             when = f"in {_md(c.upload)}" if c.upload else ""
             visit = place_words.visit_question(_md(c.subject), _md(c.object), "", when)
+            if c.when_said:  # the text's own words for when (#5398, 2.6's "words only")
+                said = f" Said {when}." if when else ""
+                visit = (
+                    f"🗺️ **{_md(c.subject)}** was in **{_md(c.object)}** "
+                    f"**{_md(c.when_said)}**?{said}"
+                )
         proposal = visit or f"**{_md(c.subject)}** {how} **{_md(c.object)}**"
         if self._pair_old(c):
             old = ", ".join(self._reads(r) for r in self._pair_old(c))

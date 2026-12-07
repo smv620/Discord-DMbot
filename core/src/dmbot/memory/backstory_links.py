@@ -22,7 +22,7 @@ from psycopg.types.json import Jsonb
 
 from dmbot.db import Database
 from dmbot.memory import reputation_words, route_words
-from dmbot.memory.models import BACKGROUND_SOURCE, is_id
+from dmbot.memory.models import BACKGROUND_SOURCE, WHEN_WORDS_MAX, is_id
 from dmbot.memory.models import END_REASONS as HAND_OVERS
 from dmbot.memory.pronouns import is_pronoun
 from dmbot.memory.store import TRAVELS_WITH, companion_order
@@ -41,7 +41,6 @@ DECIDED_MAX = 60  # how a pronoun was settled (#2790), in fixed words (the colum
 DECIDED_BY_DM = "who-is-it: picked by the DM"  # the DM chose one of the names offered
 DECIDED_ELSE = "who-is-it: kept as someone else"  # the DM chose "someone else"
 UPLOAD_MAX = 120  # the upload's name and date (the column's limit)
-WHEN_MAX = 200  # a visit's time words (the column's limit, migration 0657)
 ID_MAX = 40  # an entry id (the column's limit)
 MERGE_HOPS = 6  # a merge chain is followed this far; a longer one is dropped
 
@@ -269,7 +268,7 @@ class BackstoryLinks:
                      link.upload[:UPLOAD_MAX], link.decided[:DECIDED_MAX], link.known_by[:ID_MAX],
                      int(link.world), link.inferred[:INFERRED_MAX],
                      Jsonb(_guesses(link.npc_guesses)), *_hand_over(link), link.assumed,
-                     bool(link.inferred and link.inferred_sure), link.when_said[:WHEN_MAX]),
+                     bool(link.inferred and link.inferred_sure), link.when_said[:WHEN_WORDS_MAX]),
                 )  # fmt: skip
                 added += cur.rowcount
                 if cur.rowcount == 0 and link.truth and not link.inferred:
