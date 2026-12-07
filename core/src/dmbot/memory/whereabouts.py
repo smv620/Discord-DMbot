@@ -13,13 +13,15 @@ no database, so the rules are tested alone."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from dmbot.memory import place_words
-from dmbot.memory.models import CONFIRMED, Relation
+from dmbot.memory.models import CONFIRMED, SEEN, Relation
 from dmbot.memory.place_levels import MOVE, ONE, RIVALS
+from dmbot.timebot import named_times
 
 CARRIES, LOCATED = "carries", "located_in"
 WAS_KEPT = "was kept in"
@@ -114,6 +116,73 @@ _PRESENT_WORD = {"lived in": "lives in", "worked in": "works in", "was in": "was
 MOVED = "moved"
 
 
+MINUTES_PER_DAY = 24 * 60
+
+
+def _told(r: Relation) -> bool:
+    """A visit someone told of in words (#5398), as opposed to one the table saw or said no time
+    for: rule 4 of fact_times.md 2.5 holds it back when nothing places it."""
+    return bool(r.when_words) and r.when_from != SEEN
+
+
+def _span(r: Relation) -> tuple[int, int] | None:
+    return (
+        (r.when_earliest, r.when_latest)
+        if r.when_earliest is not None and r.when_latest is not None
+        else None
+    )
+
+
+def visit_order(a: Relation, b: Relation, line_of: Callable[[str], int | None]) -> int | None:
+    """Which of two visits happened later (fact_times.md 2.5, slice 4): 1 if `a`, -1 if `b`, 0
+    when nothing orders them (rule 5: both history), None when a told visit nothing places is one
+    of them (rule 4: it never ends or replaces the other). In order:
+    1. by when it happened, where the two spans do not overlap;
+    2. by where they sit in the same named time (`named_times.compare`, 2.4a: the same season or
+       moon, the same "which one" words, learned close together);
+    3. by when it was learned (#4571's order, `_visit_cmp`), between visits the table saw or said
+       no time for, and between two placed visits whose spans overlap; an upload's visit, with no
+       learned game time, ranks below one that has it (rule 6)."""
+    span_a, span_b = _span(a), _span(b)
+    if span_a is not None and span_b is not None:
+        if span_a[0] > span_b[1]:
+            return 1
+        if span_b[0] > span_a[1]:
+            return -1
+    named = _named_order(a, b)
+    if named is not None:
+        return named
+    if (span_a is None or span_b is None) and (_told(a) or _told(b)):
+        return None  # (rule 4: told, and nothing places it against the other)
+    if (a.learned_game_time is None) != (b.learned_game_time is None):
+        if a.from_session_at is None and b.learned_game_time is not None:
+            return -1  # (rule 6: an upload's visit ranks below one learned at a game time)
+        if b.from_session_at is None and a.learned_game_time is not None:
+            return 1
+    return _visit_cmp(a, b, line_of)
+
+
+def _named_order(a: Relation, b: Relation) -> int | None:
+    """Rule 2: two times in the same named time, ordered by 2.4a's table; None when nothing
+    orders them (two seasons, two phases nothing ties, too far apart, or no named time)."""
+    first, second = (
+        named_times.NamedTime.from_json(a.when_in),
+        named_times.NamedTime.from_json(b.when_in),
+    )
+    if first is None or second is None:
+        return None
+    same_session = a.from_session_at is not None and a.from_session_at == b.from_session_at
+    apart = (
+        (a.learned_game_time - b.learned_game_time) / MINUTES_PER_DAY
+        if a.learned_game_time is not None and b.learned_game_time is not None
+        else None
+    )
+    order = named_times.compare(first, second, same_session=same_session, days_apart=apart)
+    if order is None or order.direction == "same":
+        return None
+    return 1 if order.direction == "after" else -1
+
+
 def _visit_cmp(a: Relation, b: Relation, line_of: Callable[[str], int | None]) -> int:
     """Which of two visits happened later (#4530): 1 if `a`, -1 if `b`, 0 when nothing orders
     them. By session; in one session by the first line said (unknown: no order); an upload's visit
@@ -162,10 +231,22 @@ def _settle_visit(
         how = relation(r.object_id, new.object_id) if relation is not None else RIVALS
         if how == ONE:
             continue  # the inn and the town it is in: one place
-        order = _visit_cmp(new, r, line_of)
+        found = 1 if by_hand else visit_order(new, r, line_of)
+        live = _live(r) and not past
+        if found is None:
+            # rule 4 (fact_times.md 2.5): a told visit nothing places never ends or replaces
+            # another. It goes to history itself; the other, if it is the told one, does instead.
+            if _told(new):
+                if not _hidden(r) or _hidden(new):
+                    at = max(r.from_session_at or now, new.from_session_at or 0, 1)
+                    history.append((at, how == MOVE))
+            elif live and _can_touch(new, r):
+                at = max(new.from_session_at or now, r.from_session_at or 0, 1)
+                ends[r.id] = _ended(r, at, place_words.LAST_SEEN, MOVED if how == MOVE else None)
+            continue
+        order = found
         later = by_hand or order > 0
         earlier = not by_hand and order < 0
-        live = _live(r) and not past
         # newer, or nothing orders the two: the other live visit is history ("was in")
         if live and not earlier and _can_touch(new, r):
             at = max(new.from_session_at or now, r.from_session_at or 0, 1)
@@ -186,6 +267,50 @@ def _settle_visit(
     if any(moved for _, moved in history):
         new_changes["end_reason"] = MOVED
     return Settled(ends, new_changes)
+
+
+def replay_visits(
+    visits: Sequence[Relation],
+    kind: str,
+    *,
+    relation: Callable[[str, str], str] | None,
+    line_of: Callable[[str], int | None],
+) -> dict[str, dict[str, Any]]:
+    """`resettle` (fact_times.md 7, slice 4): one mover's confirmed visits, each reopened and
+    settled again in the order they were kept, by the order above. Returns the change for each
+    visit whose state differs from what it is now: ended as history, or reopened. A visit never
+    ends except by this order (a visit stays true), so every history end is replayed. Pure."""
+    reopened_all = {
+        v.id: dataclasses.replace(v, to_session_at=None, end_reason=None, **_present(v))
+        for v in visits
+    }
+    placed: dict[str, Relation] = {}
+    for v in sorted(visits, key=lambda r: (r.created_at, r.id)):
+        fresh = reopened_all[v.id]
+        settled = _settle_visit(
+            fresh, kind, list(placed.values()), by_hand=False, now=v.created_at,
+            relation=relation, line_of=line_of,
+        )  # fmt: skip
+        for ended_id, changes in settled.ends.items():
+            placed[ended_id] = dataclasses.replace(placed[ended_id], **changes)
+        placed[v.id] = dataclasses.replace(fresh, **settled.new_changes)
+    out: dict[str, dict[str, Any]] = {}
+    for v in visits:
+        now_live, then_live = v.to_session_at is None, placed[v.id].to_session_at is None
+        if now_live and not then_live:
+            got = placed[v.id]
+            out[v.id] = {
+                "to_session_at": got.to_session_at, "detail": got.detail,
+                "end_reason": got.end_reason,
+            }  # fmt: skip
+        elif then_live and not now_live:
+            out[v.id] = reopened(v.detail)
+    return out
+
+
+def _present(v: Relation) -> dict[str, Any]:
+    word = _PRESENT_WORD.get(v.detail)
+    return {"detail": word} if word is not None else {}
 
 
 def _settle_mover(
