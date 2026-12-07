@@ -78,7 +78,10 @@ class TheInstructions(unittest.TestCase):
         self.assertIn('"when"', extractor.SYSTEM)
         self.assertIn('"seen"', extractor.SYSTEM)
         self.assertIn("Never a date you worked out", extractor.SYSTEM)
-        self.assertIn('leave "when" out when the lines give no time', extractor.SYSTEM)
+        self.assertIn(
+            'leave "when" out when the lines give no time or you are unsure', extractor.SYSTEM
+        )
+        self.assertIn('gives its words, never "seen"', extractor.SYSTEM)
 
 
 SESSION = "session of 15 Nov"
@@ -452,3 +455,13 @@ class TheReviewOnTheStore(TheDays):
         times = await self.claims.visit_times(GUILD_A, self.c, [waiting])
         text = claims_review.page_text([waiting], 1, times=times)
         self.assertIn("was in **Bryn Shander** on **the 2nd day of summer**? Said in the", text)
+
+
+class SeenWithNoClock(TheDays):
+    async def test_seen_with_no_learned_minute_is_still_seen_with_no_numbers(self) -> None:
+        """The Expert's check: slice 4 must tell "the table watched it" from "no time said"."""
+        kept = await self.kept(await self.propose(when_seen=True))  # (no clock row)
+        self.assertEqual(
+            (kept.when_from, kept.when_earliest, kept.when_latest, kept.learned_game_time),
+            ("seen", None, None, None),
+        )

@@ -183,8 +183,9 @@ Rules for what counts as a claim:
 
 11. A "went to" claim may say when the visit happened, as "when": the lines' own words for the
    time, copied as said ("two days ago", "on Day 2", "last winter"), or "seen" when the line shows
-   it happening as the table watches (the party arrives there now). Never a date you worked out,
-   and leave "when" out when the lines give no time.
+   it happening as the table watches (the party arrives there now). A line that tells of the
+   past ("we got there yesterday") gives its words, never "seen". Never a date you worked out,
+   and leave "when" out when the lines give no time or you are unsure.
 
 For each claim say how it was said:
 - "dm_said": the DM narrating, or the DM speaking as a character.
