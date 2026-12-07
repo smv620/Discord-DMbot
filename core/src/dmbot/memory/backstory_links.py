@@ -118,6 +118,7 @@ class NewWhich:
     decided: str = ""
     known_by: str = ""  # as on `NewLink`
     world: int = 0  # as on `NewLink`
+    when_said: str = ""  # as on `NewLink`: a visit's time words, kept through the pick (#5402)
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,12 +382,14 @@ class BackstoryLinks:
                 cur = await conn.execute(
                     "INSERT INTO backstory_which (guild_id, campaign_id, other_id,"
                     " other_is_subject, predicate, word, candidates, quote, secret, detail, truth,"
-                    " upload, created_at, decided, known_by, world) VALUES (%s, %s, %s, %s, %s, %s,"
-                    " %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                    " upload, created_at, decided, known_by, world, when_said) VALUES (%s, %s, %s,"
+                    " %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT DO NOTHING",
                     (guild_id, campaign_id, w.other_id, w.other_is_subject, w.predicate,
                      w.word[:80], candidates,
                      w.quote[:QUOTE_MAX], w.secret, w.detail, w.truth, w.upload[:UPLOAD_MAX], now,
-                     w.decided[:DECIDED_MAX], w.known_by[:ID_MAX], int(w.world)),
+                     w.decided[:DECIDED_MAX], w.known_by[:ID_MAX], int(w.world),
+                     w.when_said[:WHEN_WORDS_MAX]),
                 )  # fmt: skip
                 added += cur.rowcount
         return added
@@ -463,7 +466,8 @@ class BackstoryLinks:
             await self._lock(conn, campaign_id)
             cur = await conn.execute(
                 "SELECT other_id, other_is_subject, predicate, candidates, quote, secret, detail,"
-                " truth, upload, created_at, decided, known_by, world FROM backstory_which"
+                " truth, upload, created_at, decided, known_by, world, when_said"
+                " FROM backstory_which"
                 " WHERE guild_id = %s AND campaign_id = %s AND id = %s",
                 (guild_id, campaign_id, which_id),
             )
@@ -522,11 +526,12 @@ class BackstoryLinks:
                     await conn.execute(
                         "INSERT INTO backstory_links (guild_id, campaign_id, subject_id, predicate,"
                         " object_id, quote, secret, detail, truth, created_at, upload, decided,"
-                        " known_by, world) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                        " %s, %s) ON CONFLICT DO NOTHING",
+                        " known_by, world, when_said) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s,"
+                        " %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
                         (guild_id, campaign_id, a, row["predicate"], b, row["quote"],
                          row["secret"], row["detail"], row["truth"], row["created_at"],
-                         row["upload"], decided, row["known_by"], int(row["world"])),
+                         row["upload"], decided, row["known_by"], int(row["world"]),
+                         row["when_said"]),  # (its time words go on with the pick, #5402)
                     )  # fmt: skip
             await conn.execute(
                 "DELETE FROM backstory_which WHERE guild_id = %s AND campaign_id = %s AND id = %s",

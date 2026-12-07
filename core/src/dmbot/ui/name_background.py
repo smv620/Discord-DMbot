@@ -4072,6 +4072,11 @@ async def _queue_picks(
                     in world_links
                     else 0
                 ),
+                # a visit's time words, only when its stored quote holds them (#5402, as a plain
+                # lore visit's, #5398)
+                when_said=p.when_said
+                if p.how == "located_in" and bg.when_in_quote(p.when_said, p.quote[:QUOTE_MAX])
+                else "",
             )
         )
     added = int(await store.add_which(campaign.guild_id, campaign.id, rows)) if rows else 0

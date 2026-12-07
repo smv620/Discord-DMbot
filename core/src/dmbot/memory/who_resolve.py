@@ -238,7 +238,7 @@ def _pick(
         return None
     return bg.Pick(
         _fixed(u), not u.missing_is_a, u.phrase, tuple(chosen), u.made.how, quote, False,
-        u.made.words, decided,
+        u.made.words, decided, when_said=u.made.when_said,  # (a visit's time words, #5402)
     )  # fmt: skip
 
 
