@@ -884,13 +884,14 @@ async def _own_times(
     ]
 
 
-KEPT_NEWER = "\n  ↳ Also, kept from the players: last known in **{place}**{when}"
+# (🤫 first, as the card marks a secret elsewhere, so a glance mid-game sees it: the ux-critic)
+KEPT_NEWER = "\n  ↳ 🤫 Kept from the players: last known in **{place}**{when}"
 
 
 def kept_newer_words(place: str, kept: Relation, calendar: Calendar | None) -> str:
     """The DM's line about a newer visit kept from the players (#5417, fact_times.md 8, answer 2),
     in the card's time words (2.6, 2.8): its day when it happened on one known day, else the words
-    it was said with, else the day the table learned it, else no time (never a guess)."""
+    it was said with, else the day it was noted, else no time (never a guess)."""
     when = ""
     try:
         if (
@@ -904,7 +905,8 @@ def kept_newer_words(place: str, kept: Relation, calendar: Calendar | None) -> s
         elif kept.when_words:
             when = f" ({_md(kept.when_words)})"
         elif kept.learned_game_time is not None and calendar is not None:
-            when = f" (learned {calendar.words(kept.learned_game_time)})"
+            # ("noted", not "learned": the players were not told, the ux-critic)
+            when = f" (noted {calendar.words(kept.learned_game_time)})"
     except ValueError:  # (a calendar that no longer reads must never stop the card)
         when = ""
     return KEPT_NEWER.format(place=_md(place), when=when)
@@ -918,11 +920,14 @@ async def _kept_newer(
     entity_id: str,
     connections: Sequence[Relation],
     secrets: bool,
+    calendar: Calendar | None,
 ) -> dict[str, str]:
     """The DM's line under the visit the players see as last known, when a newer visit is kept
     from them (#5417): the visit's id → the line. Empty for a player (never read for them), for
     anyone who isn't a mover with such a visit, and on any failure to read (the card stays as it
-    was, never an error)."""
+    was, never an error). Which visit the players see is the store's answer, so the card and the
+    rule never disagree (the reviewer). `calendar`: the card's own, read again only when it has
+    none and the line has a day to say."""
     if not secrets:
         return {}
     if not any(
@@ -933,44 +938,19 @@ async def _kept_newer(
     ):
         return {}  # (nothing of theirs kept from the players: the common case, no extra read)
     try:
-        kept = await memory.kept_newer_visit(campaign.guild_id, campaign.id, entity_id)
+        found = await memory.kept_newer_visit(campaign.guild_id, campaign.id, entity_id)
     except Exception:
         log.warning("Couldn't read a newer visit kept from the players", exc_info=True)
         return {}
-    place = names.entities.get(kept.object_id) if kept is not None else None
-    if kept is None or place is None:
+    if found is None:
         return {}
-    shown = [
-        r
-        for r in connections
-        if r.subject_id == entity_id
-        and r.predicate == whereabouts.LOCATED
-        and r.status == CONFIRMED
-        and r.to_session_at is None
-        and not (r.secret or r.unrevealed)
-        and r.id != kept.id
-    ]
-    if len(shown) != 1:
+    shown, kept = found
+    place = names.entities.get(kept.object_id)
+    if place is None:
         return {}
-    calendar = await _any_calendar(interaction, campaign, kept)
-    return {shown[0].id: kept_newer_words(place.name, kept, calendar)}
-
-
-async def _any_calendar(
-    interaction: discord.Interaction, campaign: Campaign, kept: Relation
-) -> Calendar | None:
-    """The campaign's calendar for the kept visit's day, read only when there is a day to say."""
-    if kept.when_earliest is None and kept.learned_game_time is None:
-        return None
-    return await _calendar(interaction, campaign, [replace_learned(kept)])
-
-
-def replace_learned(r: Relation) -> Relation:
-    """`r` with a learned time set, so `_calendar` reads the calendar for it (it reads one only when
-    a connection has a learned day)."""
-    if r.learned_game_time is not None:
-        return r
-    return dataclasses.replace(r, learned_game_time=r.when_earliest)
+    if calendar is None and (kept.when_earliest is not None or kept.learned_game_time is not None):
+        calendar = await _read_calendar(interaction, campaign)
+    return {shown.id: kept_newer_words(place.name, kept, calendar)}
 
 
 async def _calendar(
@@ -981,6 +961,11 @@ async def _calendar(
     only when a connection on the card has a learned day, so most cards cost no extra read."""
     if all(r.learned_game_time is None for r in connections):
         return None
+    return await _read_calendar(interaction, campaign)
+
+
+async def _read_calendar(interaction: discord.Interaction, campaign: Campaign) -> Calendar | None:
+    """The campaign's calendar, or None when it can't be read (the line then says no day)."""
     clocks = getattr(_bot(interaction), "clocks", None)
     if clocks is None:
         return None
@@ -1165,7 +1150,9 @@ async def show_card(
     summary_lines = await _summary_lines(interaction, memory, campaign, entity, secrets)
     connections = await _own_times(interaction, memory, campaign, connections, secrets)
     calendar = await _calendar(interaction, campaign, connections)
-    also = await _kept_newer(interaction, memory, campaign, names, entity_id, connections, secrets)
+    also = await _kept_newer(
+        interaction, memory, campaign, names, entity_id, connections, secrets, calendar
+    )
     text = card_text(
         names,
         entity_id,
@@ -1476,7 +1463,9 @@ async def show_section(
         return
     connections = await _own_times(interaction, memory, campaign, connections, secrets)
     calendar = await _calendar(interaction, campaign, connections)
-    also = await _kept_newer(interaction, memory, campaign, names, entity_id, connections, secrets)
+    also = await _kept_newer(
+        interaction, memory, campaign, names, entity_id, connections, secrets, calendar
+    )
     lines = sections(
         names, entity_id, connections, secrets=secrets, standing=dm_standing, calendar=calendar,
         also=also,

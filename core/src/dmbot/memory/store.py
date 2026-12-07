@@ -9770,10 +9770,10 @@ class MemoryStore:
 
     async def kept_newer_visit(
         self, guild_id: int, campaign_id: str, mover_id: str
-    ) -> Relation | None:
-        """For the DM's card only (#5417, fact_times.md 8, answer 2): the mover's visit kept from
-        the players that is newer than the one they see as last known (`whereabouts.kept_newer`),
-        or None. Reads only; never for a player's view."""
+    ) -> tuple[Relation, Relation] | None:
+        """For the DM's card only (#5417, fact_times.md 8, answer 2): (the visit the players see as
+        last known, the newer one kept from them), by `whereabouts.kept_newer`, or None. Reads
+        only; never for a player's view."""
         async with self._read(guild_id, campaign_id, snapshot=True) as scope:
             mover = await scope.get(ENTITIES, mover_id, lock=False)
             if mover is None:
