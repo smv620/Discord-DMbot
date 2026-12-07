@@ -14,7 +14,7 @@ from typing import Any
 
 from dmbot.db import Database
 from dmbot.memory import gate, party_icons
-from dmbot.web import graph_view
+from dmbot.web import graph_view, visit_learned
 from dmbot.web.recaps import RecapError
 from dmbot.web.relationships import MAX_NODES, is_dm, page_of, party_ids, refuse_bad, source_of
 from dmbot.web.sessions import Session
@@ -62,7 +62,13 @@ async def read_see_as(
         graph, None, hops, MAX_NODES
     )
     assert shaped is not None  # (no centre asked for: always an answer)
-    return {**page_of({**shaped, "pageIds": pages}), "seeAs": {"viewer": viewer, "name": words}}
+    page = page_of({**shaped, "pageIds": pages})
+    # when a visit was learned (#5393): the table's day, or the character's own where they learned
+    # it later (#5413); the party's is the table's, since no one character's day stands for all
+    await visit_learned.with_visit_learned(db, session, ref, page)
+    if viewer != PARTY:
+        await visit_learned.with_own_learned(db, session, ref, page, character=viewer)
+    return {**page, "seeAs": {"viewer": viewer, "name": words}}
 
 
 VIEWERS_SHOWN = 25  # the most names offered at once; a search narrows a big cast
