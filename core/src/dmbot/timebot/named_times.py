@@ -48,6 +48,8 @@ class NamedTime:
     or "N ago" ("2 ago" for "two summers ago"). At most one of `day`, `edge`, `part`, `nights`
     is set. `day` counts from 2 (the first day is `edge="first"`); `nights` is signed (negative
     is before the phase) and only a moon has it; `tied` is only the words "that same moon".
+    `apart` is the DM's "a different summer" (fact_times 2.7): a time marked so is never the same
+    one as any other.
     """
 
     cycle: Cycle
@@ -58,6 +60,7 @@ class NamedTime:
     part: Part = ""
     nights: int | None = None
     tied: bool = False
+    apart: bool = False
 
     def __post_init__(self) -> None:
         if self.cycle == "season":
@@ -93,6 +96,8 @@ class NamedTime:
             data["nights"] = self.nights
         if self.tied:
             data["tied"] = True
+        if self.apart:
+            data["apart"] = True
         return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
     @classmethod
@@ -110,7 +115,9 @@ class NamedTime:
         for number in (day, nights):
             if number is not None and (type(number) is not int):
                 return None
-        if not isinstance(data.get("tied", False), bool):
+        if not isinstance(data.get("tied", False), bool) or not isinstance(
+            data.get("apart", False), bool
+        ):
             return None
         try:
             return cls(
@@ -122,12 +129,13 @@ class NamedTime:
                 part=data.get("part", ""),
                 nights=nights,
                 tied=data.get("tied", False),
+                apart=data.get("apart", False),
             )
         except (ValueError, TypeError):
             return None
 
 
-_KEYS = {"cycle", "time", "which", "day", "edge", "part", "nights", "tied"}
+_KEYS = {"cycle", "time", "which", "day", "edge", "part", "nights", "tied", "apart"}
 _AGO = re.compile(r"[2-9]\d? ago|1\d{1,2} ago")
 
 
@@ -158,6 +166,8 @@ def same_one(
 
     `one_moon` says something else ties two different phases to one moon (the words "that same
     moon", or a mark): then different phases of the moon can be the same one."""
+    if a.apart or b.apart:
+        return False  # the DM said this is a different one (fact_times 2.7): never tied to another
     if a.cycle != b.cycle or a.which != b.which:
         return False
     if a.time != b.time and not (a.cycle == "moon" and (one_moon or (a.tied and b.tied))):

@@ -190,6 +190,31 @@ class TestSameOne:
         assert same_one(moon("new", tied=True), moon("full", tied=True), same_session=True)
 
 
+class TestApart:
+    """The DM's "a different summer" (fact_times 2.7)."""
+
+    def test_json_round_trip_keeps_apart(self) -> None:
+        one = season(day=3, apart=True)
+        assert '"apart":true' in one.to_json()
+        assert NamedTime.from_json(one.to_json()) == one
+
+    def test_apart_is_left_out_when_not_set(self) -> None:
+        assert "apart" not in season(day=3).to_json()
+
+    def test_apart_must_be_a_bool(self) -> None:
+        assert NamedTime.from_json('{"cycle":"season","time":"summer","apart":1}') is None
+
+    def test_an_apart_time_is_never_the_same_one(self) -> None:
+        plain, apart = season(day=2), season(day=3, apart=True)
+        assert not same_one(plain, apart, same_session=True)
+        assert not same_one(apart, plain, same_session=True)
+        assert not same_one(apart, apart, same_session=True)
+        assert compare(plain, apart, same_session=True) is None
+
+    def test_a_moon_is_apart_too(self) -> None:
+        assert not same_one(moon(apart=True), moon(), same_session=True)
+
+
 class TestCompare:
     def test_days_by_number_with_distance(self) -> None:
         assert compare(season(day=2), season(day=3), same_session=True) == Order("before", 1)
