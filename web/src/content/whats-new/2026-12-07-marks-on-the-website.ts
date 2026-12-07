@@ -3,7 +3,7 @@ import type { Item } from "../whats-new-types";
 export const entry: Item = {
   date: "2026-12-07",
   title: "Mark today on the website",
-  what: "In a campaign's Settings the DM can now see the marks of the day and set or take one away, as 📌 Mark today does in Discord, for example \"the 10th day of summer\". If DMbot can't read it, it says what to try.",
+  what: "A DM can now tell DMbot today's date in the story, like \"the 10th day of summer\", from a campaign's Settings, the same as 📌 Mark today in Discord. If it can't read what you typed, it says what to try.",
   order: 185,
-  held: "Switched off until the server has been updated and checked.",
+  held: "Switched off until the server has the marks answers (#5419) and the DM's own check passes.",
 };

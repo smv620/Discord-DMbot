@@ -2422,13 +2422,13 @@ export interface RouteLength {
   words: string;
   read?: boolean;
 }
-/** What 📅 Change when offers on one kept visit (#5408). */
 /** A mark of the day, as core words it ("the 10th day of summer"), one for each cycle at most (#5420). */
 export interface ClockMark {
   cycle: "season" | "moon";
   words: string;
 }
 
+/** What 📅 Change when offers on one kept visit (#5408). */
 export interface VisitWhenOffer {
   learned: boolean;
   different: string;

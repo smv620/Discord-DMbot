@@ -2,7 +2,8 @@
 // The DM's marks of the day on a campaign's Settings (#5420, page half of #5416): the marks core words, a form to mark today and a button
 // to take one away, as 📌 Mark today does in Discord. The page works out nothing about dates: every mark and every problem is core's own
 // words, shown as they come. DM's own view only (the read answers a player with none); its own file, fetched only when a game master opens
-// Settings. Drawn only behind MARKS_LIVE.
+// Settings. Drawn only behind MARKS_LIVE. Only a DM is ever given it: CampaignSettings draws it from the DM-only settings read, since core's marks
+// read answers a player with an empty list, never an error. With no game clock core's own sentence says so when a mark is set.
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { MARKS_LIVE } from "../content/marks-switch";
@@ -50,7 +51,7 @@ export default function MarksPanel({ api, campaignRef }: { api: AccountApi; camp
     } catch (error) {
       const kind = error instanceof ApiError ? error.kind : "";
       // A refusal arrives as core's own sentence: shown as it is, so the DM learns what to type.
-      const text = kind === "clock-mark" && error instanceof ApiError && error.note ? `${w.couldNotMark} ${error.note}` : kind === "not-allowed" ? w.notAllowed : w.couldNot;
+      const text = kind === "clock-mark" && error instanceof ApiError && error.note ? error.note : kind === "not-allowed" ? w.notAllowed : w.couldNot;
       setSaid({ ok: false, text });
     } finally {
       setBusy(false);
@@ -96,7 +97,7 @@ export default function MarksPanel({ api, campaignRef }: { api: AccountApi; camp
         onSubmit={(e) => {
           e.preventDefault();
           const clean = words.trim();
-          if (clean) void run(() => api.setClockMark!(campaignRef, clean), w.saved);
+          if (clean) void run(() => api.setClockMark!(campaignRef, clean), w.saved(clean));
         }}
       >
         <label>

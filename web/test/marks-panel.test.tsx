@@ -33,7 +33,7 @@ describe("the marks of the day", () => {
     await screen.findByText("the 10th day of summer");
     fireEvent.input(screen.getByLabelText(w.formLabel), { target: { value: "two nights after the full moon" } });
     fireEvent.click(screen.getByRole("button", { name: w.button }));
-    expect(await screen.findByText(w.saved)).toBeTruthy();
+    expect(await screen.findByText(w.saved("two nights after the full moon"))).toBeTruthy();
     await waitFor(() => expect(screen.getByText("two nights after the full moon")).toBeTruthy());
   });
 
