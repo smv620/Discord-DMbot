@@ -2255,6 +2255,8 @@ export interface WebLink {
   length?: RouteLength;
   /** When the table learned a visit, in the campaign's calendar words: "learned on Day 5" (#5393). Absent when not known. Shown as given. */
   learned?: string;
+  /** The DM's own view only (#5418, the web half of #5417): on the visit the players see as last known, a newer visit kept from them, in core's words: "Kept from the players: last known in Bryn Shander (Day 12)". Absent for anyone else. Shown as given. */
+  keptNewer?: string;
   /** A kept visit the DM may change the time of (#5408, DM's own view only): whether the table's learned time is known (so "When it came up" is offered)
    * and the words of "A different summer" / "A different moon" when its time sits in a season or a moon, else "". */
   when?: VisitWhenOffer;
