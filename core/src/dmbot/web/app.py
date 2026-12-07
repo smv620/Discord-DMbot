@@ -52,6 +52,7 @@ from dmbot.web import (
     campaign_delete,
     campaign_settings,
     campaign_visits,
+    clock_marks,
     connection_reads,
     continuity,
     deeds,
@@ -2553,6 +2554,44 @@ def create_app(
             body = None
         try:
             return {"answer": await visit_whens.queue_set(db, session, ref, body)}
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/marks")
+    async def me_campaign_marks(ref: str, signed: Signed) -> dict[str, Any]:
+        """The DM's marks of the day, worded (#5419): `{marks: [{cycle, words}]}`; none for
+        anyone who is not a DM of the campaign."""
+        session, _token = signed
+        try:
+            return await clock_marks.read(db, session, ref)
+        except RecapError:
+            raise HTTPException(status_code=404, detail="not_found") from None
+
+    @app.post("/me/campaigns/{ref}/marks", status_code=202)
+    async def me_campaign_marks_set(ref: str, request: Request, signed: Signed) -> dict[str, str]:
+        """Mark today: `{"words"}` (#5419); polled at the answers route."""
+        session, _token = signed
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        try:
+            return {"answer": await clock_marks.queue_set(db, session, ref, body)}
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.post("/me/campaigns/{ref}/marks/clear", status_code=202)
+    async def me_campaign_marks_clear(ref: str, request: Request, signed: Signed) -> dict[str, str]:
+        """Take a mark away: `{"cycle": "season" | "moon"}` (#5419)."""
+        session, _token = signed
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        try:
+            return {"answer": await clock_marks.queue_clear(db, session, ref, body)}
         except RecapError as err:
             status, detail = relationship_refusals.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None

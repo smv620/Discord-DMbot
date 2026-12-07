@@ -23,7 +23,15 @@ from typing import Any
 from dmbot import progress
 from dmbot.consent import TERMS_VERSION
 from dmbot.db import Database
-from dmbot.memory import gate, kin, knowers, party_icons, reputation_words, web_actions
+from dmbot.memory import (
+    gate,
+    kin,
+    knowers,
+    party_icons,
+    reputation_words,
+    web_actions,
+    web_clock_marks,
+)
 from dmbot.memory.claims import Extracted, condition_of, says_travels_with
 from dmbot.memory.link_kinds import link_kind
 from dmbot.memory.link_words import (
@@ -1384,6 +1392,7 @@ async def read_answer(db: Database, session: Session, ref: str, answer: str) -> 
             "world-",
             "route-",
             "visit-when",
+            "clock-mark",
             "road-",
             "maps-",
             "thread-",
@@ -1555,6 +1564,14 @@ async def read_answer(db: Database, session: Session, ref: str, answer: str) -> 
             else None,
             "waits": waited["waits"],
             "progress": _name_action_progress(got),
+        }
+    if str(got["action"]).startswith("clock-mark"):
+        # the DM's marks (#5419): a refusal is the store's own sentence, never a code
+        said = web_clock_marks.words_of(str(got["error"] or ""))
+        return {
+            "state": got["state"],
+            "error": "clock_mark" if said else got["error"],
+            **({"why": said} if said else {}),
         }
     if got["action"] == "visit-when":
         # 📅 Change when (#5408): a refusal is the store's own sentence, never a code or a raw error

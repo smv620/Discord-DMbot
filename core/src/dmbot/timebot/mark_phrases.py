@@ -90,3 +90,11 @@ def words(time: NamedTime) -> str:
     if time.day is not None:
         return f"the {ordinal(time.day)} day of {time.time}"
     return time.time  # (not a mark: never reached for one)
+
+
+# Said on the website when the DM's words are not a mark (Discord's own sentence is the same in
+# its markdown, `dm_screen/clock_marks.NOT_READ`; a test keeps the examples in step).
+NOT_READ_WORDS = (
+    "That isn't a day DMbot can mark. Try the 10th day of summer, the first day of winter or "
+    'two nights after the full moon. Say just one place, with no "and" or "if".'
+)

@@ -191,6 +191,7 @@ MAP_ACTIONS = (
 WORLD_ACTIONS = ("world-keep", "world-not", "world-undo", "world-bias")
 ROUTE_LENGTH_ACTIONS = ("route-length", "route-length-keep", "route-undo")  # (#4392)
 VISIT_WHEN_ACTION = "visit-when"  # 📅 Change when on a kept visit (#5408)
+CLOCK_MARK_ACTIONS = ("clock-mark", "clock-mark-clear")  # the DM's marks of the day (#5419)
 ROAD_CONDITION_ACTIONS = ("road-condition", "road-condition-keep", "road-condition-show")  # (#4451)
 THREAD_STATE_ACTIONS = ("thread-state", "thread-check")  # a thread's state (#3696 slice 2a)
 THREAD_INVOLVE_ACTION = "thread-involve"  # who is involved in a thread (#3696 slice 2b)
@@ -867,6 +868,7 @@ async def apply(
     reads: Callable[[int], Awaitable[bool]] | None = None,
     game_now: GameNowFn | None = None,
     calendar: CalendarFn | None = None,
+    clock_marks: ClockMarkFn | None = None,
     lore_pdfs: lore_pdfs_mod.LorePdfs | None = None,
     rules: RuleTools | None = None,
     heard: HeardFn | None = None,
@@ -911,6 +913,11 @@ async def apply(
         if actions is None and action.action == "route-undo":
             return _failed(FAILED)
         return await _route_length(memory, actions, guild_id, cid, action)
+    if action.action in CLOCK_MARK_ACTIONS:
+        if clock_marks is None:
+            return _failed(FAILED)
+        error = await clock_marks(cid, action.user_id, action.action, action.text)
+        return _failed(error) if error else Outcome()
     if action.action == VISIT_WHEN_ACTION:
         return await _visit_when(memory, calendar, guild_id, cid, action)
     if action.action in ROAD_CONDITION_ACTIONS:
@@ -2949,6 +2956,10 @@ GameNowFn = Callable[[str], Awaitable[int | None]]
 # The campaign's calendar (campaign id -> `Calendar`), to read a date in the DM's own words for
 # 📅 Change when (#5408). The bot's own function (the clocks hold it).
 CalendarFn = Callable[[str], Awaitable[Calendar]]
+
+# Runs a queued mark of the day (#5419): (campaign id, the DM, the action, its text) -> '' for done,
+# else an error word (`web_clock_marks.apply`). The bot's own function (the clocks hold the marks).
+ClockMarkFn = Callable[[str, int, str, str], Awaitable[str]]
 
 # Asks Discord about one ID: None when Discord does not know it. A failed lookup raises, so it is
 # never read as "unknown" (and nothing is linked without the name having been shown).
