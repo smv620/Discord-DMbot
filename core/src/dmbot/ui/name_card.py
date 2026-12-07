@@ -35,6 +35,7 @@ from dmbot.memory import (
     place_levels,
     route_words,
     tags,
+    visit_when,
     whereabouts,
 )
 from dmbot.memory.backstory_keep import undo_batches
@@ -361,7 +362,9 @@ def length_after(r: Relation) -> str:
     return f" · {_md(r.length_words)}{mark}"
 
 
-LEARNED = " · learned on {day}"  # (when the table learned a visit, #5362; nothing when not known)
+LEARNED = (
+    visit_when.LEARNED_AFTER
+)  # (when the table learned a visit, #5362; nothing when not known)
 
 
 def learned_after(r: Relation, calendar: Calendar | None) -> str:
