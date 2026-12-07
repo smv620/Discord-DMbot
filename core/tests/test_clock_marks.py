@@ -365,7 +365,7 @@ class Buttons(test_gametime.PlayersClock):
         mem = AsyncMock()
         if fails:
             mem.redate_named.side_effect = RuntimeError("boom")
-        self.discord.memory = mem
+        self.discord.memory = mem  # type: ignore[attr-defined]
         return mem
 
     async def test_the_form_re_dates_once_after_a_change_and_not_after_none(self) -> None:
