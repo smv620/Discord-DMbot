@@ -26,7 +26,7 @@ from typing import Any
 
 from dmbot.memory._changes import Changes
 from dmbot.memory.models import name_key, new_id
-from dmbot.memory.thread_read import ReadBranch, ReadPart, Suggestion
+from dmbot.memory.thread_read import ReadBranch, ReadClue, ReadPart, Suggestion
 
 log = logging.getLogger(__name__)
 
@@ -50,14 +50,15 @@ class Waiting:
     reads: tuple[ReadPart, ...] = ()  # (slice 3, #4500: its parts, then its branches)
     branches: tuple[ReadBranch, ...] = ()
     session_id: str | None = None  # (slice 5a: read from this session's lines, not from lore)
+    clues: tuple[ReadClue, ...] = ()  # (#4624 6b: after its branches on the card)
     line_starts: tuple[int, ...] = ()
     speaker_ids: tuple[int, ...] = ()
 
     @property
-    def lines(self) -> tuple[ReadPart | ReadBranch, ...]:
-        """What the DM can switch off before keeping, in the card's order: the parts, then the
-        branches. `keep_thread`'s `leave_off` counts in this order."""
-        return (*self.reads, *self.branches)
+    def lines(self) -> tuple[ReadPart | ReadBranch | ReadClue, ...]:
+        """What the DM can switch off before keeping, in the card's order: the parts, the
+        branches, then the clues. `keep_thread`'s `leave_off` counts in this order."""
+        return (*self.reads, *self.branches, *self.clues)
 
     @property
     def state(self) -> str:
@@ -90,6 +91,9 @@ def extra_json(s: Suggestion) -> str:
                     "state": b.state, "parts": [list(x) for x in b.parts],
                 }
                 for b in s.branches
+            ],
+            "clues": [
+                {"words": c.words, "quote": c.quote, "who": list(c.who_ids)} for c in s.clues
             ],
         }
     )  # fmt: skip
@@ -130,6 +134,34 @@ def from_extra(raw: Any) -> tuple[tuple[ReadPart, ...], tuple[ReadBranch, ...]]:
         for b in raw_branches if isinstance(b, dict)
     )  # fmt: skip
     return reads, branches
+
+
+def clues_from(raw: Any) -> tuple[ReadClue, ...]:
+    """The stored clues (#4624 6b); a row from before them has none. Never raises."""
+    try:
+        data = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return ()
+    rows = data.get("clues") if isinstance(data, dict) else None
+    return tuple(
+        ReadClue(
+            _text(c, "words"), _text(c, "quote"),
+            tuple(str(i) for i in (c["who"] if isinstance(c.get("who"), list) else ())
+                  if isinstance(i, str)),
+        )
+        for c in rows if isinstance(c, dict) and _text(c, "words")
+    ) if isinstance(rows, list) else ()  # fmt: skip
+
+
+async def clues_in(w: Changes, suggestion_id: str) -> tuple[ReadClue, ...]:
+    """Inside the keep's own write: the waiting suggestion's clues (#4624 6b), as `lines_in`."""
+    cur = await w.conn.execute(
+        "SELECT extra FROM thread_suggestions"
+        " WHERE guild_id = %s AND campaign_id = %s AND id = %s AND status = 'waiting'",
+        (w.guild_id, w.campaign_id, suggestion_id),
+    )
+    row = await cur.fetchone()
+    return clues_from(row["extra"]) if row is not None else ()
 
 
 async def lines_in(
@@ -259,9 +291,49 @@ async def forget(conn: Any, guild_id: int, user_id: int, campaign_id: str | None
     return gone
 
 
+@dataclass(frozen=True, slots=True)
+class KeptFrom:
+    """Where a kept thread came from, for "Where was it said?" (#4554): pointers only, never
+    words. A session's lines are found by when each began and who said it; a lore one has its
+    upload's label."""
+
+    session_id: str | None
+    line_starts: tuple[int, ...]
+    speaker_ids: tuple[int, ...]
+    upload: str
+    created_at: int
+
+
 class ThreadSuggestionStore:
     def __init__(self, db: Any) -> None:
         self._db = db
+
+    async def kept_from(self, guild_id: int, campaign_id: str, entity_id: str) -> KeptFrom | None:
+        """The suggestion the DM kept that made this entry, found through the change that added
+        it (the keep writes both under one number). None for an entry no suggestion made, or one
+        whose suggestion was undone, or one merged into another entry (only the entry's own
+        creating change is followed). A DM-only reader: the upload's label can name a backstory."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT t.session_id, t.line_starts, t.speaker_ids, t.upload, t.created_at"
+                " FROM thread_suggestions t JOIN memory_changes c"
+                " ON c.guild_id = t.guild_id AND c.campaign_id = t.campaign_id"
+                " AND c.batch = t.kept_batch"
+                " WHERE t.guild_id = %s AND t.campaign_id = %s AND t.status = 'kept'"
+                " AND c.table_name = 'memory_entities' AND c.op = 'insert' AND c.row_id = %s"
+                " ORDER BY t.created_at DESC LIMIT 1",
+                (guild_id, campaign_id, entity_id),
+            )
+            r = await cur.fetchone()
+        if r is None:
+            return None
+        return KeptFrom(
+            None if r["session_id"] is None else str(r["session_id"]),
+            tuple(int(n) for n in r["line_starts"] or ()),
+            tuple(int(n) for n in r["speaker_ids"] or ()),
+            str(r["upload"]),
+            int(r["created_at"]),
+        )
 
     async def known(self, guild_id: int, campaign_id: str) -> list[tuple[str, frozenset[str]]]:
         """Every suggestion's name key and people, whatever became of it: the reader never
@@ -348,6 +420,7 @@ class ThreadSuggestionStore:
                 session_id=None if r["session_id"] is None else str(r["session_id"]),
                 line_starts=tuple(int(n) for n in r["line_starts"] or ()),
                 speaker_ids=tuple(int(n) for n in r["speaker_ids"] or ()),
+                clues=clues_from(r["extra"]),
             )
             for r in rows
         ]  # fmt: skip

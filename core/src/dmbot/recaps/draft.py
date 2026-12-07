@@ -12,8 +12,11 @@ goes to players):
 - every proper noun is in the beat sheet, the confirmed names, the previous recap (the bridge) or
   the setting's name;
 - no secret name at all, in any part;
-- one music cue for each `《…》` section, none naming a game, a composer or a soundtrack (an IP
-  risk, and a provider may refuse it).
+- one music cue for each `《…》` section. The writer is told never to name a game, a composer, a
+  film or a soundtrack (an IP risk, and a provider may refuse it), but that is an instruction
+  only, never a check: a word like "soundtrack" or "composer" is also an ordinary one, and the
+  names of scores, albums, games and composers share ordinary words, so a draft is never refused,
+  retried or graded down for it (owner, 2026-11-20, #4851).
 
 Nothing here touches Discord or the database. The beat sheet is made from untrusted words, so it
 too goes to the AI as quoted data.
@@ -33,7 +36,7 @@ from typing import Any
 from dmbot.memory.extractor import Said, quoted
 from dmbot.memory.importance import beat_score
 from dmbot.memory.importance_rank import beat_rank
-from dmbot.memory.models import spelling_key
+from dmbot.memory.models import name_key, spelling_key
 from dmbot.names import not_names
 from dmbot.recaps import must_haves
 from dmbot.recaps.beats import Beat, sheet
@@ -55,6 +58,7 @@ from dmbot.recaps.text import (
 
 # Re-exported with the `as` form, which mypy strict needs, so that
 # `draft.SPOKEN_WORDS_PER_HOUR` still resolves.
+from dmbot.timebot.calendar import Calendar, day_words
 from dmbot.transcript.import_plan import SPOKEN_WORDS_PER_HOUR as SPOKEN_WORDS_PER_HOUR
 
 log = logging.getLogger(__name__)
@@ -90,14 +94,6 @@ FACT_KINDS = ("place", "person", "invented", "contradiction", "direction")
 
 _QUOTED = re.compile(r"[\"“”]([^\"“”]{1,400})[\"“”]")
 _POSSESSIVE = re.compile(r"['’]s$", re.IGNORECASE)
-# Music prompts describe a sound. These name where it came from, which is not ours to imitate.
-_MUSIC_BANNED = re.compile(
-    r"\b(world of warcraft|warcraft|wow|blizzard|soundtrack|ost|composer|zimmer|williams|"
-    r"howard shore|skyrim|elder scrolls|witcher|zelda|final fantasy|game of thrones|"
-    r"lord of the rings|star wars|disney|ghibli|in the style of)\b",
-    re.IGNORECASE,
-)
-
 # What the writer reads (#2590, RECAP_WRITER_READS). Since #2954 the writer has one shape: the beat
 # sheet as the foundation, with the transcript, the who-and-what sheet, the open threads and the
 # story so far for context. The two words stay only so the setting and the tools that still pass
@@ -667,10 +663,16 @@ def prose_message(
     names = {*names, *(w for b in beats for w in b.who), *(w for b in stop for w in b.who)}
     if who_and_what:
         lines = "\n".join(f"- {quoted(x)}" for x in who_and_what[:SHEET_LINES])
+        cite = (
+            ' A line that starts "Cite this" is the only kind that may be told as an event: say '
+            "that line once, as narration, in its own words, and add nothing to it."
+            if any(x.startswith(REVEAL_MARK) for x in who_and_what[:SHEET_LINES])
+            else ""
+        )
         parts.append(
             "What the players know of the names in this recap. Context for saying what a "
-            f"person, place or thing is, never for adding an event.\n<who_and_what>\n{lines}\n"
-            "</who_and_what>"
+            f"person, place or thing is, never for adding an event.{cite}\n"
+            f"<who_and_what>\n{lines}\n</who_and_what>"
         )
     if threads:
         shown = "\n".join(f"- {quoted(t)}" for t in threads[:GUIDE_NAMES])
@@ -704,8 +706,14 @@ def prose_message(
 
 
 def _with_familiar(name: str, familiar: Mapping[str, str] | None) -> str:
-    """A name as the writer's list shows it: with the name the table uses, when there is one."""
+    """A name as the writer's list shows it: with the name the table uses, when there is one. A
+    description (#5173: `recaps.inputs.described_words`) is shown only as the story says it ("the
+    gemstone mine"), so the writer never sees it written like a proper name."""
     short = (familiar or {}).get(name)
+    # (a description's words are its name's, re-cased as the story said them, with "the" before
+    # them unless they start with a possessive: `entity_words.in_sentence`)
+    if short is not None and name_key(short) in {name_key(name), f"the {name_key(name)}"}:
+        return short
     return f"[familiar: {short}; full: {name}]" if short else name
 
 
@@ -1215,6 +1223,88 @@ def tie_notes(text: str, ties: Sequence[tuple[tuple[str, ...], tuple[str, ...]]]
     return list(dict.fromkeys(notes))
 
 
+# A sheet line that is a partial reveal for the recap to cite (#4737, `DMBOT_RECAP_REVEALS`): who
+# learned something, never what. The ux-critic's wording: cited once, in these words, nothing added.
+REVEAL_MARK = (
+    "Cite this once, as narration, in these exact words, in the part of the recap where it "
+    "happened; do not say what was learned, how, or why: "
+)
+_LEARNS = re.compile(
+    r"\b(?:learn(?:ed|s|t)|discover(?:ed|s)|found out|realis(?:ed|es)|realiz(?:ed|es)"
+    r"|was told|were told|whisper(?:ed|s)|confided|reveal(?:ed|s)|admitted)\b",
+    re.IGNORECASE,
+)
+_DETAIL = re.compile(r"^\s+(?:that|how|who|where|why|what|about|of|if|whether)\b", re.IGNORECASE)
+_REVEAL_SENTENCE = re.compile(
+    r"^(?P<who>.+?) (?:learned something(?: about (?P<about>.+))?|had a private word)\.$"
+)
+
+
+def _reveal_cited(who_and_what: Sequence[str]) -> list[tuple[list[str], list[str]]]:
+    """Each cited reveal as (who, subjects): the sheet's marked lines, taken apart again."""
+    out: list[tuple[list[str], list[str]]] = []
+    for line in who_and_what:
+        if not line.startswith(REVEAL_MARK):
+            continue
+        found = _REVEAL_SENTENCE.match(line[len(REVEAL_MARK) :].strip())
+        if found is None:
+            continue
+        who = re.split(r", | and ", found.group("who"))
+        about = re.split(r", | and ", found.group("about")) if found.group("about") else []
+        out.append((who, about))
+    return out
+
+
+def reveal_problems(
+    narration: str, who_and_what: Sequence[str], advisory: list[str] | None = None
+) -> list[str]:
+    """What is wrong with how the recap cites the session's partial reveals (#4737): a sentence
+    that names someone who learned something and says what (a "that", a "how", a thing other
+    than the subjects the marker names) adds detail the table doesn't share. Never the words of
+    the detail in the message. A reveal not cited at all is only counted in `advisory`: the
+    writer was asked to cite it, but a recap is never held back for leaving one out."""
+    problems: list[str] = []
+    cited = _reveal_cited(who_and_what)
+    if not cited:
+        return problems
+    sentences = _sentences_of(narration)
+    for who, about in cited:
+        # (the subjects joined as the marker joins them; a possessive ("Vane's past") is detail)
+        names = "|".join(re.escape(a) for a in about)
+        subjects = (
+            rf"\s+about\s+(?:{names})(?:(?:,|\s+and)\s+(?:{names}))*(?![\w'’])|" if about else ""
+        )
+        # ("something" alone is fine; "something about" anything but the subjects is detail)
+        # ("something", then the subjects, then the end of the clause: anything else is detail)
+        end = r"(?=\s*(?:[.!?;]|$)|,?\s+(?:and|but|then|as|while|before|after)\b)"
+        allowed = re.compile(rf"^\s+something(?:{subjects}|){end}", re.IGNORECASE)
+        named = False
+        for sentence in sentences:
+            if not any(re.search(rf"\b{re.escape(w)}\b", sentence) for w in who):
+                continue
+            named = True
+            for hit in _LEARNS.finditer(sentence):
+                tail = sentence[hit.end() :]
+                # (a learn verb alone is fine, "learned to read the map": only "something" said
+                # wrongly, a clause or a "was told" says more than the line does)
+                if hit.group(0).lower().endswith("told") or (
+                    _DETAIL.match(tail)
+                    or (
+                        re.match(r"^\s+something\b", tail, re.IGNORECASE)
+                        and not allowed.match(tail)
+                    )
+                ):
+                    problems.append(
+                        "a sentence says more than the sheet's line allows about what someone "
+                        'learned: use the sheet\'s own line, like "<Name> learned something.", '
+                        "and add nothing after it"
+                    )
+                    return problems
+        if not named and advisory is not None:
+            advisory.append("reveal")
+    return problems
+
+
 def check_prose(
     prose: Prose,
     *,
@@ -1270,10 +1360,6 @@ def check_prose(
             f"give exactly one music prompt for each 《…》 section: {len(cues)} sections, "
             f"{len(prose.music)} prompts"
         )
-    if any(_MUSIC_BANNED.search(m) for m in prose.music):
-        problems.append(
-            "a music prompt names a game, a composer or a soundtrack: describe the sound"
-        )
     if _QUOTED.search(narration):
         problems.append("no quotation marks: tell it as narration")
     if beats and not ends_on(narration, beats[-2:]):
@@ -1315,6 +1401,7 @@ def check_prose(
         problems.append("a name is too like one the DM keeps secret: leave it out")
     if not last:  # a recap that passes everything else is not ended by a doubtful scene check
         problems.extend(presence_problems(narration, beats, pcs))
+    problems.extend(reveal_problems(narration, who_and_what, advisory))
     copied = copied_run(narration, transcript)
     if copied:
         # The hint is the run's first words; a run that starts with a secret name gets none.
@@ -1809,6 +1896,8 @@ def grade_message(beats: Sequence[Beat], summary: str) -> str:
     return housekeeping_message(beats, summary)
 
 
-def heading(title: str, day: int | None) -> str:
-    """`**Session Summary: <title> (Day X)**`; the day only when TimeBot knows it."""
-    return f"**Session Summary: {title}" + (f" (Day {day})" if day else "") + "**"
+def heading(title: str, day: int | None, calendar: Calendar | None = None) -> str:
+    """`**Session Summary: <title> (Day X)**`; the day only when TimeBot knows it. The date is the
+    campaign's calendar's ("(Summer 5th, 1201 AR)"), "Day X" with none (#5364)."""
+    date = day_words(day, calendar)
+    return f"**Session Summary: {title}" + (f" ({date})" if date else "") + "**"

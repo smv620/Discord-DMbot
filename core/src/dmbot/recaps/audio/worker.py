@@ -22,7 +22,7 @@ import logging
 import shutil
 import time
 from collections.abc import Awaitable, Callable, Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,8 @@ from dmbot.recaps.audio.render import (
     kinds_for,
 )
 from dmbot.recaps.store import AUDIO_LEASE_S, AUDIO_MAX_TRIES, Job, RecapStore
+from dmbot.timebot.calendar import Calendar
+from dmbot.worker_lease import WorkerLease
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +84,8 @@ class AudioInputs:
 
     secret_names: Collection[str]
     names: Sequence[nm.SpokenName]  # confirmed names with their "said as" spellings
+    # The campaign's calendar, which words the title's date ("Summer 5th, 1201 AR", #5364)
+    calendar: Calendar = field(default_factory=Calendar)
 
     @property
     def allowed_names(self) -> list[str]:
@@ -126,6 +130,7 @@ class AudioWorker:
         voice_tags: bool = True,
         have_ffmpeg: Callable[[], bool] = _has_ffmpeg,
         clock: Callable[[], float] = time.time,
+        lease: WorkerLease | None = None,
     ) -> None:
         self._store = store
         self._voice_tags = voice_tags  # mood cues become delivery tags (#1983)
@@ -140,14 +145,18 @@ class AudioWorker:
         self._max = max_credits
         self._have_ffmpeg = have_ffmpeg
         self._now = clock
-        self._one = asyncio.Lock()  # one recap's audio at a time: memory, credits, the counter
+        # One recap's audio at a time across every process (a bot and a worker): memory, credits,
+        # the counter (#3842). It was an asyncio.Lock, which only held inside one process.
+        self._lease = lease or WorkerLease(store.db, "audio", ttl_s=AUDIO_LEASE_S, clock=clock)
         self._start = 0  # the provider's credit count when this job began
         self._choice = ""  # the approved choice read by the last check (#2083)
 
     async def run(self, gid: int, cid: str, session_at: int) -> Job | None:
         """Make the audio of one recap, if it is waiting and nobody else has it. None if it
         was not this worker's to make."""
-        async with self._one:
+        async with self._lease.hold() as got:
+            if not got:
+                return None
             if not await self._store.audio_lease(gid, cid, session_at):
                 return None
             try:
@@ -251,6 +260,7 @@ class AudioWorker:
                 secret_names=inputs.secret_names,
                 allowed_names=inputs.allowed_names,
                 emotion_tags=self._voice_tags,
+                calendar=inputs.calendar,
             )
         except sc.SecretInScript as exc:
             log.warning("Recap audio: refused, a secret name (rule %s)", exc.rule)  # the rule only
@@ -280,6 +290,7 @@ class AudioWorker:
                     secret_names=fresh.secret_names,
                     allowed_names=fresh.allowed_names,
                     emotion_tags=self._voice_tags,
+                    calendar=fresh.calendar,
                 )
             except sc.SecretInScript:
                 raise Stop(SECRET) from None
