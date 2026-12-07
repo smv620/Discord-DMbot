@@ -109,6 +109,23 @@ class LetMeChoose(Party):
         self.assertEqual(await self.rows(), before)
         self.assertEqual(await self.status(), join_questions.WAITING)  # (asked again)
 
+    async def test_a_pick_carries_the_session_it_was_pressed_in(self) -> None:
+        """#5412: a catch-up is learned when it is pressed, not when Cara joined."""
+        self.now = 30_000
+        await self.played(25_000, None)
+        await self.memory.join_choose(GUILD, self.c, self.group, session_at=5_000)
+        async with self.db.guild(GUILD) as conn:
+            cur = await conn.execute(
+                "SELECT DISTINCT k.learned_session_at FROM memory_knowers k"
+                " JOIN memory_perspectives p ON p.id = k.perspective_id"
+                " AND p.guild_id = k.guild_id AND p.campaign_id = k.campaign_id"
+                " WHERE k.guild_id = %s AND k.campaign_id = %s AND p.entity_id = %s"
+                " AND k.learned_session_at IS NOT NULL",
+                (GUILD, self.c, self.cara),
+            )
+            got = {r["learned_session_at"] for r in await cur.fetchall()}
+        self.assertEqual(got, {25_000})
+
     async def test_a_later_pick_only_adds_and_its_undo_takes_only_what_it_gave(self) -> None:
         one = await self.memory.join_choose(GUILD, self.c, self.group, session_at=5_000)
         after_one = await self.rows()

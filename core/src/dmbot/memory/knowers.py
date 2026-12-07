@@ -1339,10 +1339,16 @@ AS_THE_FACT = Learned()
 
 
 async def learned_now(w: Changes, character_id: str) -> Learned:
-    """The moment of a press that tells a character something ("Tell Mira", a catch-up, a join,
-    a secret name): the campaign's latest session that has started, and the game minute now by the
-    clock of the group the character is in, if the party is split (Supervisor's ruling on #5412).
-    None for either that can't be told, never a guess (rule 1)."""
+    """The moment of a press that tells a character something later ("Tell Mira", "Let me
+    choose", a secret name told): `learned_at` now."""
+    return await learned_at(w, character_id, w.now)
+
+
+async def learned_at(w: Scope, character_id: str, at: int) -> Learned:
+    """A character's moment of learning at real time `at` (Unix seconds): the campaign's latest
+    session that had started by then, and the game minute then by the clock of the group the
+    character was in, if the party was split (Supervisor's ruling on #5412). None for either that
+    can't be told, never a guess (rule 1)."""
     from dmbot.timebot.stamp import game_time_at, group_at
 
     cur = await w.conn.execute(
@@ -1351,13 +1357,23 @@ async def learned_now(w: Changes, character_id: str) -> Learned:
         # (an empty test join is no session, as `party_record.first_session_start` counts; the
         # session live now counts before its first line)
         " AND (line_count > 0 OR ended_at IS NULL)",
-        (*w.ids, w.now),
+        (*w.ids, at),
     )
     row = await cur.fetchone()
     session = None if row is None or row["at"] is None else int(row["at"])
-    group = await group_at(w.conn, w.guild_id, w.campaign_id, character_id, w.now)
-    minute = await game_time_at(w.conn, w.guild_id, w.campaign_id, w.now, group)
+    group = await group_at(w.conn, w.guild_id, w.campaign_id, character_id, at)
+    minute = await game_time_at(w.conn, w.guild_id, w.campaign_id, at, group)
     return Learned(session, minute)
+
+
+async def joined_at(w: Changes, character_id: str) -> int:
+    """When the character joined the party: the start of their open stretch (`party_record`), so
+    what "they know what the party knows" gives them is dated to the join, never to when the DM got
+    round to answering (Supervisor's review of #5414). Now, when they have none (never expected)."""
+    from dmbot.memory import party_record
+
+    held = [s for s in await party_record.spans(w, [character_id]) if s.to_at is None]
+    return held[-1].from_at if held else w.now
 
 
 def _row(column: str, statement_id: str, view_id: str, now: int) -> dict[str, Any]:
@@ -1501,8 +1517,11 @@ async def inherit_table_rows(w: Changes, joined: Sequence[str]) -> int:
     w.player_views = None  # (made views may have changed the list)
     others = {await _view_of(w, i) for i in await _caught_up(w, ids - set(new))}
     made = await _inherit_plan(w, list(new_views.values()), others)
-    # (each learned it on joining, now: by their own group's clock if the party is split, #5412)
-    when = {v: (await learned_now(w, i)).columns() for i, v in new_views.items()}
+    # (each learned it on joining: the join's own moment, by their own group's clock if the party
+    # was split, #5412; never when the DM answered the join question, maybe sessions later)
+    when = {
+        v: (await learned_at(w, i, await joined_at(w, i))).columns() for i, v in new_views.items()
+    }
     await w.insert_many(
         KNOWERS,
         [
