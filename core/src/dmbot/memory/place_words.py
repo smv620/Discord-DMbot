@@ -142,6 +142,60 @@ def visit_question(subject: str, place: str, details: str, when: str) -> str:
     return f"🗺️ **{subject}** went to **{place}**{extra}: {when}?"
 
 
+# When a visit happened, as code worked it out from the reader's words (#5398, fact_times.md 2.4):
+# a day said ("Day 2", or a date of the campaign's calendar), a day counted back from when it was
+# learned ("two days ago"), or a season or moon time with no day ("the 2nd day of summer").
+SAID, WORKED_OUT, NAMED = "said", "worked_out", "named"
+
+
+class Happened(NamedTuple):
+    """When a visit happened, ready for the card: `kind` (SAID, WORKED_OUT or NAMED) and `day`, the
+    day in the campaign's calendar words, or the named time in the story's own words."""
+
+    kind: str
+    day: str
+
+
+def visit_card(
+    subject: str,
+    place: str,
+    details: str,
+    session: str,
+    *,
+    seen: bool = False,
+    words: str = "",
+    learned: str = "",
+    happened: Happened | None = None,
+) -> str:
+    """The question about a visit, in the words of fact_times.md 2.6 (#5398): whether it happened,
+    with when, never where someone is now. `session`: "session of 15 Nov", or "" for none;
+    `seen`: it happened as the table watched; `words`: the lines' own time words; `learned`: the
+    game day the table learned it, in the campaign's calendar words ("" with no clock: the day parts
+    are left out and the session's date stands alone, as in #4571); `happened`: the day code worked
+    out from the words. The names and words come in already escaped for Discord."""
+    at = f"**{subject}** was in **{place}**{f' ({details})' if details else ''}"
+    in_session = f"in the {session}" if session else ""
+    if seen:
+        went = f"**{subject}** went to **{place}**{f' ({details})' if details else ''}"
+        if learned:
+            return f"🗺️ {went} on **{learned}**{f' ({session})' if session else ''}?"
+        return f"🗺️ {went}{f': {session}' if session else ''}?"
+    if happened is not None and happened.kind == SAID:
+        told = f" ({session})" if session else ""
+        if learned:
+            return f"🗺️ {at} on **{happened.day}**? The party learned it on {learned}{told}."
+        return f"🗺️ {at} on **{happened.day}**?" + (
+            f" The party learned it {in_session}." if session else ""
+        )
+    if happened is not None and happened.kind == WORKED_OUT and learned:
+        return f'🗺️ {at} about **{happened.day}** ("{words}", said on {learned})?'
+    if happened is not None and happened.kind == NAMED:
+        return f"🗺️ {at} on **{happened.day}**?" + (f" Said {in_session}." if session else "")
+    if words:
+        return f"🗺️ {at} **{words}**?" + (f" Said {in_session}." if session else "")
+    return f"🗺️ {at} at some point?" + (f" Learned {in_session}." if session else "")
+
+
 def canonical(text: str, kind: str = "") -> str | None:
     """The one wording a way is kept in on a connection's detail ("lives in", "lived in",
     "works in", "is kept in", "comes from", "was last seen in"), or None when the words say none.

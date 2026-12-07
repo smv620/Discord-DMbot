@@ -88,7 +88,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "extractor-4"  # bump when SYSTEM changes (it is recorded with every claim)
+# bump when SYSTEM changes (it is recorded with every claim); 5: a visit's "when" (#5398)
+PROMPT_VERSION = "extractor-5"
 DEED_PROMPT_VERSION = "deeds-2"  # bump when deed_reading.DEED_SYSTEM changes (stored with each)
 READING_PROMPT_VERSION = "readings-1"  # bump when readings.READING_SYSTEM changes
 REVEAL_PROMPT_VERSION = "reveals-1"  # bump when reveal_reading.REVEAL_SYSTEM changes (stored)
@@ -180,6 +181,11 @@ Rules for what counts as a claim:
    whole group. Only when a line says they are travelling together, not for a visit or a chat.
    "Glyph goes everywhere with Cerric" and "Old Marn is travelling with us" are claims.
 
+11. A "went to" claim may say when the visit happened, as "when": the lines' own words for the
+   time, copied as said ("two days ago", "on Day 2", "last winter"), or "seen" when the line shows
+   it happening as the table watches (the party arrives there now). Never a date you worked out,
+   and leave "when" out when the lines give no time.
+
 For each claim say how it was said:
 - "dm_said": the DM narrating, or the DM speaking as a character.
 - "player_said": a player's words or belief about the game world.
@@ -188,6 +194,8 @@ For each claim say how it was said:
 Answer with JSON only, in this shape:
 {"claims": [{"subject": "...", "relationship": "...", "object": "...", "details": "...",
 "lines": [1], "how": "dm_said"}]}
+A "went to" claim with a time adds "when": {"subject": "Mara", "relationship": "went to",
+"object": "Bryn Shander", "lines": [4], "how": "dm_said", "when": "two days ago"}
 Use short names for subject and object, as said in the transcript, and never a pronoun (I, we,
 he, she, they) unless the line says it is someone's name. "lines" are the line
 numbers the claim comes from. Answer {"claims": []} if there are none."""
@@ -815,7 +823,10 @@ async def run(
             continue
         streak = 0
         answered.append(batch)  # (read for claims: the deed question may be asked of it later)
-        found, bad = parse_answer(reply.text, speakers.keys())
+        # (the lines' words too: a claim's "when" is kept only when its cited lines hold it, #5398)
+        found, bad = parse_answer(
+            reply.text, speakers.keys(), {number: text for number, _who, text in rows}
+        )
         if family_only:
             family = [c for c in found if is_family(c)]
             report.dropped["not family"] += len(found) - len(family)

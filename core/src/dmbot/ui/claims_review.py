@@ -144,18 +144,26 @@ def statement(claim: Claim) -> str:
     ).replace(" ****", "")
 
 
-def question_text(claim: Claim) -> str:
-    """The statement as a question, and who said it. A visit asks whether it happened, with its
-    session's day, never where someone is now (#4530: "last seen" goes stale, a visit stays); a
-    companion link also says what it means (#5164), since "travels with" alone leaves the DM
-    guessing."""
+def question_text(
+    claim: Claim, *, learned: str = "", happened: place_words.Happened | None = None
+) -> str:
+    """The statement as a question, and who said it. A visit asks whether it happened, with when
+    (fact_times.md 2.6, #5398: seen, a day said or worked out, a season, the lines' own words, or at
+    some point), never where someone is now (#4530: "last seen" goes stale, a visit stays);
+    `learned` is the game day the table learned it and `happened` the day code worked out, both in
+    the campaign's calendar words ("" and None with no clock). A companion link also says what it
+    means (#5164), since "travels with" alone leaves the DM guessing."""
     by = "you said" if claim.how == HOW_DM else "a player said"
     if claim.object and place_words.is_visit(claim.relationship):
         when = (
             f"session of {visit_day(claim.session_started_at)}" if claim.session_started_at else ""
         )
         details = _md(claim.details) if claim.details else ""
-        asked = place_words.visit_question(_md(claim.subject), _md(claim.object), details, when)
+        asked = place_words.visit_card(
+            _md(claim.subject), _md(claim.object), details, when,
+            seen=claim.when_seen, words=_md(claim.when_said),
+            learned=_md(learned), happened=happened,
+        )  # fmt: skip
         return f"{asked} _({by})_"
     means = (
         f"\n   _{TRAVELS_WITH_MEANS[0].upper()}{TRAVELS_WITH_MEANS[1:]}._"
