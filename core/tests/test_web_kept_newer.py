@@ -9,7 +9,7 @@ from typing import Any
 
 from dmbot.memory._changes import RELATIONS
 from dmbot.timebot.calendar import minute_of
-from dmbot.web import kept_newer
+from dmbot.web import kept_newer, relationships
 from tests.test_visit_order import S2, said
 from tests.test_web_visit_when import S1, Visits
 
@@ -66,3 +66,11 @@ class TheLine(Visits):
         await self.hide(S2, **said(12, "on Day 12"))
         page = await self.shown()
         self.assertEqual(sorted(page["edges"][0]["links"][0]), ["id", "keptNewer"])
+
+    async def test_the_dms_graph_page_carries_it(self) -> None:
+        await self.hide(S2, **said(12, "on Day 12"))
+        mine = await relationships.read_web(
+            self.web, self.session, self.cref, center=self.mara, hops=1
+        )
+        links = [link for e in mine["edges"] for link in e["links"]]
+        self.assertTrue(any(link.get("keptNewer") == LINE for link in links))

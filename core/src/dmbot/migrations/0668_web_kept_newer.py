@@ -45,7 +45,8 @@ SQL = r"""
                                FROM (SELECT * FROM memory_relations v
                                      WHERE v.guild_id = g AND v.campaign_id = c
                                        AND v.subject_id = m.id AND v.predicate = 'located_in'
-                                       AND v.status = 'confirmed' LIMIT 200) r),
+                                       AND v.status = 'confirmed'
+                                     ORDER BY v.id LIMIT 200) r),
                     'claims', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
                                    'fact_id', k.fact_id, 'session', k.session_started_at,
                                    'lines', k.lines) ORDER BY k.id), '[]'::jsonb)
@@ -67,14 +68,15 @@ SQL = r"""
                     ORDER BY m.id)
                 FROM memory_entities m
                 WHERE m.guild_id = g AND m.campaign_id = c AND m.status = 'confirmed'
-                  AND m.id IN (SELECT x.subject_id FROM memory_relations x
+                  AND m.id IN (SELECT DISTINCT x.subject_id FROM memory_relations x
                                WHERE x.guild_id = g AND x.campaign_id = c AND x.id = ANY (ids)
-                                 AND x.predicate = 'located_in' AND x.status = 'confirmed')
+                                 AND x.predicate = 'located_in' AND x.status = 'confirmed'
+                               LIMIT 50)
                   AND EXISTS (SELECT 1 FROM memory_relations h
                               WHERE h.guild_id = g AND h.campaign_id = c AND h.subject_id = m.id
                                 AND h.predicate = 'located_in' AND h.status = 'confirmed'
                                 AND (h.secret OR h.unrevealed))
-                LIMIT 50), '[]'::jsonb));
+                ), '[]'::jsonb));
     END
     $fn$;
     DO $do$

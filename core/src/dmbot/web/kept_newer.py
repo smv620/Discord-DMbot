@@ -10,6 +10,7 @@ the finished words on the shown visit's connection."""
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -23,6 +24,7 @@ from dmbot.web.names import _parse
 from dmbot.web.recaps import _guild_of, _scoped
 from dmbot.web.sessions import Session
 
+log = logging.getLogger(__name__)
 _PREFIX = "\n  ↳ 🤫 "
 _ESCAPED = re.compile(r"\\(.)")
 
