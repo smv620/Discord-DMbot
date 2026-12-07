@@ -1,23 +1,24 @@
 """The waiting-visit question says when, on the website (#5400, the web half of #5398,
 fact_times.md 2.6): "Was Mira in Far Hall on Day 3? The party learned it on Day 5 (session of 15
-Nov)", the words of Discord's card. One database door (`dmbot_web_waiting_when`, migration 0666)
-gives, for the waiting claim ids a DM's page draws, the reader's time words, whether the table
-watched it, the game minute the table learned it (stored at filing, 0665) and the campaign's
-calendar. This module words them with the same pure code Discord uses (`read_when`,
-`place_words.visit_card`) and attaches `question` to each waiting visit. A claim from before 0665
-has no stored minute: it is worded without the day parts, never a guess (Supervisor's ruling on
-#5400, option 2 narrowed: Discord may still work an old claim's day out from its lines).
-The page never sees a game minute."""
+Nov)", the words of Discord's card. One database door (`dmbot_web_waiting_when`, migrations 0666
+and 0667) gives, for the waiting claim ids a DM's page draws, the reader's time words, whether the
+table watched it, the game minute the table learned it (stored at filing, 0665), the campaign's
+calendar and the DM's marks (#5431). This module words them with the same pure code Discord uses
+(`place_words.happened_of`, `place_words.visit_card`) and attaches `question` to each waiting
+visit. A claim from before 0665 has no stored minute: it is worded without the day parts, never a
+guess (Supervisor's ruling on #5400, option 2 narrowed: Discord may still work an old claim's day
+out from its lines). The page never sees a game minute."""
 
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 from typing import Any
 
 from dmbot.db import Database
 from dmbot.memory import place_words
-from dmbot.timebot import when_words
 from dmbot.timebot.calendar import Calendar, from_door
+from dmbot.timebot.marks import Mark, marks_from_json
 from dmbot.web.names import _parse
 from dmbot.web.recaps import _guild_of, _scoped
 from dmbot.web.sessions import Session
@@ -45,7 +46,12 @@ def _session_words(started_at: Any) -> str:
     return f"session of {day.day} {day:%b}"
 
 
-def question(claim: dict[str, Any], said: dict[str, Any] | None, calendar: Calendar) -> str:
+def question(
+    claim: dict[str, Any],
+    said: dict[str, Any] | None,
+    calendar: Calendar,
+    marks: Sequence[Mark] = (),
+) -> str:
     """The question for one waiting visit claim, or "" when the claim is no visit (the page then
     keeps its usual line). `said` is the door's row for it (None: nothing known of its time)."""
     obj = str(claim.get("object") or "")
@@ -60,15 +66,10 @@ def question(claim: dict[str, Any], said: dict[str, Any] | None, calendar: Calen
         if isinstance(learned_minute, int) and not isinstance(learned_minute, bool)
         else ""
     )
-    happened: place_words.Happened | None = None
-    if words and not seen:
-        got = when_words.read_when(words, learned_minute if learned else None, calendar)
-        if got.when_from in (when_words.SAID, when_words.WORKED_OUT) and got.earliest is not None:
-            day = _day(calendar, got.earliest)
-            if day:
-                happened = place_words.Happened(got.when_from, day)
-        elif got.when_in:
-            happened = place_words.Happened(place_words.NAMED, words)
+    # (the one rule Discord's card uses too, with the DM's marks, #5431)
+    happened = place_words.happened_of(
+        words, seen, learned_minute if learned else None, calendar, marks
+    )
     card = place_words.visit_card(
         str(claim.get("subject") or ""),
         obj,
@@ -88,9 +89,13 @@ def attach(page: dict[str, Any], found: dict[str, Any]) -> None:
     calendar = (
         from_door(found["calendar"]) if isinstance(found.get("calendar"), dict) else Calendar()
     )
+    # (the DM's marks, #5431: a value that no longer reads is no marks, never an error)
+    door = found.get("calendar")
+    stored = door.get("marks") if isinstance(door, dict) else None  # (beside the setting, 0667)
+    marks = marks_from_json(stored if isinstance(stored, str) else "") or []
     rows = {str(r["id"]): r for r in found.get("claims") or []}
     for claim in page.get("claims", []):
-        asked = question(claim, rows.get(str(claim["id"])), calendar)
+        asked = question(claim, rows.get(str(claim["id"])), calendar, marks)
         if asked:
             claim["question"] = asked
 
