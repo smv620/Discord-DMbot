@@ -152,11 +152,16 @@ CLAIMS = Table(
     "id",
     ("id", "subject", "relationship", "object", "details", "how", "lines", "speaker_ids",
      "source", "prompt_version", "model", "status", "reason", "session_started_at",
-     "created_at", "decided_at", "fact_id", "reading", "subject_picked", "object_picked"),
+     "created_at", "decided_at", "fact_id", "reading", "subject_picked", "object_picked",
+     "when_said", "when_seen"),
     logged=False,
     # a claim that is a belief for the DM to place (#2412); the entries the DM picked for a name
-    # that could mean two (#3238)
-    defaults={"reading": None, "subject_picked": None, "object_picked": None},
+    # that could mean two (#3238); the reader's words for when it happened, and whether the table
+    # saw it (#5362, written from slice 3 of docs/design/fact_times.md)
+    defaults={
+        "reading": None, "subject_picked": None, "object_picked": None, "when_said": "",
+        "when_seen": False,
+    },
 )  # fmt: skip
 # A character's links to the rules (#1034): species, creature type, stat block, class,
 # background.
@@ -250,7 +255,8 @@ RELATIONS = Table(
      "secret", "created_at", "definition_version", "unrevealed", "directional", "decided",
      "via_alias_id", "knows_how", "end_reason", "both_ways", "assumed", "route_state",
      "length_words", "length_amount", "length_unit", "length_approx", "length_from",
-     "hand_over", "hand_over_from"),
+     "hand_over", "hand_over_from", "when_words", "when_earliest", "when_latest", "when_from",
+     "when_in", "learned_game_time"),
     # unrevealed: held back from the players until said at the table (#2404). directional: an
     # older row's role has no direction (#2457). knows_how: the story didn't say (#3881).
     # end_reason: an end from before #4115 has none. both_ways: its kind's default (#4154).
@@ -261,6 +267,9 @@ RELATIONS = Table(
         "route_state": "", "length_words": None, "length_amount": None, "length_unit": None,
         "length_approx": False, "length_from": None,  # (no length before #4255)
         "hand_over": "", "hand_over_from": "",  # (no kept hand-over said how before #4170)
+        # (no fact kept when it happened or was learned before #5362)
+        "when_words": "", "when_earliest": None, "when_latest": None, "when_from": "",
+        "when_in": "", "learned_game_time": None,
     },
 )  # fmt: skip
 CORRECTIONS = Table(
@@ -1173,6 +1182,12 @@ _ADDED_LATER: dict[str, dict[str, Any]] = {
         "length_from": None,
         "hand_over": "",  # no kept hand-over said how before #4170
         "hand_over_from": "",
+        "when_words": "",  # no fact kept when it happened or was learned before #5362
+        "when_earliest": None,
+        "when_latest": None,
+        "when_from": "",
+        "when_in": "",
+        "learned_game_time": None,
     },
     # unique_item: nobody said, the name decides (#1267). audience_limited: off (#1649).
     # made_before_name_gate: a snapshot from before the column is a row from before it (#2358)

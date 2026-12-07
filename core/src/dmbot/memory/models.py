@@ -113,6 +113,10 @@ DETAIL_MAX = 100
 LINE_REF_MAX = 100
 LIST_MAX = 50  # examples, mention IDs: the same cap on write and in backups
 DM = "dm"
+# When a fact happened (#5362, docs/design/fact_times.md): its words and the reader's, and the
+# `when_in` value, each at most this long (the columns' own checks), and who said it ("" none).
+WHEN_WORDS_MAX = 200
+WHEN_FROMS = ("", "said", "worked_out", "seen", DM)
 
 # What state facts say (docs/STORY_MEMORY.md, "State facts"): beings have a condition among
 # the first group, items and places among the second. The rules for changing one live in
@@ -605,6 +609,18 @@ class Relation:
     # already ended (`backstory_keep.handed_away`). Only on an `owns` or `carries`.
     hand_over: str = ""
     hand_over_from: str = ""
+    # When it happened and when it was learned (#5362, docs/design/fact_times.md). Happened: the
+    # story's words, a span of game minutes only when code worked one out from the clock (never
+    # the AI's sum), who said it ("said", "worked_out", "seen", "dm", "" for none), and where it
+    # sits in a season or a moon (`timebot.named_times.NamedTime.to_json`, "" for none). Learned:
+    # the game minute when the table first heard it, None when not known (no clock running, no
+    # line, a split party with no group). Nothing happened after it was learned (rule 3).
+    when_words: str = ""
+    when_earliest: int | None = None
+    when_latest: int | None = None
+    when_from: str = ""
+    when_in: str = ""
+    learned_game_time: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

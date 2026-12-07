@@ -104,6 +104,8 @@ from dmbot.memory.models import (
     STORY_LANGUAGE_MAX,
     THREAD_STATES,
     THREAD_TYPES,
+    WHEN_FROMS,
+    WHEN_WORDS_MAX,
     is_id,
     lookup_key,
     name_key,
@@ -124,6 +126,7 @@ from dmbot.memory.ontology import (
 )
 from dmbot.memory.sounds import sound_codes
 from dmbot.memory.voice import split_effect_note
+from dmbot.timebot.named_times import NamedTime
 
 log = logging.getLogger(__name__)
 
@@ -192,6 +195,9 @@ _TEXT_LIMITS = {
     "players_text": PLAYERS_TEXT_MAX,  # the players' line for an entry (#2967)
     "decided": 60,  # how a pronoun was settled (#2790): fixed words and a number
     "length_words": route_length.WORDS_MAX,  # a route's stated length, its own words (#4255)
+    # when a fact happened, in the story's words, and the reader's (#5362)
+    "when_words": WHEN_WORDS_MAX,
+    "when_said": WHEN_WORDS_MAX,
 }
 _CHOICES: dict[str, Sequence[str]] = {
     "status": (
@@ -210,6 +216,7 @@ _CHOICES: dict[str, Sequence[str]] = {
     "toward_lineage": tuple(place_peoples.LINEAGES),  # (a bias toward a lineage, #4229 slice 4)
     "end_reason": (*END_REASONS, whereabouts.MOVED),  # (a move, #4173 slice 5)
     "hand_over": ("", *END_REASONS),  # (a kept hand-over, #4170; "" for any other)
+    "when_from": WHEN_FROMS,  # (who said when a fact happened, #5362; "" for none)
     "place_level": place_levels.LEVELS,
     "place_level_from": place_levels.FROM,
     "form": place_levels.FORMS,  # a place's form (#4173 slice 6a)
@@ -235,7 +242,7 @@ _IDS = {"id", "entity_id", "fact_id", "merged_into", "used_by", "subject_id", "o
 _INTS = {"played_by", "speaker_id", "session_started_at", "decided_at", "created_at",
          "from_session_at", "to_session_at", "from_game_time", "to_game_time",
          "game_time", "max_per_subject", "closed_at", "session_at", "recorded_at",
-         "seq"}  # fmt: skip
+         "seq", "when_earliest", "when_latest", "learned_game_time"}  # fmt: skip
 _VERSIONS = {"version", "definition_version"}  # from 1 up (#1189)
 _LISTS = {"examples", "subject_types", "object_types", "conflicts_with", "sound_codes",
           "mention_ids", "covers", "not_this", "synonyms", "evidence_ids", "hidden_by"}  # fmt: skip
@@ -252,6 +259,7 @@ _NULLABLE = {
     "both_ways",  # (the DM's direction, #4154: None is the kind's default)
     "length_words", "length_amount", "length_unit", "length_from",  # (a route's length, #4255)
     "toward_id", "toward_lineage", "toward_culture_id",  # (an attitude's one target, #4229)
+    "when_earliest", "when_latest", "learned_game_time",  # (not known: None, #5362)
 }  # fmt: skip
 
 
@@ -268,6 +276,23 @@ def _length_whole(r: Mapping[str, Any], *, on_a_route: bool) -> bool:
         and (amount is None) == (r.get("length_unit") is None)
         and (amount is None or (isinstance(amount, (int, float)) and 0 < amount <= 10_000))
     )
+
+
+def _when_whole(r: Mapping[str, Any]) -> bool:
+    """A fact's times in a file (#5362) as the database holds them: a span that does not end
+    before it starts, and nothing happened after it was learned (fact_times.md, rule 3). A damaged
+    one refuses the file, as the database's own check would. (Each value's shape is `_valid`'s.)"""
+    earliest, latest, learned = (
+        r.get("when_earliest"),
+        r.get("when_latest"),
+        r.get("learned_game_time"),
+    )
+    numbers = [n for n in (earliest, latest, learned) if n is not None]
+    if not all(isinstance(n, int) and not isinstance(n, bool) for n in numbers):
+        return True  # (not numbers: `_valid` refuses the file for its column)
+    if earliest is not None and latest is not None and earliest > latest:
+        return False
+    return latest is None or learned is None or latest <= learned
 
 
 def _valid(column: str, value: object) -> bool:
@@ -335,8 +360,13 @@ def _valid(column: str, value: object) -> bool:
         "setting",
         "srd",
         "length_approx",  # (a route's length said "about", #4255)
+        "when_seen",  # (the table saw it happen, #5362)
     ):
         return isinstance(value, bool)
+    if column == "when_in":  # where a time sits in a season or a moon (#5362): read back whole
+        return isinstance(value, str) and (
+            value == "" or (len(value) <= WHEN_WORDS_MAX and NamedTime.from_json(value) is not None)
+        )
     if column == "described":  # the story's words for a thing with no name (None: a name, #5173)
         return isinstance(value, str) and 0 < len(value) <= NAME_MAX
     if column == "length_amount":  # a route's stated length (#4255)
@@ -680,6 +710,10 @@ def _check_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
             )
         ):
             raise CampaignError(DAMAGED)
+        # and nothing happened after it was learned, nor ends before it starts (#5362, rule 3), as
+        # the database says
+        if table is RELATIONS and not _when_whole(raw):
+            raise CampaignError(DAMAGED)
         # and a kept hand-over is whole, on an owns or carries only (#4170), as the database says
         if table is RELATIONS and (
             bool(raw.get("hand_over")) != bool(raw.get("hand_over_from"))
@@ -964,6 +998,8 @@ def _with_definition_fields(rows: list[Any]) -> list[Any]:
                 "reading": None,
                 "subject_picked": None,
                 "object_picked": None,
+                "when_said": "",  # (from before #5362: the reader gave no time)
+                "when_seen": False,
                 **raw,
             }  # (older files)
         elif isinstance(raw, dict) and raw.get("table") == "alias":
@@ -1011,6 +1047,13 @@ def _with_definition_fields(rows: list[Any]) -> list[Any]:
                 "length_from": None,
                 "hand_over": "",  # from before #4170: a kept hand-over didn't say how
                 "hand_over_from": "",
+                # from before #5362: no fact kept when it happened or was learned
+                "when_words": "",
+                "when_earliest": None,
+                "when_latest": None,
+                "when_from": "",
+                "when_in": "",
+                "learned_game_time": None,
                 **raw,
                 "definition_version": version,
             }

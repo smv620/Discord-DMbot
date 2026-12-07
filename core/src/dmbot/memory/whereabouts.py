@@ -91,6 +91,19 @@ def _moves(kind: str) -> bool:
     return kind in _MOVERS
 
 
+def is_visit(predicate: str, detail: str, subject_kind: str, object_kind: str) -> bool:
+    """Whether a connection is a visit (#4530): something that moves, in a place, as a sighting.
+    The same test `settle` routes a visit by, so a place's own "is in" (its parent), an event's
+    place or an item's keeping is never one. A learned time is kept on a visit only (#5362)."""
+    return (
+        predicate == LOCATED
+        and _moves(subject_kind)
+        and not _moves(object_kind)
+        and object_kind != "item"
+        and place_words.slot(detail, subject_kind)[0] == place_words.LAST_SEEN
+    )
+
+
 _PAST_WORD = {
     place_words.LIVES: "lived in", place_words.WORKS: "worked in", place_words.LAST_SEEN: "was in"
 }  # fmt: skip
