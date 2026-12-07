@@ -431,6 +431,7 @@ guild_id=GUILD,
         bot.tables[GUILD] = table
         bot._maybe_suggest_time = AsyncMock()
         bot._note_combat_phrase = AsyncMock()
+        bot._note_mark_phrase = AsyncMock(return_value=False)  # (#5416: not a mark)
         bot._clock_phrase_moves = AsyncMock(return_value=True)
         return bot, table
 

@@ -1079,7 +1079,9 @@ class ClockSection:
         if not isinstance(raw, list):
             raise CampaignError(DAMAGED)
         found = marks_mod.marks_from_json(json.dumps(raw)) or []
-        if len(marks_mod.marks_to_json(found)) > 2000:  # (the column's limit: none, not a refusal)
+        if (
+            len(marks_mod.marks_to_json(found)) > 1_400
+        ):  # (under the column's 2,000: none, not a refusal)
             return ()
         return tuple(found)
 

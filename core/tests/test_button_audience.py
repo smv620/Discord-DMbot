@@ -180,6 +180,7 @@ AUDIENCE: dict[str, str] = {
             "dm_screen.clock.ClockPicker",
             "dm_screen.clock.ClockUndoButton",
             "dm_screen.clock.CombatUndoButton",
+            "dm_screen.clock_marks.ClockMarkUndoButton",
             "dm_screen.clock.SplitUndoButton",
             "dm_screen.clock.SuggestionButton",
             "dm_screen.effects.EffectButton",
@@ -343,6 +344,7 @@ CHECKED_ELSEWHERE: dict[str, list[str]] = {
     "ui.check_everything.WalkButton": ["dmbot.ui.names:_campaign_for"],  # (via `begin`, #4192)
     "dm_screen.clock.ClockUndoButton": ["dmbot.timebot.store:ClockStore.change_named"],
     "dm_screen.clock.CombatUndoButton": ["dmbot.timebot.store:ClockStore.change_named"],
+    "dm_screen.clock_marks.ClockMarkUndoButton": ["dmbot.timebot.store:ClockStore.undo_marks"],
     "dm_screen.clock.SplitUndoButton": [
         "dmbot.timebot.store:ClockStore.undo_split",
         "dmbot.timebot.store:ClockStore.undo_rejoin",
