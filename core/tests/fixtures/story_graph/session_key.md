@@ -12,7 +12,7 @@ What the graph should hold after the sample session is read: [the session transc
 | Claude | Claude Ambere | `player_owe` |
 | DM | (no player character; voices Keegan and Jebidiah) | a DM account |
 
-**Tiers:** `stated` the words are in the text · `inferred` only implied, offered to the DM and never extracted · `needs_context` only readable with the lore or the recap ('she' is Keegan) · `recap_only` only in the 'Previously' recap on line 1: background, never this session's event · `by_rule` made by a rule. **Must find: no** means a good find if present, not a miss if absent. **Current: no** is history: true earlier in the session, not at its end.
+**Tiers:** `stated` the words are in the text · `inferred` only implied, offered to the DM and never extracted · `needs_context` only readable with the lore or the recap ('she' is Keegan) · `recap_only` only in the 'Previously' recap on line 1: background, never this session's event · `by_rule` made by a rule. **Must find: no** means a good find if present, not a miss if absent. **Current: no** is history: true earlier in the session, not at its end. **`was_in`** is a visit: there at some point (#4530); it never says which visit is the latest, so its current column is blank, and DMbot holding it as the latest visit or as history both count as found (Supervisor's ruling on #4523, 2026-12-07).
 
 **Totals:** 30 entries, 39 connections (18 must-find), 6 events, 2 road lengths.
 
@@ -27,7 +27,7 @@ What the graph should hold after the sample session is read: [the session transc
 | s005 | Garret Velryn | owns | Garret's old sled | stated | yes | yes | 21 | 'you can take Garret's old sled' |
 | s006 | Garret Velryn | member | Explorer's League | stated | yes | yes | 168 | 'a member of the Explorers' League' (also 201: 'his stature in the Explorers' League') |
 | s007 | Garret Velryn | works_for | Garret's clients | stated | no | yes | 78 | 'He was hired as a guide' by people Keegan never met |
-| s008 | Garret Velryn | last_seen_in | Kelvin's Cairn | needs_context | yes | yes | 192 | 'Kelvin's Cairn to find Garret': the lore and the recap say he vanished leading an expedition up it |
+| s008 | Garret Velryn | was_in | Kelvin's Cairn | needs_context | yes |  | 192 | 'Kelvin's Cairn to find Garret': the lore and the recap say he vanished leading an expedition up it |
 | s009 | Garret Velryn | owns | Boy | inferred | yes | yes | 15 | 'if Boy made it back and they didn't - Boy wouldn't leave him'; the DM (204): 'Boy came back missing his dog and missing his dogsled'. The owner says Boy is Garret's dog; offer it to the DM, never extract it |
 | s010 | Belleros Stormgrace | knows (friendly) | Boy | stated | yes | yes | 129 | 'I would like Boy to be my lead sled dog'; 'Come on, Boy!' |
 | s011 | Jebidiah | works_in | The kennel | stated | yes | yes | 21 | 'Jebidiah down at the kennel' |
@@ -38,9 +38,9 @@ What the graph should hold after the sample session is read: [the session transc
 | s017 | Cerric Vanya'elen | knows (friendly) | Okthandom Korran | stated | no | yes | 442 | 'What's wrong Oak' |
 | s018 | Belleros Stormgrace | knows (wary) | Cerric Vanya'elen | stated | no | yes | 114 | 'that's very self-serving' |
 | s019 | Clan Battlehammer | works_in | Dwarven Valley | inferred | no | yes | 207 | 'the dwarven city'; 'the dwarves of Clan Battlehammer' |
-| s020 | The party | last_seen_in | Targos | stated | no | no | 171 | 'you're in Targos, right?' (about 2 PM): history by the end of the session |
-| s021 | The party | last_seen_in | Bryn Shander | stated | no | no | 283 | they pass it around 3 PM: history by the end |
-| s022 | The party | last_seen_in | The windbreak shelter | stated | yes | yes | 412 | the most recent place: the graph shows this one |
+| s020 | The party | was_in | Targos | stated | no |  | 171 | 'you're in Targos, right?' (about 2 PM) |
+| s021 | The party | was_in | Bryn Shander | stated | no |  | 283 | they pass it around 3 PM |
+| s022 | The party | was_in | The windbreak shelter | stated | yes |  | 412 | where they shelter at the end |
 | s023 | Keegan Velryn | spouse | Garret Velryn | recap_only | no | yes | 1 | only in the 'Previously' recap ('whose husband, Garret'): background, no session date |
 | s024 | Cerric Vanya'elen | member | The party | by_rule | yes | yes | 0 | the four player characters play together (#3036) |
 | s025 | Belleros Stormgrace | member | The party | by_rule | yes | yes | 0 | the four player characters play together (#3036) |

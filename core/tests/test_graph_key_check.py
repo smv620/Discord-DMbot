@@ -55,15 +55,18 @@ class TheKeys(unittest.TestCase):
             {n["name"] for n in lore["nodes"]} | {n["name"] for n in session["nodes"]} == names
         )
 
-    def test_the_session_is_the_later_document_for_what_is_current(self) -> None:
+    def test_the_partys_visits_are_events_never_ranked(self) -> None:
+        """Supervisor's ruling on #4523: every visit is was_in, with no current, in every key; the
+        order of visits is DMbot's to work out (#4530), never the key's."""
         master = load("master_key.json")
-        party_places = {
-            p["b"]: p.get("current", True)
-            for p in master["pairs"]
-            if p["a"] == "The party" and p["relation"] == "last_seen_in"
-        }
-        self.assertEqual(party_places["The windbreak shelter"], True)
-        self.assertEqual(party_places["Targos"], False)
+        visits = [p for p in master["pairs"] if p["a"] == "The party" and p["relation"] == "was_in"]
+        self.assertEqual(
+            {p["b"] for p in visits}, {"Targos", "Bryn Shander", "The windbreak shelter"}
+        )
+        self.assertFalse(any("current" in p for p in visits))
+        for name in ("lore_key.json", "session_key.json", "master_key.json"):
+            pairs = load(name)["pairs"]
+            self.assertFalse([p["id"] for p in pairs if p["relation"] == "last_seen_in"], name)
 
 
 def backup(
