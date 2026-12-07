@@ -201,6 +201,8 @@ STORE = {
     "_settle_whereabouts": "writes: ends an item's other whereabouts; shows players nothing",
     "kept_newer_visit": DM_ONLY + ": the DM's card's line about a newer visit kept from the "
     "players (#5417); a player's view never asks",
+    "redate_named": CONFIRMED_ONLY + ": works a kept visit's told season or moon time out again "
+    "against the DM's marks (#5423); writes only the visit's own time, shows players nothing",
     "_resettle": CONFIRMED_ONLY
     + ": writes: re-orders a mover's confirmed visits by their times, after a confirm (#5404); "
     "shows players nothing",

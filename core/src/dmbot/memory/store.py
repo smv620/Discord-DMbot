@@ -9014,9 +9014,11 @@ class MemoryStore:
         elif happened_words and span == (None, None) and not happened_in:
             # code reads the words, never the AI (rule 2): a day said or counted back from when it
             # was learned, or a season or moon time; anything else stays words, `when_from` ""
+            # (with the DM's marks, #5423: a season or moon time in a marked summer is a day)
             got = when_words_mod.read_when(
-                happened_words, learned, await ClockStore._read_calendar(w.conn, *w.ids)
-            )
+                happened_words, learned, await ClockStore._read_calendar(w.conn, *w.ids),
+                (await ClockStore._read_marks(w.conn, *w.ids))[0],
+            )  # fmt: skip
             # (a season or moon time alone is a time said too: Supervisor's ruling 4 on #5398)
             span, happened_in = (got.earliest, got.latest), got.when_in
             happened_from = got.when_from or (when_words_mod.SAID if got.when_in else "")
@@ -9586,6 +9588,65 @@ class MemoryStore:
             nesting = await states.place_nesting(w, await _load_ontology(w))
             await _resettle(w, rel, kind, nesting.relation)
             return Written(_relation(await w.get(RELATIONS, rel.id) or {}), w.batch)
+
+    async def redate_named(self, guild_id: int, campaign_id: str) -> int:
+        """The DM's marks changed (#5423, fact_times.md 2.4a; Supervisor's ruling on #5423, point
+        4): every kept visit told with a season or moon time is worked out again against the
+        marks as they are now, so a mark set after "the 2nd day of summer" was told places it, and
+        a mark cleared or undone takes it back to words. Only a told time moves (`when_from`
+        `said` or `worked_out`, with `when_in` and a learned minute): the DM's own (`dm`) and a seen
+        one never do (2.7). The movers it touched are put in order again (`_resettle`, rule 7
+        holds). One change, written as the DM's, since the DM changed the mark. Safe to call
+        again: a damaged marks value counts as none, so a visit a mark placed goes back to words
+        until the marks read again. Returns how many visits changed."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            rows = await w.select(
+                RELATIONS,
+                " AND predicate = %s AND status = %s AND when_in <> ''"
+                " AND when_from = ANY(%s) AND learned_game_time IS NOT NULL",
+                [whereabouts.LOCATED, CONFIRMED, [when_words_mod.SAID, when_words_mod.WORKED_OUT]],
+            )
+            if not rows:
+                return 0
+            calendar = await ClockStore._read_calendar(w.conn, *w.ids)
+            marks = (await ClockStore._read_marks(w.conn, *w.ids))[0]
+            moved: dict[str, Relation] = {}
+            changed = 0
+            for rel in map(_relation, rows):
+                got = when_words_mod.read_when(
+                    rel.when_words, rel.learned_game_time, calendar, marks
+                )
+                if not got.when_in:
+                    # (its words now read as something else, such as a date of a calendar set
+                    # since: that is no mark's to change, the reviewer; left as it is)
+                    continue
+                span = (got.earliest, got.latest)
+                if not when_fits(span[0], span[1], rel.learned_game_time):
+                    span = (None, None)  # (rule 3: nothing happened after it was learned)
+                # (as the keep path words it: worked out from a mark, else a named time said)
+                happened_from = (got.when_from if span[0] is not None else "") or (
+                    when_words_mod.SAID
+                )
+                # (`from_game_time` is the known day, 2.2, so an as-of reading sees it too)
+                now = (rel.when_earliest, rel.when_latest, rel.when_from, rel.from_game_time)
+                if now == (*span, happened_from, span[0]):
+                    continue
+                await w.update(
+                    RELATIONS, rel.id,
+                    {"when_earliest": span[0], "when_latest": span[1],
+                     "when_from": happened_from, "from_game_time": span[0]},
+                )  # fmt: skip
+                changed += 1
+                moved.setdefault(rel.subject_id, rel)
+            if moved:
+                nesting = await states.place_nesting(w, await _load_ontology(w))
+                for rel in moved.values():
+                    kind = str((await _entity_row(w, rel.subject_id))["type"])
+                    current = _relation(await w.get(RELATIONS, rel.id) or {})
+                    await _resettle(w, current, kind, nesting.relation)
+            # (counts only, never a word of the story)
+            log.info("Re-dated %d of %d visit(s) after a mark", changed, len(rows))
+            return changed
 
     async def learn_statement(
         self,
