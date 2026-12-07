@@ -7,6 +7,7 @@ import json
 import pytest
 
 from dmbot.timebot import calendar as cal
+from dmbot.timebot import layout as lay
 from dmbot.timebot import named_times
 from dmbot.timebot.clock import MINUTES_PER_DAY as DAY
 from dmbot.timebot.clock import from_day_and_time
@@ -56,6 +57,24 @@ class TestCountedBack:
     def test_before_day_one_is_no_day(self) -> None:
         assert read_when("two weeks ago", LEARNED) == EMPTY
 
+    @pytest.mark.parametrize(
+        "words",
+        [
+            "half a day ago",
+            "a week and a day ago",
+            "two weeks and three days ago",
+            "the day before yesterday",
+            "1.5 days ago",
+            "about two days ago",
+            "at least a week ago",
+            "a days ago",
+            "\u0663 days ago",
+            "it was today's fight",
+        ],
+    )
+    def test_longer_or_hedged_phrases_give_nothing(self, words: str) -> None:
+        assert read_when(words, LEARNED) == EMPTY
+
     def test_two_different_counts_give_nothing(self) -> None:
         assert read_when("yesterday, or three days ago", LEARNED) == EMPTY
 
@@ -92,6 +111,21 @@ class TestCalendarDate:
     def test_date_with_no_year_is_its_last_coming(self) -> None:
         assert read_when("the 3rd of Flamerule", LEARNED, self.CAL) == When(*day(3), SAID)
 
+    def test_last_coming_is_this_years_when_it_has_passed(self) -> None:
+        # Day 1 is 1 Mirtul 1492; learned Day 40: "the 5th of Mirtul" last came on Day 5
+        cal2 = harptos(1492, "Mirtul", 1)
+        got = read_when("the 5th of Mirtul", from_day_and_time(40, 9), cal2)
+        assert got == When(*day(5), SAID)
+
+    def test_last_coming_is_last_year_when_this_years_is_ahead(self) -> None:
+        # Day 1 is 1 Hammer 1492; learned on Day 400 (Hammer 1493 is day 366+): "Flamerule 20"
+        # last came on 20 Flamerule 1492, not the 1493 one still ahead
+        cal2 = harptos(1492, "Hammer", 1)
+        learned = from_day_and_time(400, 9)  # 1493, Hammer 35 -> Feb; Flamerule 1493 is ahead
+        got = read_when("the 20th of Flamerule", learned, cal2)
+        want = cal.day_number_of(1492, "Flamerule", 20, cal.day_one(1492, "Hammer", 1))
+        assert got == When(*day(want), SAID)
+
     def test_date_still_to_come_this_year_is_last_years(self) -> None:
         # learned on Flamerule 10, 1492: "the 20th of Flamerule" last came in 1491
         got = read_when("the 20th of Flamerule", LEARNED, self.CAL)
@@ -109,6 +143,29 @@ class TestCalendarDate:
 
     def test_harptos_date_is_not_read_in_the_default_calendar(self) -> None:
         assert read_when("the 3rd of Flamerule, 1492 DR", LEARNED) == EMPTY
+
+
+class TestCustomCalendar:
+    # four seasons of 90 days; Day 1 is Summer 2nd, 1201, so Summer 5th, 1201 is Day 4
+    SEASONS = lay.four_seasons(90)
+    CAL = cal.Calendar(cal.CUSTOM, layout=SEASONS, layout_start=SEASONS.start_on(1201, "Summer", 2))
+
+    def test_a_dated_year(self) -> None:
+        assert read_when("Summer 5th, 1201", LEARNED, self.CAL) == When(*day(4), SAID)
+
+    def test_no_year_is_the_last_coming(self) -> None:
+        assert read_when("Summer 5th", LEARNED, self.CAL) == When(*day(4), SAID)
+
+    def test_no_year_is_last_years_when_this_years_is_ahead(self) -> None:
+        # learned Day 360 (1201): Summer 5th, 1202 (Day 364) is still ahead
+        assert read_when("Summer 5th", from_day_and_time(360, 9), self.CAL) == When(*day(4), SAID)
+
+    def test_no_year_is_this_years_once_it_has_passed(self) -> None:
+        assert read_when("Summer 5th", from_day_and_time(370, 9), self.CAL) == When(*day(364), SAID)
+
+    def test_the_calendars_own_part_beats_the_built_in_season_words(self) -> None:
+        got = read_when("Summer 5th", LEARNED, self.CAL)
+        assert got.when_in == "" and got.earliest is not None
 
 
 class TestSeasonAndMoon:

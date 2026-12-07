@@ -5,7 +5,11 @@ Code reads the words, never a model, and anything it is not sure of gives nothin
 "long ago", "before the war", two different times in one line). A day is always a whole game day
 in clock minutes. Nothing happens after it was learned (rule 3): a result that begins after the
 learned minute is dropped to "words only", never clipped to fit; the one day it was learned on
-ends at the learned minute, since that is as late as it can be.
+ends at the learned minute, since that is as late as it can be. "last night" is read as the whole
+day before, so it is "about" (a line learned just after midnight can mean a night in the same day).
+A date said ("Day 3", a date with a year) needs no clock and is `said`; a count back needs the
+learned minute (`worked_out`), and so does trusting a mark, whose closeness is the distance between
+its day and the learned day.
 """
 
 from __future__ import annotations
@@ -28,10 +32,17 @@ _COUNTS = {
     "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
 }  # fmt: skip
-_COUNT = "|".join([r"\d{1,3}", *_COUNTS])
-_AGO = re.compile(rf"\b({_COUNT})\s+(day|days|week|weeks)\s+ago\b")
+_NUMBER = "|".join([r"[0-9]{1,3}", *(w for w in _COUNTS if w not in ("a", "an"))])
+# "a day ago" / "a week ago", but never "a days ago"
+_AGO = re.compile(rf"(?<![0-9.])\b(?:({_NUMBER})\s+(days?|weeks?)|(an?)\s+(day|week))\s+ago\b")
 _YESTERDAY = re.compile(r"\b(yesterday|last night)\b")
-_TODAY = re.compile(r"\b(today|this morning)\b")
+_TODAY = re.compile(r"\b(today|this morning)\b(?!')")
+# Words that make a count a guess or a longer phrase ("half a day ago", "a week and a day ago",
+# "the day before yesterday", "about two days ago"): the words are kept, no number is worked out.
+_HEDGED = re.compile(
+    r"\bhalf\b|\band\b|\bbefore yesterday\b|\b(about|around|roughly|nearly|almost|over|"
+    r"under|some|several|few|least|most|than|or)\b|[0-9]\.[0-9]"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +79,7 @@ def read_when(
             return When()
         return _span(day_of(learned) - back, learned, WORKED_OUT)
     if dated is not None:
-        return _span(dated, learned, SAID) if dated >= 1 else When()
+        return _span(dated, learned, SAID)
 
     named = named_times.read(words)
     if named is None:
@@ -98,18 +109,22 @@ def _is_minute(value: object) -> bool:
 
 def _days_back(low: str) -> int | bool | None:
     """How many days before the learned day the words say: None for no such words, False for
-    words that say two different ones."""
+    words that say two different ones or hedge ("about two days ago")."""
     found: set[int] = set()
     for match in _AGO.finditer(low):
-        count = int(match.group(1)) if match.group(1).isdigit() else _COUNTS[match.group(1)]
-        found.add(count * (7 if match.group(2).startswith("week") else 1))
+        word = match.group(1) or match.group(3)
+        unit = match.group(2) or match.group(4)
+        count = int(word) if word.isdigit() else _COUNTS[word]
+        found.add(count * (7 if unit.startswith("week") else 1))
     if _YESTERDAY.search(low):
         found.add(1)
     if _TODAY.search(low):
         found.add(0)
     if not found:
         return None
-    return found.pop() if len(found) == 1 else False
+    if len(found) != 1 or _HEDGED.search(low):
+        return False
+    return found.pop()
 
 
 def _said_day(words: str, calendar: cal.Calendar, learned: int | None) -> int | None:
