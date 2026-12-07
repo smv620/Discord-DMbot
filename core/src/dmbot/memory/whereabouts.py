@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from dmbot.memory import place_words
-from dmbot.memory.models import CONFIRMED, SEEN, Relation
+from dmbot.memory.models import CONFIRMED, DM, SEEN, Relation
 from dmbot.memory.place_levels import MOVE, ONE, RIVALS
 from dmbot.timebot import named_times
 
@@ -121,8 +121,10 @@ MINUTES_PER_DAY = 24 * 60
 
 def _told(r: Relation) -> bool:
     """A visit someone told of in words (#5398), as opposed to one the table saw or said no time
-    for: rule 4 of fact_times.md 2.5 holds it back when nothing places it."""
-    return bool(r.when_words) and r.when_from != SEEN
+    for: rule 4 of fact_times.md 2.5 holds it back when nothing places it. A time the DM set
+    (2.7, `when_from` "dm") is never told: they chose it, so a "not known" keeps rule 3's "no later
+    than learned" and a day or a different summer falls to the learned order, not to rule 4."""
+    return bool(r.when_words) and r.when_from not in (SEEN, DM)
 
 
 NO_START = -(2**62)  # (an untold visit's span has no start: it happened no later than learned)

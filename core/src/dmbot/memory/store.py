@@ -87,6 +87,7 @@ from dmbot.memory import thread_guesses as guesses_mod
 from dmbot.memory import thread_progress as tp_mod
 from dmbot.memory import threads as threads_mod
 from dmbot.memory import unnamed as unnamed_mod
+from dmbot.memory import visit_when as visit_when_mod
 from dmbot.memory import worked_out as worked_out_mod
 from dmbot.memory._changes import (
     ALIASES,
@@ -432,6 +433,7 @@ PARTY_NAME = "The party"
 # (`web_actions` matches this text to give the website its own refusal word: reword both together.)
 NAMES_NOT_SHOWN = "Show both names to the players first, then this connection."
 ONLY_DM_SAYS = "Only the DM can say that."
+NOT_A_VISIT = "That isn't a place someone was seen in. Open the name card again to see the list."
 TWO_ENTRIES = "A relationship needs two different entries."
 # (#4173 slice 3: an assumed parent never goes over one the story or the DM said)
 STATED_PARENT = "That place is already inside another place."
@@ -9518,6 +9520,44 @@ class MemoryStore:
                 if row is not None and row["assumed"]:
                     await w.update(RELATIONS, statement_id, {"assumed": False})
             return Written(chosen, w.batch)
+
+    async def set_visit_when(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        relation_id: str,
+        choice: visit_when_mod.VisitWhen,
+        *,
+        source: str,
+    ) -> Written[Relation]:
+        """📅 Change when (#5407, fact_times.md 2.7): the DM says when a kept visit happened: a game
+        day, as it was learned, not known, or (a season or moon time) a different one from the
+        others. Written with `when_from` "dm" (`visit_when.changes`), and the mover's visits are put
+        in order again in the same change, so one Undo takes both back. The replay runs even for
+        the DM's own word: this is the DM setting *when*, not the by-hand *place* that #4571 makes
+        newest. Only the DM, and only a confirmed "was last seen in" visit of this campaign; a day
+        after the table learned it is refused in plain words (rule 3). Returns the visit as it
+        now stands."""
+        if source != DM:
+            raise MemoryRuleError(ONLY_DM_SAYS)
+        async with self._write(guild_id, campaign_id, source) as w:
+            row = await w.get(RELATIONS, relation_id)
+            if row is None:
+                raise MemoryRuleError(NOT_A_VISIT)
+            rel = _relation(row)
+            kind = str((await _entity_row(w, rel.subject_id))["type"])
+            if (
+                rel.predicate != whereabouts.LOCATED
+                or rel.status != CONFIRMED
+                or kind == "item"
+                or not whereabouts._moves(kind)
+                or place_words.slot(rel.detail, kind)[0] != place_words.LAST_SEEN
+            ):
+                raise MemoryRuleError(NOT_A_VISIT)
+            await w.update(RELATIONS, rel.id, visit_when_mod.changes(rel, choice))
+            nesting = await states.place_nesting(w, await _load_ontology(w))
+            await _resettle(w, rel, kind, nesting.relation)
+            return Written(_relation(await w.get(RELATIONS, rel.id) or {}), w.batch)
 
     async def learn_statement(
         self,
