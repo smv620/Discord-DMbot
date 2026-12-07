@@ -275,9 +275,41 @@ class TheRulesWord(TheFoundCard):
         await self.kept("Insight")
         self.assertIs((await self.card())["rulesWord"], True)
 
-    async def test_each_condition_false_on_its_own_gives_none(self) -> None:
+    async def test_a_name_that_is_not_a_rules_word_gives_none(self) -> None:
         await self.kept("Harrow")  # (not a rules word)
         self.assertNotIn("rulesWord", await self.card())
+
+    async def test_only_the_readers_four_reasons_carry_it(self) -> None:
+        for how in ("introduced", "addressed", "place", "spoken_of"):
+            with self.subTest(how=how):
+                entity = await self.kept("Insight", how)
+                got = {n["id"]: n for n in (await self.listed())["names"]}
+                self.assertIs(got[entity]["rulesWord"], True)
+                await self.memory.set_entity_status(
+                    GUILD, self.one.id, entity, "rejected", source="dm"
+                )
+        entity = await self.kept("Insight", "typed")
+        got = {n["id"]: n for n in (await self.listed())["names"]}
+        self.assertNotIn("rulesWord", got[entity])
+
+    async def test_a_failure_on_the_second_card_leaves_no_card_with_it(self) -> None:
+        from unittest import mock
+
+        await self.kept("Insight")
+        await self.kept("Stealth")
+        real = name_reader.rules_word
+        calls = []
+
+        def second_fails(*args: Any) -> bool:
+            calls.append(args)
+            if len(calls) == 2:
+                raise RuntimeError("boom")
+            return real(*args)
+
+        with mock.patch.object(name_reader, "rules_word", side_effect=second_fails):
+            names = (await self.listed())["names"]
+        self.assertEqual(len(names), 2)
+        self.assertTrue(all("rulesWord" not in n for n in names))
 
     async def test_a_name_the_scan_found_gives_none(self) -> None:
         await self.kept("Insight", "scan")
