@@ -15,10 +15,10 @@ from dmbot.timebot.clock import MAX_DAY, MINUTES_PER_DAY, day_of
 DAY, LEARNED, UNKNOWN, APART = "day", "learned", "unknown", "apart"
 KINDS = (DAY, LEARNED, UNKNOWN, APART)
 
-AFTER_LEARNED = "That's after the table learned it. Pick a day on or before Day {day}."
-NO_LEARNED_TIME = "DMbot doesn't know when the table learned it. Pick a day instead."
-NO_SUCH_DAY = "That isn't a day DMbot's clock has. Pick a day from Day 1 on."
-NO_NAMED_TIME = "That visit has no summer or moon in it."
+AFTER_LEARNED = "That day is after the table heard about it. Pick Day {day} or earlier."
+NO_LEARNED_TIME = "DMbot doesn't know when the table heard about it. Pick a day instead."
+NO_SUCH_DAY = "DMbot's calendar has no such day. Try Day 1 or later."
+NO_NAMED_TIME = "This visit has no summer or moon to change."
 
 
 @dataclass(frozen=True, slots=True)

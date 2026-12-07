@@ -1,10 +1,10 @@
 """📅 Change when: the DM says when a kept visit happened (#5407, fact_times.md 2.7). One screen,
 opened from a visit's connection page ("was last seen in" / "was in"): one small menu with a day
-(a form: "Day 12", or a date of the campaign's own calendar), "As it was learned", "Not known" and,
-only when the visit has a season or a moon in it, "A different summer" (or moon). The answer is the
-DM's own word: DMbot never moves someone on a guess, and the mover's visits are put in order again
-at once. For the campaign's DMs only, checked on every press and again by the store; players never
-see the button."""
+(a form: "Day 12", or a date of the campaign's own calendar), "When it came up" (the day the table
+first heard of it), "Not known" and, only when the visit has a season or a moon in it, "A different
+summer" (or moon). The answer is the DM's own word: DMbot never moves someone on a guess, and the
+mover's visits are put in order again at once. For the campaign's DMs only, checked on every press
+and again by the store; players never see the button."""
 
 from __future__ import annotations
 
@@ -40,10 +40,9 @@ HOLDER = "When was it?"
 ONLY_DM = "Only the DM can change when something happened."
 GONE_VISIT = "That visit isn't there any more. Open the name card again to see the list."
 DAY_LABEL = "A day…"
-LEARNED_LABEL = "As it was learned"
+LEARNED_LABEL = "When it came up"
 UNKNOWN_LABEL = "Not known"
-CANT_READ = "I couldn't read that. Type a day like “Day 12”, or a date in your calendar."
-NOT_CHANGED = "Nothing changed: it already says that."
+CANT_READ = "I couldn't read that. Try “Day 12” or a date from your calendar."
 
 
 def is_visit(relation: Relation, kind: str) -> bool:
@@ -64,14 +63,17 @@ def named_choice(relation: Relation) -> str:
     named = named_times.NamedTime.from_json(relation.when_in)
     if named is None or named.apart:
         return ""
-    return f"A different {named.time if named.cycle == 'season' else 'moon'}"
+    label = f"A different {named.time if named.cycle == 'season' else 'moon'}"
+    return label if len(label) <= 25 else "A different season"  # (a menu label's limit)
 
 
 def when_now(relation: Relation, calendar: Calendar | None) -> str:
     """What the visit says now, in words: the DM's day, the words it was told in, or "not known"."""
-    if relation.when_from == DM and relation.when_earliest is not None and calendar is not None:
+    if relation.when_from == DM:
+        if relation.when_earliest is None:
+            return "not known (you set it)"
         try:
-            return calendar.words(relation.when_earliest) + " (you set it)"
+            return (calendar or Calendar()).words(relation.when_earliest) + " (you set it)"
         except ValueError:
             return "a day you set"
     if relation.when_words:
@@ -82,7 +84,8 @@ def when_now(relation: Relation, calendar: Calendar | None) -> str:
 def ask_text(mover: str, place: str, relation: Relation, calendar: Calendar | None) -> str:
     return (
         f"📅 **When was {_md(mover)} in {_md(place)}?** Now: {when_now(relation, calendar)}. "
-        "Pick when it happened. It never changes when the table learned it, and you can Undo."
+        "Pick the day it happened. “When it came up” is the day the table first heard of it. "
+        "You can Undo."
     )
 
 
@@ -201,7 +204,7 @@ class WhenMenu(_Menu):
             await interaction.response.send_modal(DayForm(self))
             return
         if value not in (vw.LEARNED, vw.UNKNOWN, vw.APART):
-            await _tell(interaction, NOT_CHANGED)
+            await _tell(interaction, "That choice isn't there. Press 📅 Change when to try again.")
             return
         await self.save(interaction, vw.VisitWhen(value))
 

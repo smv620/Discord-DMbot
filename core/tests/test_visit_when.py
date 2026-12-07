@@ -46,7 +46,7 @@ class TestTheDay:
         with pytest.raises(MemoryRuleError) as err:
             vw.changes(visit(learned_game_time=LEARNED), day_choice(11))
         assert (
-            str(err.value) == "That's after the table learned it. Pick a day on or before Day 10."
+            str(err.value) == "That day is after the table heard about it. Pick Day 10 or earlier."
         )
 
     def test_with_no_learned_time_any_day_is_fine(self) -> None:

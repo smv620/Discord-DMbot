@@ -81,7 +81,7 @@ class TheStore(ConfirmedMemoryTest):
             )
         self.assertEqual(
             str(err.exception),
-            "That's after the table learned it. Pick a day on or before Day 10.",
+            "That day is after the table heard about it. Pick Day 10 or earlier.",
         )
         self.assertEqual(await self.row(told.id), told)  # (nothing written)
 
@@ -174,3 +174,45 @@ class TheStore(ConfirmedMemoryTest):
         self.assertEqual(await self.live(), {self.targos})
         row = await self.row(told.id)
         self.assertEqual((row.when_from, row.when_earliest), ("", None))
+
+    async def test_the_cards_undo_takes_back_the_change_and_the_replay(self) -> None:
+        """The button on the card is `undo_connection`, not the generic undo: it must accept a
+        Change when batch, put the moved visits back, and not make the visit the newest."""
+        await self.keep(self.targos, S1, minute_of(5, 12), when_from="seen")
+        told = await self.keep(self.bryn, S2, minute_of(10, 12), when_words="a while back")
+        written = await self.memory.set_visit_when(
+            GUILD_A, self.c, told.id, vw.VisitWhen(vw.DAY, 8), source="dm"
+        )
+        self.assertEqual(await self.live(), {self.bryn})
+        assert written.batch is not None
+        await self.memory.undo_connection(GUILD_A, self.c, written.batch, within=600, secrets=True)
+        self.assertEqual(await self.live(), {self.targos})
+        self.assertEqual(await self.row(told.id), told)
+
+    async def test_the_cards_undo_is_refused_for_a_player_on_a_secret_visit(self) -> None:
+        told = await self.keep(self.bryn, S2, minute_of(10, 12), when_words="a while back")
+        written = await self.memory.set_visit_when(
+            GUILD_A, self.c, told.id, vw.VisitWhen(vw.UNKNOWN), source="dm"
+        )
+        assert written.batch is not None
+        # (a visit that is secret is not even mentioned to someone who may not see secrets)
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute(
+                "UPDATE memory_changes SET after = after || '{\"secret\": true}'::jsonb"
+                " WHERE guild_id = %s AND batch = %s",
+                (GUILD_A, written.batch),
+            )
+        with self.assertRaises(MemoryRuleError):
+            await self.memory.undo_connection(
+                GUILD_A, self.c, written.batch, within=600, secrets=False
+            )
+
+    async def test_a_secret_visit_never_ends_a_visible_one(self) -> None:
+        await self.keep(self.targos, S1, minute_of(5, 12), when_from="seen")
+        secret = await self.keep(
+            self.bryn, S2, minute_of(10, 12), when_words="a while back", secret=True
+        )
+        await self.memory.set_visit_when(
+            GUILD_A, self.c, secret.id, vw.VisitWhen(vw.DAY, 8), source="dm"
+        )
+        self.assertIn(self.targos, await self.live())  # (the visible visit is still true)

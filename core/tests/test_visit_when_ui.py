@@ -49,6 +49,10 @@ class Reading(unittest.TestCase):
             with self.subTest(text):
                 self.assertIsNone(visit_when.day_from_text(text, Calendar(), LEARNED))
 
+    def test_not_known_says_so_not_the_old_words(self) -> None:
+        got = visit_when.when_now(visit(when_from="dm", when_words="a while back"), Calendar())
+        self.assertEqual(got, "not known (you set it)")
+
     def test_the_different_choice_is_named_for_the_season_or_the_moon(self) -> None:
         summer = named_times.read("the 2nd day of summer")
         moon = named_times.read("under the full moon")
@@ -137,7 +141,7 @@ class TheMenu(base.NamesTest):
         self.assertIn("When was Mara in Bryn Shander?", text)
         self.assertIn("“a while back”", text)
         self.assertEqual(
-            [o.label for o in view.pick.options], ["A day…", "As it was learned", "Not known"]
+            [o.label for o in view.pick.options], ["A day…", "When it came up", "Not known"]
         )
 
     async def test_with_no_learned_time_as_learned_is_not_offered(self) -> None:
@@ -147,7 +151,7 @@ class TheMenu(base.NamesTest):
                 from_session_at=S1, when_words="a while back",
             )  # fmt: skip
         _, view = await self.menu(got.id)
-        self.assertNotIn("As it was learned", [o.label for o in view.pick.options])
+        self.assertNotIn("When it came up", [o.label for o in view.pick.options])
 
     async def test_a_summer_offers_a_different_summer(self) -> None:
         summer = named_times.read("the 2nd day of summer")
@@ -191,7 +195,7 @@ class TheMenu(base.NamesTest):
         it = self.it()
         await form.on_submit(it)
         text, _ = it.response.edited[-1]
-        self.assertIn("That's after the table learned it. Pick a day on or before Day 10.", text)
+        self.assertIn("That day is after the table heard about it. Pick Day 10 or earlier.", text)
         self.assertEqual(await self.memory.relation(GUILD, self.campaign.id, told.id), told)
 
     async def test_words_it_cannot_read_are_told_and_change_nothing(self) -> None:

@@ -10562,6 +10562,9 @@ class MemoryStore:
                 ended = rows
             if not ended and _is_a_length_change(rows):  # the DM's 🛣️ Length (#4255)
                 ended = rows
+            when_row = None if ended else _visit_when_change(rows)  # 📅 Change when (#5407)
+            if when_row is not None:
+                ended = [when_row]
             if len(ended) != 1 or any(r["source"] != DM for r in rows):
                 raise MemoryRuleError(NOT_FOUND)  # only a removal, rewording or reveal by the DM
             for r in rows:  # a secret is not even mentioned, old or not
@@ -10576,7 +10579,7 @@ class MemoryStore:
             if back is None:
                 raise MemoryRuleError(NOT_FOUND)
             restored = _relation(back)
-            if restored.status == CONFIRMED and restored.to_session_at is None:
+            if when_row is None and restored.status == CONFIRMED and restored.to_session_at is None:
                 # The DM took a removal back: an item has one current whereabouts (#3375), and
                 # what the DM brings back counts as the newest word.
                 restored, _ = await _settle_whereabouts(w, restored, by_hand=True)
@@ -11144,6 +11147,27 @@ def _is_a_length_change(rows: list[dict[str, Any]]) -> bool:
     before, after = rows[0]["before"] or {}, rows[0]["after"] or {}
     changed_keys = {k for k in {*before, *after} if before.get(k) != after.get(k)}
     return bool(changed_keys) and all(k.startswith("length_") for k in changed_keys)
+
+
+_WHEN_KEYS = ("when_", "detail", "to_session_at", "end_reason")
+
+
+def _visit_when_change(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The visit the DM's 📅 Change when (#5407) changed, when `rows` are exactly that: updates
+    only, and only to the `when_*` columns of the visit and to the words and end of the mover's
+    other visits that the replay then put right. None otherwise. The card's Undo takes it all back
+    (`undo_connection`), the replay with it."""
+    if not rows or any(r["op"] != "update" for r in rows):
+        return None
+    visit = None
+    for r in rows:
+        before, after = r["before"] or {}, r["after"] or {}
+        keys = {k for k in {*before, *after} if before.get(k) != after.get(k)}
+        if not keys or not all(k.startswith(_WHEN_KEYS) for k in keys):
+            return None
+        if visit is None and any(k.startswith("when_") for k in keys):
+            visit = r
+    return visit
 
 
 async def _let_go_of_anchored(w: Changes, anchor_id: str) -> None:
