@@ -45,7 +45,7 @@ import {
 } from "./api";
 import { countsOf, sharedOf } from "./api";
 import type { RuleCard } from "./api";
-import type { AccountApi, ApiHelpers, CharacterLanguages, ContinuityHits, DeedQuestions, HeardQuestions, LookAlikes, JoinChoices, JoinGroup, PartyRecordCharacter, WebAnswer, ThreadGuesses, HandOverQuestion, MapFeatures, MapsRead, MapsResult, NodeSummary, PartyCharacter, NodeTrait, PlotThreads, RevealProposal, SecretQuestion, StoryThreads, ThreadCard, ThreadClues, ThreadProgressThread, TraitOffer, UploadNotice, WaitingLook, WorldNotes, LeaveGroup } from "./api";
+import type { AccountApi, ApiHelpers, CharacterLanguages, ClockMark, ContinuityHits, DeedQuestions, HeardQuestions, LookAlikes, JoinChoices, JoinGroup, PartyRecordCharacter, WebAnswer, ThreadGuesses, HandOverQuestion, MapFeatures, MapsRead, MapsResult, NodeSummary, PartyCharacter, NodeTrait, PlotThreads, RevealProposal, SecretQuestion, StoryThreads, ThreadCard, ThreadClues, ThreadProgressThread, TraitOffer, UploadNotice, WaitingLook, WorldNotes, LeaveGroup } from "./api";
 
 /** One number from the bot's `counts` text ("shown:1", "kept:3 shown:2"), only when it is above 0: a count of 0 is not said (#3974, #3986). */
 /** The revealed list of an upload notice (#4661): plain lines of at most 200 characters, at most ten; anything else is dropped. */
@@ -955,6 +955,20 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
       const base = `/me/campaigns/${encodeURIComponent(ref)}`;
       const body = change.choice === "day" ? { id: change.id, choice: "day", day: change.day } : { id: change.id, choice: change.choice };
       const queued = (await call("POST", `${base}/visit-when`, body)) as { answer: string };
+      if (!queued?.answer) throw new ApiError("server");
+      await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
+    },
+    // The DM's marks of the day (#5420): read as core words them; set and clear are queued for the bot and waited for. A refusal is an ApiError of kind "clock-mark" with core's sentence.
+    clockMarks: async (ref) => ((await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/marks`)) as { marks: ClockMark[] }).marks,
+    setClockMark: async (ref, words) => {
+      const base = `/me/campaigns/${encodeURIComponent(ref)}`;
+      const queued = (await call("POST", `${base}/marks`, { words })) as { answer: string };
+      if (!queued?.answer) throw new ApiError("server");
+      await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
+    },
+    clearClockMark: async (ref, cycle) => {
+      const base = `/me/campaigns/${encodeURIComponent(ref)}`;
+      const queued = (await call("POST", `${base}/marks/clear`, { cycle })) as { answer: string };
       if (!queued?.answer) throw new ApiError("server");
       await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
     },
