@@ -53,8 +53,8 @@ class TheWords(unittest.TestCase):
         self.assertIn("a while back", asked("a while back", learned=None))
 
     def test_a_claim_that_is_no_visit_has_no_question(self) -> None:
-        for claim in ({"relationship": "knows"}, {"object": ""}):
-            self.assertEqual(asked("Day 3", **claim), "")
+        for relationship, obj in (("knows", "Far Hall"), ("went to", "")):
+            self.assertEqual(asked("Day 3", relationship=relationship, object=obj), "")
 
     def test_a_calendar_that_will_not_word_the_minute_never_stops_the_question(self) -> None:
         self.assertIn("Mira Voss", asked("Day 3", learned=-1))
