@@ -35,6 +35,7 @@ from dmbot.memory import (
     place_levels,
     route_words,
     tags,
+    whereabouts,
 )
 from dmbot.memory.backstory_keep import undo_batches
 from dmbot.memory.entity_words import in_sentence
@@ -340,6 +341,9 @@ class Row:
         ""  # words after the name, for the few that read "is where **Tavin** was last seen"
     )
     learned: str = ""  # " · learned on Day 5" on a visit with a learned time (#5362)
+    # The DM's own line under the visit the players see as last known, naming a newer one kept from
+    # them (#5417, fact_times.md 8, answer 2); "" everywhere else, and always on a player's card.
+    also: str = ""
 
 
 # A place's parent DMbot assumed from where the story was (#4173 slice 3): the DM's card only
@@ -389,6 +393,7 @@ def _rows(
     *,
     history: bool = False,
     calendar: Calendar | None = None,
+    also: Mapping[str, str] | None = None,
 ) -> list[Row]:
     """The connections the card shows, in its order: those that read the same together, in the
     order each reading first appears. A secret one is left out unless `secrets`. This is the one
@@ -477,7 +482,17 @@ def _rows(
         # (a description reads as the story said it, "the gemstone mine", #5173)
         said = in_sentence(other.name, other.described)
         found.setdefault(words, []).append(
-            Row(r.id, words, said, r.secret, r, after, learned_after(r, calendar))
+            Row(
+                r.id,
+                words,
+                said,
+                r.secret,
+                r,
+                after,
+                learned_after(r, calendar),
+                # (the DM's line only: a player's card never carries it, whatever is passed)
+                (also or {}).get(r.id, "") if secrets else "",
+            )
         )
     return [row for group in found.values() for row in group]
 
@@ -489,11 +504,14 @@ def _groups(
     secrets: bool,
     standing: Mapping[tuple[str, str], int] | None = None,
     calendar: Calendar | None = None,
+    also: Mapping[str, str] | None = None,
 ) -> dict[str, list[str]]:
     """Connections grouped by how they're connected, read from this name's side: "is a member of
     **Frostwolf tribe**; knows **Bell**, **Kesh**". A secret one is left out unless `secrets`."""
     groups: dict[str, list[str]] = {}
-    for row in _rows(lookup, entity_id, connections, secrets, standing, calendar=calendar):
+    for row in _rows(
+        lookup, entity_id, connections, secrets, standing, calendar=calendar, also=also
+    ):
         groups.setdefault(row.words, []).append(
             f"**{_md(row.other)}**"
             + (f" {row.after}" if row.after else "")
@@ -501,6 +519,7 @@ def _groups(
             + length_after(row.relation)
             + row.learned
             + (" 🤫" if row.secret else "")
+            + row.also
         )
     return groups
 
@@ -515,6 +534,7 @@ def connection_line(row: Row) -> str:
         + length_after(row.relation)
         + row.learned
         + (" 🤫" if row.secret else "")
+        + row.also
     )
 
 
@@ -532,6 +552,7 @@ def sections(
     secrets: bool,
     standing: Mapping[tuple[str, str], int] | None = None,
     calendar: Calendar | None = None,
+    also: Mapping[str, str] | None = None,
 ) -> dict[str, list[str]]:
     """Every entry of each section the card cuts, in the card's words and order. A section with
     nothing in it is left out, and the secret names and secret connections only when `secrets`
@@ -548,7 +569,7 @@ def sections(
         LINKS: [
             f"{words} {who}"
             for words, group in _groups(
-                lookup, entity_id, connections, secrets, standing, calendar
+                lookup, entity_id, connections, secrets, standing, calendar, also
             ).items()
             for who in group
         ],
@@ -657,6 +678,7 @@ def card_text(
     table: Collection[str] | None = None,
     summary_lines: list[str] | None = None,
     calendar: Calendar | None = None,
+    also: Mapping[str, str] | None = None,
 ) -> str | None:
     """The card for one name, or None if it's gone. `player`: who plays it (a player's
     character); `sheet`: its D&D Beyond sheet line (#723). `item`: it is an item, of the core
@@ -748,7 +770,7 @@ def card_text(
     if secrets and hidden:
         lines.append(f"**🤫 Secret:** {_more(hidden)} (hidden from players)")
     text = "\n".join(lines)
-    rows = _rows(lookup, entity_id, connections, secrets, standing, calendar=calendar)
+    rows = _rows(lookup, entity_id, connections, secrets, standing, calendar=calendar, also=also)
     if rows:
         text = _with_connections(text, rows, limit, more_url)
     return cut(text, limit)
@@ -860,6 +882,95 @@ async def _own_times(
         dataclasses.replace(r, learned_game_time=own[r.id]) if r.id in own else r
         for r in connections
     ]
+
+
+KEPT_NEWER = "\n  ↳ Also, kept from the players: last known in **{place}**{when}"
+
+
+def kept_newer_words(place: str, kept: Relation, calendar: Calendar | None) -> str:
+    """The DM's line about a newer visit kept from the players (#5417, fact_times.md 8, answer 2),
+    in the card's time words (2.6, 2.8): its day when it happened on one known day, else the words
+    it was said with, else the day the table learned it, else no time (never a guess)."""
+    when = ""
+    try:
+        if (
+            kept.when_earliest is not None
+            and kept.when_latest is not None
+            and kept.when_earliest // whereabouts.MINUTES_PER_DAY
+            == kept.when_latest // whereabouts.MINUTES_PER_DAY
+            and calendar is not None
+        ):
+            when = f" ({calendar.words(kept.when_earliest)})"
+        elif kept.when_words:
+            when = f" ({_md(kept.when_words)})"
+        elif kept.learned_game_time is not None and calendar is not None:
+            when = f" (learned {calendar.words(kept.learned_game_time)})"
+    except ValueError:  # (a calendar that no longer reads must never stop the card)
+        when = ""
+    return KEPT_NEWER.format(place=_md(place), when=when)
+
+
+async def _kept_newer(
+    interaction: discord.Interaction,
+    memory: Any,
+    campaign: Campaign,
+    names: CampaignLookup,
+    entity_id: str,
+    connections: Sequence[Relation],
+    secrets: bool,
+) -> dict[str, str]:
+    """The DM's line under the visit the players see as last known, when a newer visit is kept
+    from them (#5417): the visit's id → the line. Empty for a player (never read for them), for
+    anyone who isn't a mover with such a visit, and on any failure to read (the card stays as it
+    was, never an error)."""
+    if not secrets:
+        return {}
+    if not any(
+        r.subject_id == entity_id
+        and r.predicate == whereabouts.LOCATED
+        and (r.secret or r.unrevealed)
+        for r in connections
+    ):
+        return {}  # (nothing of theirs kept from the players: the common case, no extra read)
+    try:
+        kept = await memory.kept_newer_visit(campaign.guild_id, campaign.id, entity_id)
+    except Exception:
+        log.warning("Couldn't read a newer visit kept from the players", exc_info=True)
+        return {}
+    place = names.entities.get(kept.object_id) if kept is not None else None
+    if kept is None or place is None:
+        return {}
+    shown = [
+        r
+        for r in connections
+        if r.subject_id == entity_id
+        and r.predicate == whereabouts.LOCATED
+        and r.status == CONFIRMED
+        and r.to_session_at is None
+        and not (r.secret or r.unrevealed)
+        and r.id != kept.id
+    ]
+    if len(shown) != 1:
+        return {}
+    calendar = await _any_calendar(interaction, campaign, kept)
+    return {shown[0].id: kept_newer_words(place.name, kept, calendar)}
+
+
+async def _any_calendar(
+    interaction: discord.Interaction, campaign: Campaign, kept: Relation
+) -> Calendar | None:
+    """The campaign's calendar for the kept visit's day, read only when there is a day to say."""
+    if kept.when_earliest is None and kept.learned_game_time is None:
+        return None
+    return await _calendar(interaction, campaign, [replace_learned(kept)])
+
+
+def replace_learned(r: Relation) -> Relation:
+    """`r` with a learned time set, so `_calendar` reads the calendar for it (it reads one only when
+    a connection has a learned day)."""
+    if r.learned_game_time is not None:
+        return r
+    return dataclasses.replace(r, learned_game_time=r.when_earliest)
 
 
 async def _calendar(
@@ -1054,6 +1165,7 @@ async def show_card(
     summary_lines = await _summary_lines(interaction, memory, campaign, entity, secrets)
     connections = await _own_times(interaction, memory, campaign, connections, secrets)
     calendar = await _calendar(interaction, campaign, connections)
+    also = await _kept_newer(interaction, memory, campaign, names, entity_id, connections, secrets)
     text = card_text(
         names,
         entity_id,
@@ -1072,6 +1184,7 @@ async def show_card(
         seen=seen,
         table=table,
         calendar=calendar,
+        also=also,
     )
     if text is None or entity is None:
         if replace:  # never leave the message pressed on a step that's over
@@ -1084,13 +1197,14 @@ async def show_card(
         names, entity_id, connections, secrets=secrets, player=player, sheet=sheet,
         limit=10**6, item=is_item, thread_lines=lines_of_thread, book_line=book_line, title=title,
         standing=dm_standing, seen=seen, table=table, summary_lines=summary_lines,
-        calendar=calendar,
+        calendar=calendar, also=also,
     ):  # fmt: skip
         # Every section is short, but the whole card still didn't fit one message (a long note,
         # a sheet line, many groups): offer every section that has anything in it.
         everything = sections(
-            names, entity_id, connections, secrets=secrets, standing=dm_standing, calendar=calendar
-        )
+            names, entity_id, connections, secrets=secrets, standing=dm_standing,
+            calendar=calendar, also=also,
+        )  # fmt: skip
         cuts = [(k, f"{SECTION_WORDS[k]} ({len(v)})") for k, v in everything.items()]
     own = name_key(entity.name)
     others = any(
@@ -1362,9 +1476,11 @@ async def show_section(
         return
     connections = await _own_times(interaction, memory, campaign, connections, secrets)
     calendar = await _calendar(interaction, campaign, connections)
+    also = await _kept_newer(interaction, memory, campaign, names, entity_id, connections, secrets)
     lines = sections(
-        names, entity_id, connections, secrets=secrets, standing=dm_standing, calendar=calendar
-    ).get(key)
+        names, entity_id, connections, secrets=secrets, standing=dm_standing, calendar=calendar,
+        also=also,
+    ).get(key)  # fmt: skip
     if not lines:  # changed since the card was drawn, or a secret section for someone who can't
         await _tell(interaction, NOTHING_MORE)
         return
