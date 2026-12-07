@@ -15,6 +15,7 @@ import { AUTO_ADD_LIVE } from "../content/auto-add-switch";
 import { MAP_CHECKS_LIVE } from "../content/map-checks-switch";
 import { RULES_CARDS_LIVE } from "../content/rules-cards-switch";
 import { CALENDAR_LIVE } from "../content/calendar-switch";
+import { MARKS_LIVE } from "../content/marks-switch";
 import { SHARE_STORY_LIVE } from "../content/share-story-switch";
 import { FEATURES_LIST_LIVE } from "../content/features-list-switch";
 import { INVITE_LIVE } from "../content/invite-switch";
@@ -319,6 +320,10 @@ export default function CampaignSettings({
       {/* A game master's own panel (#5364 slice 3): the calendar reads its own door, which answers a player with not found, so it shows nothing for one. */}
       {CALENDAR_LIVE && s && s.mapChecks !== undefined && api.calendar !== undefined && (
         <LazyPanel key={campaignRef} load={() => import("./CalendarPanel")} what="the game calendar" props={{ api, campaignRef }} />
+      )}
+      {/* The DM's marks of the day (#5420): its own door answers a player with nothing, so it shows nothing for one. */}
+      {MARKS_LIVE && s && s.mapChecks !== undefined && api.clockMarks !== undefined && (
+        <LazyPanel key={`marks-${campaignRef}`} load={() => import("./MarksPanel")} what="the marks of the day" props={{ api, campaignRef }} />
       )}
       {SHARE_STORY_LIVE && s && s.shareImprove !== undefined && api.setCampaignSetting && (
         <LazyPanel load={() => import("./ShareStoryPanel")} what="sharing the story" props={{ api, campaignRef, on: s.shareImprove }} />

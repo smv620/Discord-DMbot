@@ -87,7 +87,7 @@ import type {
   RuleSharingChoice,
 } from "./api";
 import type { AdventureApi, CalendarBody, CalendarDayOne, CalendarDef, RevealProposal, WorldFeelingNote, PartyRecordCharacter, ThreadClue, ThreadClues, ThreadCluesChange, ThreadProgressThread, StoryThreadSuggestion, ThreadCardPart, WorldLanguageNote, WorldPlaceNote, WorldRoadNote, CleanupView, ImportClock, TraitOffer, HandOverQuestion, NameAnswerResult, NameGroupHint, SecretQuestion, PlotThreads, LeaveGroup } from "./api";
-import { ApiError, type WaitingClaim, type HouseFileRequest, type HouseFileState, type AiFeedRead, type LoreUpload, type LorePdf, type RecapStyle, type RecapStyleAction, type WebLinkKind, type FixAnswer, type FixMode, type PlotIssue, type PlotMessage, type PlotProposal, type WaitingLook, type IconChoice } from "./api";
+import { ApiError, type ClockMark, type WaitingClaim, type HouseFileRequest, type HouseFileState, type AiFeedRead, type LoreUpload, type LorePdf, type RecapStyle, type RecapStyleAction, type WebLinkKind, type FixAnswer, type FixMode, type PlotIssue, type PlotMessage, type PlotProposal, type WaitingLook, type IconChoice } from "./api";
 import { NAME_LIMIT } from "../content/names-words";
 import { FEELINGS, type Feeling } from "../content/knows-feeling-words";
 import { knowsHowOf, withKnowsHow } from "../content/knows-how-words";
@@ -1485,6 +1485,8 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
     const r = routeLengths.get(id);
     return r ? { route: true as const, ...(r.words ? { length: { words: r.words, read: r.read } } : {}) } : {};
   };
+  // The DM's marks (#5420), worded as core words them; a mark set replaces the one of its cycle.
+  const marks: ClockMark[] = [{ cycle: "season", words: "the 10th day of summer" }];
   const routeBatches = new Map<number, { id: string; prev: { words: string; read: boolean } }>();
   let routeBatch = 0;
   // The join question's groups per campaign (#4778 part b): made when first read, then changed by the answers.
@@ -2855,6 +2857,36 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         failure.note = "That day is after the table heard about it. Pick Day 10 or earlier.";
         throw failure;
       }
+    },
+    async clockMarks(ref) {
+      calls.push(`clockMarks:${ref}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      return marks.map((m) => ({ ...m }));
+    },
+    async setClockMark(ref, words) {
+      calls.push(`setClockMark:${ref}:${words}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      if (!/summer|winter|spring|autumn|moon/i.test(words)) {
+        const failure = new ApiError("clock-mark");
+        failure.note = "DMbot couldn't read that. Try the 10th day of summer, the first day of winter or two nights after the full moon.";
+        throw failure;
+      }
+      const cycle = /moon/i.test(words) ? "moon" : "season";
+      const at = marks.findIndex((m) => m.cycle === cycle);
+      if (at >= 0) marks.splice(at, 1);
+      marks.push({ cycle, words: words.toLowerCase() });
+    },
+    async clearClockMark(ref, cycle) {
+      calls.push(`clearClockMark:${ref}:${cycle}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      const at = marks.findIndex((m) => m.cycle === cycle);
+      if (at >= 0) marks.splice(at, 1);
     },
     async changeRouteLength(ref, change) {
       calls.push(`changeRouteLength:${ref}:${change.action}`);
