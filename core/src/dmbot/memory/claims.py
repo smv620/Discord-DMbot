@@ -42,6 +42,7 @@ from dmbot.memory import (
     scenes,
     trace_note,
     unique_item,
+    whereabouts,
     who_answers,
 )
 from dmbot.memory import unnamed as unnamed_mod
@@ -104,6 +105,7 @@ from dmbot.memory.store import (
     _new_alias,
     companion_order,
     learnable_in_scene,
+    learned_at,
     live_between,
     record_name_session,
     reveal_stated_in,
@@ -2639,10 +2641,19 @@ class ClaimStore:
                 if numbers and claim.session_started_at is not None
                 else None
             )
+            detail = label or self._detail(term.key, claim, subject_kind)
+            object_kind = who[1] if from_object else other[1]
+            # when the table learned it, from the clock at its first line (#5362): a visit only, the
+            # same test the store keeps it by, so the clock is read for nothing else
+            learned = (
+                await learned_at(w, claim.session_started_at, claim.lines)
+                if whereabouts.is_visit(term.key, detail, subject_kind, object_kind)
+                else None
+            )
             try:
                 relation, flags = await self._store.add_relation_in(
                     w, subject_id, term.key, object_id, confidence=1.0, status=CONFIRMED,
-                    detail=label or self._detail(term.key, claim, subject_kind),
+                    detail=detail,
                     from_session_at=claim.session_started_at,
                     secret=secret,
                     unrevealed=hold or in_scene is not None,
@@ -2652,6 +2663,7 @@ class ClaimStore:
                     )
                     if term.key == KNOWS_PREDICATE
                     else "",
+                    learned_game_time=learned,
                 )  # fmt: skip
             finally:
                 w.said_line = None
