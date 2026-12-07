@@ -2253,6 +2253,8 @@ export interface WebLink {
   route?: boolean;
   /** The route's stated length (#4392): DMbot's read (`read` true, DM only) or the DM's own words. */
   length?: RouteLength;
+  /** When the table learned a visit, in the campaign's calendar words: "learned on Day 5" (#5393). Absent when not known. Shown as given. */
+  learned?: string;
   /** A kept visit the DM may change the time of (#5408, DM's own view only): whether the table's learned time is known (so "When it came up" is offered)
    * and the words of "A different summer" / "A different moon" when its time sits in a season or a moon, else "". */
   when?: VisitWhenOffer;

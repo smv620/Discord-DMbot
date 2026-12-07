@@ -50,6 +50,7 @@ from dmbot.web import (
     pc_icons,
     road_conditions,
     route_lengths,
+    visit_learned,
     visit_whens,
     which_choices,
 )
@@ -429,6 +430,8 @@ async def read_web(
     # a route's stated length (#4392): a length DMbot only read is the DM's alone (the door
     # leaves it out for anyone else), and only the DM's own view says it was read
     await route_lengths.with_route_lengths(db, session, ref, page, full=bool(own_view))
+    # when the table learned a visit (#5393): in the campaign's calendar words, for every reader
+    await visit_learned.with_visit_learned(db, session, ref, page)
     # which connections are kept visits the DM may change the time of (#5408; the DM's view only)
     await visit_whens.with_visit_whens(db, session, ref, page, full=bool(own_view))
     # a road's condition (#4451): a player is told only of one the DM kept and showed (the door)
