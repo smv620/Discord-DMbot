@@ -82,6 +82,7 @@ class OwnDay(Visits):
             self.web, await self.bob_session(), self.cref, center=self.mara, hops=1
         )
         days = [link.get("learned") for e in got["edges"] for link in e["links"]]
+        self.assertIn("learned on Day 14", days)
         self.assertNotIn(TABLE, days)
 
     async def test_the_dms_own_view_keeps_the_tables_day(self) -> None:
@@ -125,9 +126,35 @@ class OwnDay(Visits):
 
     async def test_a_made_up_id_changes_nothing(self) -> None:
         page = {"edges": [{"links": [{"id": "a" * 32, "learned": "x"}]}]}
-        await visit_learned.with_own_learned(self.web, self.session, self.cref, page)
+        await visit_learned.with_own_learned(self.web, await self.bob_session(), self.cref, page)
         self.assertEqual(page["edges"][0]["links"][0]["learned"], "x")
 
     async def test_see_as_is_still_dm_only(self) -> None:
         with self.assertRaises(RecapError):
             await see_as.read_see_as(self.web, await self.bob_session(), self.cref, self.bobs)
+
+    async def test_the_door_itself_gives_a_player_nothing_for_a_named_character(self) -> None:
+        bob = await self.bob_session()
+        async with self.web.user(bob.user_id, session=bob.id_hash) as conn:
+            await conn.execute("SELECT set_config('dmbot.guild_id', %s, true)", (str(self.g),))
+            cur = await conn.execute(
+                "SELECT dmbot_web_own_learned(%s, %s, %s, %s) AS r",
+                (self.g, self.one.id, [self.visit], self.bobs),
+            )
+            self.assertIsNone((await cur.fetchone() or {}).get("r"))
+
+    async def test_two_characters_one_told_with_the_table_keep_the_tables_day(self) -> None:
+        other = await self.add(
+            "Bob's second", "character", role="player_character", played_by=BOB.id
+        )
+        await self.told(self.bobs, minute_of(14, 12))
+        await self.told(other)  # (no own time: a row with the table's)
+        async with self.db.guild(self.g) as conn:
+            await conn.execute(
+                "UPDATE memory_knowers k SET learned_session_at = NULL, learned_game_time = NULL"
+                " FROM memory_perspectives p WHERE k.relation_id = %s AND p.id = k.perspective_id"
+                " AND p.entity_id = %s",
+                (self.visit, other),
+            )
+        link = await self.own(await self.bob_session())
+        self.assertEqual(link["learned"], TABLE)

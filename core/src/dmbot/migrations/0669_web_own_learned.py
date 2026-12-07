@@ -15,7 +15,8 @@ from __future__ import annotations
 # never taken from the request); a character id means that one character and is DM only (the DM's
 # "See as..."). Anyone else asking for a character gets NULL. It gives game minutes and the
 # campaign's calendar setting, as `dmbot_web_visit_learned` does; the API words them. Read only:
-# no table or row changes.
+# no table or row changes. Only visits (confirmed `located_in`) are answered: a page's ids also
+# hold other connections.
 SQL = r"""
     CREATE FUNCTION dmbot_web_own_learned(g BIGINT, c TEXT, ids TEXT[], who TEXT)
     RETURNS JSONB
@@ -45,7 +46,7 @@ SQL = r"""
             SELECT COALESCE(array_agg(e.id), '{}') INTO mine
             FROM memory_entities e
             WHERE e.guild_id = g AND e.campaign_id = c AND e.type = 'character'
-              AND e.status = 'confirmed' AND e.id = who;
+              AND e.role = 'player_character' AND e.status = 'confirmed' AND e.id = who;
         END IF;
         SELECT * INTO clock FROM game_clocks WHERE guild_id = g AND campaign_id = c;
         IF FOUND THEN
