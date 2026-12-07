@@ -2750,13 +2750,14 @@ class ClaimStore:
             object_kind = who[1] if from_object else other[1]
             # when the table learned it, from the clock at its first line (#5362): a visit only, the
             # same test the store keeps it by, so the clock is read for nothing else
-            # (worked out again from the lines as they are now, not the number stored at filing,
-            # #5424: the same value unless a line was taken back since, which then isn't known)
-            learned = (
-                await learned_at(w, claim.session_started_at, claim.lines)
-                if whereabouts.is_visit(term.key, detail, subject_kind, object_kind)
-                else None
-            )
+            # (the number stored when it was filed, #5424, so Keep writes what the card said; worked
+            # out from the lines only for a row from before. A claim's lines are line numbers of
+            # the session, so once a line is taken back a later one would be read in its place)
+            learned = None
+            if whereabouts.is_visit(term.key, detail, subject_kind, object_kind):
+                learned = claim.learned_game_time
+                if learned is None:
+                    learned = await learned_at(w, claim.session_started_at, claim.lines)
             try:
                 relation, flags = await self._store.add_relation_in(
                     w, subject_id, term.key, object_id, confidence=1.0, status=CONFIRMED,

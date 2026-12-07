@@ -177,8 +177,10 @@ class LearnedTime(ConfirmedMemoryTest):
         kept = await self.keep("is in", "Veldmoor", "1")
         self.assertIsNone(kept.learned_game_time)
 
-    async def test_a_line_no_longer_there_is_not_known(self) -> None:
-        """The cited line was taken back after the claim was read (a person's lines removed)."""
+    async def test_a_line_taken_back_after_filing_keeps_the_minute_stored(self) -> None:
+        """The cited line was taken back after the claim was read (a person's lines removed): the
+        table learned it then all the same, and Keep writes what the card said (#5424). A claim's
+        lines are line numbers, so working it out again could read another line."""
         await self.clock_row(100, None, DAY_5)
         await self.claims.propose(
             GUILD_A, self.c, [said("Bram", "is in", "Veldmoor", "dm_said", "1")],
@@ -188,6 +190,21 @@ class LearnedTime(ConfirmedMemoryTest):
         async with self.db.guild(GUILD_A) as conn:
             await conn.execute("DELETE FROM transcript_lines WHERE guild_id = %s", (GUILD_A,))
         (waiting,) = await self.claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
+        done = await self.claims.confirm(GUILD_A, self.c, waiting.id, opted_in={7, 8})
+        (kept,) = [r for r in await self.memory.relations(GUILD_A, self.c, include_secret=True)
+                   if r.id == done.claim.fact_id]  # fmt: skip
+        self.assertEqual(kept.learned_game_time, DAY_5)
+
+    async def test_a_row_from_before_is_worked_out_and_a_lost_line_is_not_known(self) -> None:
+        """A waiting row filed before #5424 has no number: Keep works it out from the lines, as
+        before, and a line no longer there is not known."""
+        await self.clock_row(100, None, DAY_5)
+        waiting = await self.filed("1")
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute(
+                "UPDATE memory_claims SET learned_game_time = NULL WHERE id = %s", (waiting.id,)
+            )
+            await conn.execute("DELETE FROM transcript_lines WHERE guild_id = %s", (GUILD_A,))
         done = await self.claims.confirm(GUILD_A, self.c, waiting.id, opted_in={7, 8})
         (kept,) = [r for r in await self.memory.relations(GUILD_A, self.c, include_secret=True)
                    if r.id == done.claim.fact_id]  # fmt: skip
@@ -234,19 +251,14 @@ class LearnedTime(ConfirmedMemoryTest):
         times = await self.claims.visit_times(GUILD_A, self.c, [again])
         self.assertEqual(times[again.id][0], "Day 7")
 
-    async def test_a_line_taken_back_clears_it_and_it_is_worked_out_again(self) -> None:
-        from dmbot.memory import evidence
-
+    async def test_only_a_waiting_visit_stores_it(self) -> None:
         await self.clock_row(100, None, DAY_5)
-        await self.clock_row(600, None, DAY_7)  # (after line 1, before line 3)
-        waiting = await self.filed("3", "1")
-        self.assertEqual(waiting.learned_game_time, DAY_5)
-        async with self.db.guild(GUILD_A) as conn:
-            await evidence.scrub_claim_lines(conn, GUILD_A, refs=["1"])
-        (again,) = await self.claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
-        self.assertIsNone(again.learned_game_time)
-        times = await self.claims.visit_times(GUILD_A, self.c, [again])
-        self.assertEqual(times[again.id][0], "Day 7")  # (line 3 is the first left)
+        await self.claims.propose(
+            GUILD_A, self.c, [said("Bram", "knows", "Kesh", "dm_said", "1")],
+            {"1": 7}, opted_in={7, 8}, prompt_version="p1", model="m1", session_started_at=500,
+        )  # fmt: skip
+        (knows,) = await self.claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
+        self.assertIsNone(knows.learned_game_time)
 
     async def split_with_wren(self, at: int) -> None:
         """Wren, played by 7, in group 1 from `at` on, group 1's clock at Day 7; together before,
