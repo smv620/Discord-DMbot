@@ -20,7 +20,7 @@ AFTER_LEARNED = "That day is after the table heard about it. Pick Day {day} or e
 NO_LEARNED_TIME = "DMbot doesn't know when the table heard about it. Pick a day instead."
 NO_SUCH_DAY = "DMbot's calendar has no such day. Try Day 1 or later."
 NO_NAMED_TIME = "This visit has no summer or moon to change."
-LEARNED = " · learned on {day}"  # (after a visit's line: when the table learned it, #5362)
+LEARNED_AFTER = " · learned on {day}"  # (after a visit's line: when the table learned it, #5362)
 CANT_READ = "I couldn't read that. Try “Day 12” or a date from your calendar."
 
 

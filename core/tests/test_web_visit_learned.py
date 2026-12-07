@@ -5,6 +5,8 @@ no learned time (or a line that is no visit) gets none. Invented names. Needs Po
 
 from __future__ import annotations
 
+from typing import Any
+
 from dmbot.memory import visit_when as vw
 from dmbot.memory._changes import RELATIONS
 from dmbot.timebot.calendar import minute_of
@@ -13,7 +15,7 @@ from tests.test_web_visit_when import Visits
 
 
 class TheWords(Visits):
-    async def shown(self, who: object = None) -> dict[str, object]:
+    async def shown(self, who: Any = None) -> dict[str, Any]:
         page = self.drawn()
         await visit_learned.with_visit_learned(self.web, who or self.session, self.cref, page)
         return page
@@ -21,7 +23,9 @@ class TheWords(Visits):
     async def test_the_dm_sees_when_the_table_learned_it(self) -> None:
         page = await self.shown()
         visit, road = page["edges"][0]["links"]
-        self.assertEqual(visit["learned"], vw.LEARNED.format(day="Day 10").removeprefix(" · "))
+        self.assertEqual(
+            visit["learned"], vw.LEARNED_AFTER.format(day="Day 10").removeprefix(" · ")
+        )
         self.assertNotIn("learned", road)
 
     async def test_a_player_who_reads_the_campaign_sees_the_same_words(self) -> None:

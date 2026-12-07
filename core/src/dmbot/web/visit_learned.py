@@ -1,7 +1,7 @@
 """When the table learned a visit, on the website (#5393, the web half of #5362): "learned on Summer
 5th, 1201 AR" after a visit's line, in the campaign's calendar words, as Discord's name card says
-it (`memory.visit_when.LEARNED`). One database door (`dmbot_web_visit_learned`, migration 0662)
-gives the learned game minute for the connection ids a page draws and the campaign's calendar
+it (`memory.visit_when.LEARNED_AFTER`). One database door (`dmbot_web_visit_learned`, migration
+0662) gives the learned game minute for the connection ids a page draws and the campaign's calendar
 setting; this module words the minute and attaches `learned` to each visit link. Nothing is said for
 a visit with no learned time (no clock ran, an imported session): never a guess. Words only; the
 page never sees a game minute."""
@@ -27,7 +27,7 @@ def attach(page: dict[str, Any], found: dict[str, Any]) -> None:
     words: dict[str, str] = {}
     for visit in found.get("visits") or []:
         try:
-            said = vw.LEARNED.format(day=calendar.words(int(visit["learned"])))
+            said = vw.LEARNED_AFTER.format(day=calendar.words(int(visit["learned"])))
         except ValueError:  # (a calendar that no longer reads must never stop a page)
             continue
         words[str(visit["id"])] = said.removeprefix(" · ")
