@@ -73,6 +73,18 @@ class TheStore(ConfirmedMemoryTest):
         )
         self.assertEqual(got.value.when_words, "in the spring")  # (the card still says it)
 
+    async def test_each_choice_sets_the_known_day_too(self) -> None:
+        """`from_game_time` is the known day (2.2), so an as-of reading sees it (#5429)."""
+        learned = minute_of(10, 12)
+        told = await self.keep(self.targos, S1, learned, when_words="a while back")
+        for choice, want in (
+            (vw.VisitWhen(vw.DAY, 3), minute_of(3)),
+            (vw.VisitWhen(vw.LEARNED), learned),
+            (vw.VisitWhen(vw.UNKNOWN), None),
+        ):
+            got = await self.memory.set_visit_when(GUILD_A, self.c, told.id, choice, source="dm")
+            self.assertEqual(got.value.from_game_time, want, choice)
+
     async def test_a_day_after_learning_is_refused(self) -> None:
         told = await self.keep(self.targos, S1, minute_of(10, 12), when_words="on Day 2")
         with self.assertRaises(MemoryRuleError) as err:

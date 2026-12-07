@@ -55,14 +55,31 @@ def changes(visit: Relation, choice: VisitWhen) -> dict[str, object]:
             span = (span[0], min(span[1], learned))  # (the day it was learned ends there)
         if not when_fits(span[0], span[1], learned):
             raise MemoryRuleError(NO_SUCH_DAY)
-        return {"when_from": DM, "when_earliest": span[0], "when_latest": span[1]}
+        # (`from_game_time` is the known day, fact_times 2.2, so an as-of reading sees it, #5429)
+        return {
+            "when_from": DM,
+            "when_earliest": span[0],
+            "when_latest": span[1],
+            "from_game_time": span[0],
+        }
     if choice.kind == LEARNED:
         if learned is None:
             raise MemoryRuleError(NO_LEARNED_TIME)
-        return {"when_from": DM, "when_earliest": learned, "when_latest": learned}
+        return {
+            "when_from": DM,
+            "when_earliest": learned,
+            "when_latest": learned,
+            "from_game_time": learned,
+        }
     if choice.kind == UNKNOWN:
         # (no span and no named time: only "no later than it was learned" is left, rule 3)
-        return {"when_from": DM, "when_earliest": None, "when_latest": None, "when_in": ""}
+        return {
+            "when_from": DM,
+            "when_earliest": None,
+            "when_latest": None,
+            "when_in": "",
+            "from_game_time": None,  # (no known day: an old one must not outlive the choice)
+        }
     named = named_times.NamedTime.from_json(visit.when_in)
     if named is None:
         raise MemoryRuleError(NO_NAMED_TIME)

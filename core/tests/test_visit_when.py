@@ -36,6 +36,7 @@ class TestTheDay:
             "when_from": "dm",
             "when_earliest": minute_of(2),
             "when_latest": minute_of(2) + MINUTES_PER_DAY - 1,
+            "from_game_time": minute_of(2),
         }
 
     def test_the_day_it_was_learned_ends_when_it_was_learned(self) -> None:
@@ -68,7 +69,12 @@ class TestTheDay:
 class TestTheOthers:
     def test_as_it_was_learned(self) -> None:
         got = vw.changes(visit(learned_game_time=LEARNED), vw.VisitWhen(vw.LEARNED))
-        assert got == {"when_from": "dm", "when_earliest": LEARNED, "when_latest": LEARNED}
+        assert got == {
+            "when_from": "dm",
+            "when_earliest": LEARNED,
+            "when_latest": LEARNED,
+            "from_game_time": LEARNED,
+        }
 
     def test_as_it_was_learned_needs_a_learned_time(self) -> None:
         with pytest.raises(MemoryRuleError):
@@ -79,13 +85,25 @@ class TestTheOthers:
             visit(when_earliest=5, when_latest=9, when_in="{}", when_words="in the spring"),
             vw.VisitWhen(vw.UNKNOWN),
         )
-        assert got == {"when_from": "dm", "when_earliest": None, "when_latest": None, "when_in": ""}
+        assert got == {
+            "when_from": "dm",
+            "when_earliest": None,
+            "when_latest": None,
+            "when_in": "",
+            "from_game_time": None,
+        }
+
+    def test_each_choice_sets_the_known_day_to_its_own_earliest(self) -> None:
+        old = visit(learned_game_time=LEARNED, from_game_time=3)
+        for choice in (day_choice(2), vw.VisitWhen(vw.LEARNED), vw.VisitWhen(vw.UNKNOWN)):
+            got = vw.changes(old, choice)
+            assert got["from_game_time"] == got["when_earliest"]
 
     def test_a_different_summer_marks_the_named_time_apart_and_keeps_the_rest(self) -> None:
         named = named_times.read("the 2nd day of summer")
         assert named is not None
         got = vw.changes(visit(when_in=named.to_json()), vw.VisitWhen(vw.APART))
-        assert set(got) == {"when_from", "when_in"}
+        assert set(got) == {"when_from", "when_in"}  # (the day is untouched)
         assert got["when_from"] == "dm"
         assert json.loads(str(got["when_in"])) == {**json.loads(named.to_json()), "apart": True}
 
