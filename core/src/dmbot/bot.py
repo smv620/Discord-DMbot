@@ -13156,7 +13156,8 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                     why=f.why,
                     typed=typed_by_reader(f.lines),
                     kind=f.kind,
-                    unsure=f.sense == name_reader.UNSURE,  # (a rules word, #5214 2a)
+                    # (a rules or calendar word the reader was unsure of, #5214, #5378)
+                    unsure=f.sense == name_reader.UNSURE,
                 )
                 for f in read
                 if f.why != name_reader.SINGLED_OUT
@@ -13972,9 +13973,15 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             skip.update({k: name_reader.NOT_A_NAME for k in rejected})
             skip.update({k: name_reader.AT_TABLE for k in people})
             # a month, season, festival or weekday of the campaign's calendar, with its own reason
-            # (never `known_name`: the campaign does not hold it as an entry, #5364)
+            # (never `known_name`: the campaign does not hold it as an entry, #5364). The reader's
+            # stated sense may open it (#5378), so it never takes the place of a reason that stays
+            # shut: a name DMbot has, a person at the table, or the DM's "Not a name".
             skip.update(
-                {k: name_reader.CALENDAR_WORD for k in await self.memory.calendar_keys(gid, cid)}
+                {
+                    k: name_reader.CALENDAR_WORD
+                    for k in await self.memory.calendar_keys(gid, cid)
+                    if k not in skip
+                }
             )
             campaign = await self.campaigns.get(gid, cid)
             if campaign is None or not await self.plan_allows("ai", gid, campaign, fail_open=False):
@@ -14010,6 +14017,8 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                     max_tokens=OUTPUT_FLOOR,  # (background calls never send less, #2596)
                     rules=(campaign.target_ruleset, campaign.fallback_ruleset),
                     progress=moved if card is not None or progress is not None else None,
+                    # (as the calendar spells them; the reader sends only the open ones, #5378)
+                    calendar=await self.memory.calendar_words(gid, cid),
                 )
             if card is not None and read.unread:  # (a stretch not read is said, never "no names")
                 card.note(after_session.not_read(read.unread))

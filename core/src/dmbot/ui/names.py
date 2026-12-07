@@ -1212,6 +1212,7 @@ def suggestion_text(
     counts: tuple[int, int] | None = None,  # (times heard, typed) when kept (#5133 3b): 3c's line
     singled: bool = False,  # a thing or a place the story singled out, with no name (#5173)
     rules_word: bool = False,  # a rules word the session used like a name (#5214 part 2a)
+    calendar_word: bool = False,  # a word of the campaign's calendar used like a name (#5378)
 ) -> str:
     # A name read from the DM's writing was read, not heard.
     verb = "written" if entity.source == BACKGROUND_SOURCE else "heard"
@@ -1277,6 +1278,8 @@ def suggestion_text(
     ask = f"\n{question}" if question else ""
     if rules_word:  # (why DMbot asks about a word it otherwise leaves out, the Expert's words)
         ask = f"\n{RULES_WORD_LINE}{ask}"
+    elif calendar_word:  # (#5221's words, only the noun changed: the ruling on #5378)
+        ask = f"\n{CALENDAR_WORD_LINE}{ask}"
     text = f"{head}{seen}{where}{around}{others}{read}{ask}{more}"
     if seen and len(text) > SUGGESTION_MAX:  # the scene is the part left out of a long card
         text = f"{head}{where}{around}{others}{read}{ask}{more}"
@@ -1287,6 +1290,9 @@ def suggestion_text(
 
 RULES_WORD_LINE = (
     "This is also a rules word. DMbot is asking because the session used it like a name."
+)
+CALENDAR_WORD_LINE = (
+    "This is also a calendar word. DMbot is asking because the session used it like a name."
 )
 # a question's text stays under this (Discord's limit, with the group line after)
 SUGGESTION_MAX = MESSAGE_MAX - 300
@@ -1862,6 +1868,12 @@ class SuggestionReview(_Menu):
             and name_reader.rules_word(
                 entity.name, entity.type, (campaign.target_ruleset, campaign.fallback_ruleset)
             ),
+            # (a name the reader found that is one of the campaign's calendar words: offered on the
+            # reader's word that the session used it like a name, #5378)
+            calendar_word=self.found is not None
+            and self.found.how in name_reader.WHYS
+            and not self.singled
+            and name_key(entity.name) in await memory.calendar_keys(campaign.guild_id, campaign.id),
         )
         if self.group is not None:  # say which group, so "Yes, that group" has a "that"
             inside = _and([f"**{_md(logic.shorten(m, 40))}**" for m in self.group.members[:5]])

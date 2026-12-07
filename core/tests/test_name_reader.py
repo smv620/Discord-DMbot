@@ -336,7 +336,10 @@ class TheBotStep(unittest.TestCase):
         return SimpleNamespace(
             name_pass_ai=client,
             memory=SimpleNamespace(
-                known_keys=keys, rejected_keys=keys, calendar_keys=AsyncMock(return_value=set())
+                known_keys=keys,
+                rejected_keys=keys,
+                calendar_keys=AsyncMock(return_value=set()),
+                calendar_words=AsyncMock(return_value=[]),
             ),
             campaigns=SimpleNamespace(get=get),
             plan_allows=allows,
