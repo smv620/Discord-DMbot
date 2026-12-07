@@ -126,6 +126,7 @@ from dmbot.web import (
     tokens,
     trait_offers,
     upload_notice,
+    visit_whens,
     wait_counts,
     wizard,
     wizard_check,
@@ -2537,6 +2538,21 @@ def create_app(
         session, _token = signed
         try:
             return {"answer": await route_lengths.queue_undo(db, session, ref, batch)}
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.post("/me/campaigns/{ref}/visit-when", status_code=202)
+    async def me_campaign_visit_when(ref: str, request: Request, signed: Signed) -> dict[str, str]:
+        """📅 Change when on a kept visit: `{"id", "choice", "day"}` (#5408); polled at the answers
+        route."""
+        session, _token = signed
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        try:
+            return {"answer": await visit_whens.queue_set(db, session, ref, body)}
         except RecapError as err:
             status, detail = relationship_refusals.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None

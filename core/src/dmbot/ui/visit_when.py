@@ -15,10 +15,8 @@ import discord
 from dmbot.memory import place_words, whereabouts
 from dmbot.memory import visit_when as vw
 from dmbot.memory.models import CONFIRMED, DM, MemoryRuleError, Relation
-from dmbot.timebot import named_times
-from dmbot.timebot import when_words as when_words_mod
+from dmbot.memory.visit_when import CANT_READ, day_from_text
 from dmbot.timebot.calendar import Calendar
-from dmbot.timebot.clock import day_of
 from dmbot.ui.dmbot_commands import (
     VIEW_TIMEOUT_S,
     _answer_first,
@@ -42,7 +40,6 @@ GONE_VISIT = "That visit isn't there any more. Open the name card again to see t
 DAY_LABEL = "A day…"
 LEARNED_LABEL = "When it came up"
 UNKNOWN_LABEL = "Not known"
-CANT_READ = "I couldn't read that. Try “Day 12” or a date from your calendar."
 
 
 def is_visit(relation: Relation, kind: str) -> bool:
@@ -58,13 +55,8 @@ def is_visit(relation: Relation, kind: str) -> bool:
 
 
 def named_choice(relation: Relation) -> str:
-    """The words of the "different" choice ("A different summer", "A different moon"), or "" when
-    the visit has no season or moon time in it (or the DM has already split it off)."""
-    named = named_times.NamedTime.from_json(relation.when_in)
-    if named is None or named.apart:
-        return ""
-    label = f"A different {named.time if named.cycle == 'season' else 'moon'}"
-    return label if len(label) <= 25 else "A different season"  # (a menu label's limit)
+    """The words of the "different" choice, or "" (see `vw.different_label`)."""
+    return vw.different_label(relation.when_in)
 
 
 def when_now(relation: Relation, calendar: Calendar | None) -> str:
@@ -87,23 +79,6 @@ def ask_text(mover: str, place: str, relation: Relation, calendar: Calendar | No
         "Pick the day it happened. “When it came up” is the day the table first heard of it. "
         "You can Undo."
     )
-
-
-def day_from_text(text: str, calendar: Calendar, learned: int | None) -> int | None:
-    """The game day the DM's box says: a bare number is "Day N", otherwise "Day 12", a date of the
-    campaign's calendar, or a count back ("two days ago"), read by code (`when_words`), never the
-    AI. None when it can't be read. A date after the table learned it is still returned: the
-    store refuses it in plain words (rule 3), so the DM learns why."""
-    words = " ".join(text.split())
-    if not words or not words.isprintable():
-        return None
-    if words.isdigit() and len(words) <= 5:
-        words = f"Day {words}"
-    for at in (learned, None):  # (a count back needs the learned time; a date said never does)
-        got = when_words_mod.read_when(words, at, calendar)
-        if got.earliest is not None:
-            return day_of(got.earliest)
-    return None
 
 
 def live_visit(relations: list[Relation], mover_id: str, kind: str) -> Relation | None:

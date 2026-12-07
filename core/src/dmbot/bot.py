@@ -575,6 +575,7 @@ from dmbot.timebot import clock as clock_game
 from dmbot.timebot import combat_phrases, durations, import_time, where_are_we
 from dmbot.timebot import phrases as clock_phrases
 from dmbot.timebot import suggest as time_suggest
+from dmbot.timebot.calendar import Calendar
 from dmbot.timebot.effects import EffectsSection, EffectStore
 from dmbot.timebot.store import ClockSection, ClockStore
 from dmbot.transcript import after_session_jobs as after_jobs
@@ -15732,6 +15733,23 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
 
         return now
 
+    def _calendar_of(self, guild_id: int) -> web_actions.CalendarFn:
+        """The campaign's calendar, for reading a date the DM typed on the website's 📅 Change when
+        (#5408): the same `clocks.calendar` Discord's screen reads. Day N when it can't be read, so
+        the box still takes "Day 12"."""
+
+        async def calendar(campaign_id: str) -> Calendar:
+            try:
+                if self.clocks is None:
+                    return Calendar()
+                found: Calendar = await self.clocks.calendar(guild_id, campaign_id)
+                return found
+            except Exception:
+                log.warning("Couldn't read the campaign's calendar for Change when", exc_info=True)
+                return Calendar()
+
+        return calendar
+
     def _import_clock_choice(self, guild_id: int) -> web_actions.ClockChoiceFn:
         """The website's answer to an import clock offer (#3199), applied the way Discord's two
         buttons do it: the offer is held for this answer (a second answer, from either place,
@@ -16599,6 +16617,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                                 actions=store,
                                 clock=self._import_clock_choice(guild.id),
                                 game_now=self._game_now(guild.id),
+                                calendar=self._calendar_of(guild.id),
                                 maps=self.map_store,
                                 uploads=MapUploads(
                                     self.maps_staging,

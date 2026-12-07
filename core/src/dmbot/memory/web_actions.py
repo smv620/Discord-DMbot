@@ -40,6 +40,7 @@ from dmbot.memory import thread_clues as clues_mod
 from dmbot.memory import threads as thread_model
 from dmbot.memory import time_limits as tl
 from dmbot.memory import unnamed as unnamed_mod
+from dmbot.memory import visit_when as visit_when_mod
 from dmbot.memory._changes import ALREADY_UNDONE, CLAIMS, MAP_PICTURE_GONE, Changes
 from dmbot.memory._changes import NOT_FOUND as STORE_NOT_FOUND
 from dmbot.memory.backstory_links import DONE, FULL, BackstoryLinks
@@ -87,6 +88,7 @@ from dmbot.memory.store import NAMES_NOT_SHOWN as NAMES_NOT_SHOWN_WORDS
 from dmbot.rules import homebrew, rule_sets, set_sync
 from dmbot.rules.house import HouseRuleError
 from dmbot.rules.web_updates import RuleTools
+from dmbot.timebot.calendar import Calendar
 
 if TYPE_CHECKING:
     from dmbot.maps.store import MapStore
@@ -188,6 +190,7 @@ MAP_ACTIONS = (
 # one line, or ↩ Undo of one of those (the text is its change number). Filed under no name.
 WORLD_ACTIONS = ("world-keep", "world-not", "world-undo", "world-bias")
 ROUTE_LENGTH_ACTIONS = ("route-length", "route-length-keep", "route-undo")  # (#4392)
+VISIT_WHEN_ACTION = "visit-when"  # 📅 Change when on a kept visit (#5408)
 ROAD_CONDITION_ACTIONS = ("road-condition", "road-condition-keep", "road-condition-show")  # (#4451)
 THREAD_STATE_ACTIONS = ("thread-state", "thread-check")  # a thread's state (#3696 slice 2a)
 THREAD_INVOLVE_ACTION = "thread-involve"  # who is involved in a thread (#3696 slice 2b)
@@ -863,6 +866,7 @@ async def apply(
     uploads: MapUploads | None = None,
     reads: Callable[[int], Awaitable[bool]] | None = None,
     game_now: GameNowFn | None = None,
+    calendar: CalendarFn | None = None,
     lore_pdfs: lore_pdfs_mod.LorePdfs | None = None,
     rules: RuleTools | None = None,
     heard: HeardFn | None = None,
@@ -907,6 +911,8 @@ async def apply(
         if actions is None and action.action == "route-undo":
             return _failed(FAILED)
         return await _route_length(memory, actions, guild_id, cid, action)
+    if action.action == VISIT_WHEN_ACTION:
+        return await _visit_when(memory, calendar, guild_id, cid, action)
     if action.action in ROAD_CONDITION_ACTIONS:
         return await _road_condition(memory, guild_id, cid, action)
     if action.action in WORLD_ACTIONS:
@@ -2130,6 +2136,72 @@ async def _route_length(
     return Outcome(batches=(batch,) if batch is not None else ())
 
 
+# 📅 Change when's refusals travel as short codes in the answer row (the sentence is never stored
+# in it): the answer read turns a code back into the store's own words (`visit_when_words`), so the
+# page never has its own copy. `after_<day>` carries the day the table heard about it.
+VISIT_WHEN_ERROR = "visit_when_"
+VISIT_WHEN_WORDS = {
+    "no_learned": visit_when_mod.NO_LEARNED_TIME,
+    "no_day": visit_when_mod.NO_SUCH_DAY,
+    "no_named": visit_when_mod.NO_NAMED_TIME,
+    "cant_read": visit_when_mod.CANT_READ,
+}
+_AFTER_HEAD, _, _AFTER_TAIL = visit_when_mod.AFTER_LEARNED.partition("{day}")
+
+
+def visit_when_words(error: str) -> str:
+    """The store's own sentence for a `visit_when_<code>` error, else "" (not one of these)."""
+    code = error.removeprefix(VISIT_WHEN_ERROR) if error.startswith(VISIT_WHEN_ERROR) else ""
+    if code.startswith("after_") and code[6:].isdigit():
+        return visit_when_mod.AFTER_LEARNED.format(day=int(code[6:]))
+    return VISIT_WHEN_WORDS.get(code, "")
+
+
+def _visit_when_code(message: str) -> str | None:
+    """Which refusal a store sentence is, as a code; None for any other."""
+    for code, words in VISIT_WHEN_WORDS.items():
+        if words == message:
+            return code
+    if message.startswith(_AFTER_HEAD) and message.endswith(_AFTER_TAIL):
+        day = message[len(_AFTER_HEAD) : len(message) - len(_AFTER_TAIL)]
+        if day.isdigit():
+            return f"after_{day}"
+    return None
+
+
+async def _visit_when(
+    memory: MemoryStore, calendar: CalendarFn | None, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """📅 Change when from the page (#5408), the one store call Discord's screen makes
+    (`set_visit_when`): `<visit id> day <the DM's words>`, `<visit id> learned`, `<visit id>
+    unknown` or `<visit id> apart`. The words are read here with the campaign's own calendar
+    (`day_from_text`, code, never the AI) against the visit's learned time. One change with one
+    Undo (Discord's); the page says where. A line that isn't a kept visit now is `gone`; every
+    other refusal of the store's rules is a code the answer read turns back into its words."""
+    visit_id, _, rest = a.text.partition(" ")
+    kind, _, words = rest.partition(" ")
+    if kind not in visit_when_mod.KINDS:  # (the door's shape check says so too)
+        return _failed(GONE)
+    day: int | None = None
+    if kind == visit_when_mod.DAY:
+        found = await memory.relation(guild_id, cid, visit_id)
+        if found is None:
+            return _failed(GONE)
+        cal = await calendar(cid) if calendar is not None else Calendar()
+        day = visit_when_mod.day_from_text(words, cal, found.learned_game_time)
+        if day is None:
+            return _failed(VISIT_WHEN_ERROR + "cant_read")
+    try:
+        choice = visit_when_mod.VisitWhen(kind, day)
+        done = await memory.set_visit_when(guild_id, cid, visit_id, choice, source=DM)
+    except MemoryRuleError as exc:  # (before ValueError: it is one)
+        code = _visit_when_code(str(exc))
+        return _failed(VISIT_WHEN_ERROR + code if code else GONE)
+    except ValueError:  # (a day the clock can't hold)
+        return _failed(VISIT_WHEN_ERROR + "no_day")
+    return Outcome(batches=(done.batch,) if done.batch is not None else ())
+
+
 async def _road_condition(memory: MemoryStore, guild_id: int, cid: str, a: Action) -> Outcome:
     """A road's or route place's condition from the page (#4451), the same store calls as
     Discord's 🚧 Condition, ✅ Condition is right and 🙈 / 👁️. `road-condition` is
@@ -2873,6 +2945,10 @@ ClockChoiceFn = Callable[[str, str, bool, int], Awaitable[None]]
 # The campaign's game clock now, in minutes (the group furthest ahead while the party is split),
 # or None with no clock: what a time limit's date is counted from (#4503). The bot's own function.
 GameNowFn = Callable[[str], Awaitable[int | None]]
+
+# The campaign's calendar (campaign id -> `Calendar`), to read a date in the DM's own words for
+# 📅 Change when (#5408). The bot's own function (the clocks hold it).
+CalendarFn = Callable[[str], Awaitable[Calendar]]
 
 # Asks Discord about one ID: None when Discord does not know it. A failed lookup raises, so it is
 # never read as "unknown" (and nothing is linked without the name having been shown).

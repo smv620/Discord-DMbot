@@ -950,6 +950,14 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
       const got = await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
       return { batch: typeof got.batch === "number" ? got.batch : null };
     },
+    // 📅 Change when on a kept visit (#5408): queued for the bot and waited for. A refusal comes back as an ApiError of kind "visit-when" with the store's own sentence.
+    changeVisitWhen: async (ref, change) => {
+      const base = `/me/campaigns/${encodeURIComponent(ref)}`;
+      const body = change.choice === "day" ? { id: change.id, choice: "day", day: change.day } : { id: change.id, choice: change.choice };
+      const queued = (await call("POST", `${base}/visit-when`, body)) as { answer: string };
+      if (!queued?.answer) throw new ApiError("server");
+      await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
+    },
     // A character's lineage and class (#3925): DM only; the door answers anyone else with nothing.
     nodeTraits: async (ref, node) =>
       ((await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/web/nodes/${encodeURIComponent(node)}/traits`)) as { traits: NodeTrait[] }).traits,
