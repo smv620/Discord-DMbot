@@ -22,6 +22,9 @@ export const picturesPage = {
     `${used} MB of ${limit} MB used · ${permanent} MB of ${permanentLimit} MB permanent`,
   sessionTag: (n: number): string => `Session ${n}`,
   privateTag: "Private to this campaign",
+  dmOnlyTag: "🔒 DM only",
+  dmOnlyHelp: "Only the game masters of this campaign can see this picture.",
+  fromUpload: (label: string) => `From ${label}`,
   permanentTag: "📌 Permanent",
   permanent: "Permanent",
   notPermanent: "Not permanent",
@@ -42,6 +45,7 @@ export const picturesPage = {
   working: "Working on it. This can take a minute.",
   // The wait for the bot (#3347): the stage, and what to do once it looks stuck.
   waitingStage: "Waiting for DMbot to pick it up.",
+  workingStage: "DMbot is working on it.",
   stuck: "DMbot hasn't finished this one. It may still go through. Reload the page in a few minutes to see where it stands before you try again.",
   notAllowed: "Only the DM can do that.",
 } as const;

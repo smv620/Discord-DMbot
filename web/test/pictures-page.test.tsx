@@ -5,7 +5,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type AccountApi, type PictureItem } from "../src/account/api";
+import { type AccountApi, type PictureActionLook, type PictureItem } from "../src/account/api";
+import { keepDmOnlyMarks } from "../src/account/api-campaign";
 import { mockApi } from "../src/account/mock";
 import Pictures, { WAITING_RECHECK_MS } from "../src/account/Pictures";
 import { picturesPage as w } from "../src/content/pictures-words";
@@ -120,7 +121,8 @@ describe("the Pictures page", () => {
     await screen.findByAltText("A storm over the ford");
     fireEvent.click(screen.getByRole("button", { name: w.showMore }));
     await waitFor(() => expect(alts()).toContain("A torn page from a diary"));
-    expect(alts()).toHaveLength(5);
+    // Six pictures in all for a DM: the DM-only one from a document is the oldest, so it is on this page too (#4761).
+    expect(alts()).toHaveLength(6);
   });
 
   it("a waiting answer shows Working on it under the tile, and the list is asked again", async () => {
@@ -144,7 +146,8 @@ describe("the Pictures page", () => {
     await screen.findByAltText("A map of the Brass Ford");
     fireEvent.input(screen.getByLabelText(/Search the descriptions/), { target: { value: "map" } });
     fireEvent.click(screen.getByRole("button", { name: w.search }));
-    await waitFor(() => expect(alts()).toEqual(["A map of the Brass Ford"]));
+    // "map" also finds the DM-only picture from a document: a DM sees it in the search too (#4761).
+    await waitFor(() => expect(alts()).toEqual(["A map of the Brass Ford", "A map from the Keep's handout"]));
     fireEvent.input(screen.getByLabelText(/Search the descriptions/), { target: { value: "zzz" } });
     fireEvent.click(screen.getByRole("button", { name: w.search }));
     expect(await screen.findByText(w.noMatch)).toBeTruthy();
@@ -361,5 +364,165 @@ describe("the recheck after a waiting answer (#3322)", () => {
     const atLeaving = api.pictures.mock.calls.length;
     await passTime(WAITING_RECHECK_MS);
     expect(api.pictures.mock.calls.length).toBe(atLeaving);
+  });
+});
+
+// A picture DMbot read out of an uploaded document (#4761): the mark, where it came from, no Make public or private, and never a player's.
+const DM_ONLY = "A map from the Keep's handout";
+// The DM-only picture is the oldest of six, so it is on the second page: press Show more until it shows.
+async function dmOnlyTile(): Promise<HTMLElement> {
+  render(<Pictures api={mockApi("table")} path={PATH} />);
+  for (let i = 0; i < 4; i++) {
+    await waitFor(() => expect(alts().length).toBeGreaterThan(0));
+    const img = Array.from(document.querySelectorAll("img")).find((x) => x.getAttribute("alt") === DM_ONLY);
+    if (img) return img.closest("li") as HTMLElement;
+    const before = document.querySelectorAll("img").length;
+    fireEvent.click(await screen.findByRole("button", { name: w.showMore }));
+    await waitFor(() => expect(document.querySelectorAll("img").length).toBeGreaterThan(before));
+  }
+  throw new Error("the DM-only picture never showed");
+}
+
+describe("DM-only pictures from documents", () => {
+  it("a DM only picture shows the mark and where it came from", async () => {
+    const tile = await dmOnlyTile();
+    expect(within(tile).getByText(w.dmOnlyTag, { exact: false })).toBeTruthy();
+    expect(within(tile).getByText(w.fromUpload("The Sunken Keep"))).toBeTruthy();
+    expect(within(tile).queryByText(w.privateTag)).toBeNull();
+  });
+
+  it("a DM only picture has no Make public and no Make private", async () => {
+    const tile = await dmOnlyTile();
+    expect(within(tile).queryByRole("button", { name: w.makePublic })).toBeNull();
+    expect(within(tile).queryByRole("button", { name: w.makePrivate })).toBeNull();
+  });
+
+  it("a picture without the field looks as before", async () => {
+    render(<Pictures api={mockApi("table")} path={PATH} />);
+    await screen.findByAltText("A map of the Brass Ford");
+    const tile = tileFor("A map of the Brass Ford");
+    expect(within(tile).getByRole("button", { name: w.makePrivate })).toBeTruthy();
+    expect(within(tile).queryByText(w.dmOnlyTag, { exact: false })).toBeNull();
+  });
+
+  it("the label is dropped when it is not plain text", () => {
+    const base: PictureItem = {
+      code: "pic-x", cursor: "1:1", at: 1, sessionNumber: null, poster: "DMbot", description: "A map", previewUrl: "/p.webp",
+      permanent: false, isPublic: false, mine: false, dmOnly: true,
+    };
+    expect(keepDmOnlyMarks({ ...base, uploadLabel: "<b>The Keep</b>" }).uploadLabel).toBeUndefined();
+    expect(keepDmOnlyMarks({ ...base, uploadLabel: "" }).uploadLabel).toBeUndefined();
+    expect(keepDmOnlyMarks({ ...base, uploadLabel: "The Keep" }).uploadLabel).toBe("The Keep");
+    expect(keepDmOnlyMarks({ ...base, dmOnly: "yes" as unknown as boolean }).dmOnly).toBeUndefined();
+  });
+
+  it("a player's view never lists a DM only picture", async () => {
+    render(<Pictures api={mockApi("table")} path={PLAYER_PATH} />);
+    await waitFor(() => expect(alts().length).toBeGreaterThan(0));
+    expect(alts()).not.toContain(DM_ONLY);
+  });
+});
+
+describe("following a waiting action by its id (#3355, route 6)", () => {
+  const tile = (): PictureItem => ({
+    code: "pic-1",
+    cursor: "1791004000:1",
+    at: 1791004000,
+    sessionNumber: 2,
+    poster: "Mira",
+    description: "A map of the Brass Ford",
+    previewUrl: "/pictures/preview-1.webp",
+    permanent: false,
+    isPublic: true,
+    mine: true,
+  });
+  // The list never shows the change, so only the action's own look can end the wait.
+  function followApi(looks: Partial<PictureActionLook>[]) {
+    let at = 0;
+    const pictures = vi.fn(async () => ({ pictures: [tile()], more: false, isDm: true, usage: null, sessions: [2], posters: ["Mira"] }));
+    const pictureAction = vi.fn(async () => ({ state: "waiting" as const, note: "", id: "act-1" }));
+    const pictureActionLook = vi.fn(async () => {
+      const now = Math.floor(Date.now() / 1000);
+      const look = looks[Math.min(at++, looks.length - 1)] ?? {};
+      return { id: "act-1", action: "make-private", state: "working", stage: "working", note: "", startedAt: now - 30, updatedAt: now - 10, serverNow: now, stalled: false, ...look } as PictureActionLook;
+    });
+    return { pictures, pictureAction, pictureActionLook } as unknown as AccountApi & { pictureActionLook: ReturnType<typeof vi.fn> };
+  }
+  async function passTime(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  async function press(api: AccountApi) {
+    render(<Pictures api={api} path={PATH} />);
+    await screen.findByAltText("A map of the Brass Ford");
+    vi.useFakeTimers();
+    fireEvent.click(within(tileFor("A map of the Brass Ford")).getByRole("button", { name: w.makePrivate }));
+    await passTime(0);
+  }
+
+  it("asks how the action stands and says DMbot is working on it when the bot has taken it", async () => {
+    const api = followApi([{ state: "working" }]);
+    await press(api);
+    expect(api.pictureActionLook).toHaveBeenCalledWith("100.cmp1", "act-1");
+    expect(within(tileFor("A map of the Brass Ford")).getByText(w.workingStage)).toBeTruthy();
+    expect(within(tileFor("A map of the Brass Ford")).getByText(/Running for/)).toBeTruthy();
+  });
+
+  it("says waiting while the bot has not taken it", async () => {
+    const api = followApi([{ state: "waiting", stage: "waiting" }]);
+    await press(api);
+    expect(within(tileFor("A map of the Brass Ford")).getByText(w.waitingStage)).toBeTruthy();
+    expect(within(tileFor("A map of the Brass Ford")).queryByText(w.workingStage)).toBeNull();
+  });
+
+  it("says it is stuck, with what to do, when the server calls it stalled", async () => {
+    const api = followApi([{ state: "working", stalled: true }]);
+    await press(api);
+    expect(within(tileFor("A map of the Brass Ford")).getByText(w.stuck)).toBeTruthy();
+  });
+
+  it("a refused action ends the wait and shows the refusal's own words", async () => {
+    const api = followApi([{ state: "refused", note: "Only the person who posted it or a DM can do that." }]);
+    await press(api);
+    expect(await screen.findByText("Only the person who posted it or a DM can do that.")).toBeTruthy();
+    expect(within(tileFor("A map of the Brass Ford")).queryByText(w.waitingStage)).toBeNull();
+    expect(within(tileFor("A map of the Brass Ford")).queryByText(w.workingStage)).toBeNull();
+  });
+
+  it("a failed action with no words says the page's own failure line", async () => {
+    const api = followApi([{ state: "failed", note: "" }]);
+    await press(api);
+    expect(await screen.findByText(w.actionFailed)).toBeTruthy();
+  });
+
+  it("a done action ends the wait and reads the list again", async () => {
+    const api = followApi([{ state: "done" }]);
+    await press(api);
+    const reads = (api.pictures as unknown as ReturnType<typeof vi.fn>).mock.calls.length;
+    expect(reads).toBeGreaterThanOrEqual(3); // the first read, the one after the press, and the one after "done"
+    expect(within(tileFor("A map of the Brass Ford")).queryByText(w.workingStage)).toBeNull();
+  });
+
+  it("a look that worked and then fails goes back to the page's own wait", async () => {
+    const api = followApi([{ state: "working" }]);
+    await press(api);
+    expect(within(tileFor("A map of the Brass Ford")).getByText(w.workingStage)).toBeTruthy();
+    (api.pictureActionLook as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("down"));
+    await passTime(WAITING_RECHECK_MS);
+    expect(within(tileFor("A map of the Brass Ford")).queryByText(w.workingStage)).toBeNull();
+    expect(within(tileFor("A map of the Brass Ford")).getByText(w.waitingStage)).toBeTruthy();
+  });
+
+  it("a look that fails changes nothing: the wait stays and the list read goes on", async () => {
+    const api = followApi([{ state: "working" }]);
+    (api.pictureActionLook as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("down"));
+    await press(api);
+    expect(within(tileFor("A map of the Brass Ford")).getByText(w.waitingStage)).toBeTruthy();
+    await passTime(WAITING_RECHECK_MS);
+    expect(within(tileFor("A map of the Brass Ford")).getByText(w.waitingStage)).toBeTruthy();
   });
 });

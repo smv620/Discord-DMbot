@@ -9,7 +9,9 @@ file are untrusted and fully checked before anything is written.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
+import traceback
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -21,8 +23,10 @@ from psycopg.types.json import Jsonb
 from dmbot import lineage
 from dmbot.campaigns.models import CampaignError
 from dmbot.db import Conn
+from dmbot.maps import weather_note
 from dmbot.memory import (
     beliefs,
+    biases,
     evidence,
     map_facts,
     notify,
@@ -50,6 +54,7 @@ from dmbot.memory._changes import (
     IMPRESSIONS,
     KNOWERS,
     MAP_FACTS,
+    PARTY_SPANS,
     PERSPECTIVES,
     PREDICATES,
     RELATIONS,
@@ -57,9 +62,11 @@ from dmbot.memory._changes import (
     SHEETS,
     STATES,
     STORY_LANGUAGES,
+    THREAD_GUESSES,
     THREAD_PARTS,
     TOLD,
     TYPES,
+    WEATHER_NOTES,
     Table,
     row_of,
     scoped_select,
@@ -96,10 +103,14 @@ from dmbot.memory.models import (
     SOURCES,
     STORY_LANGUAGE_MAX,
     THREAD_STATES,
+    THREAD_TYPES,
+    WHEN_FROMS,
+    WHEN_WORDS_MAX,
     is_id,
     lookup_key,
     name_key,
     new_id,
+    when_fits,
 )
 from dmbot.memory.ontology import (
     ACTIVE,
@@ -116,6 +127,7 @@ from dmbot.memory.ontology import (
 )
 from dmbot.memory.sounds import sound_codes
 from dmbot.memory.voice import split_effect_note
+from dmbot.timebot.named_times import NamedTime
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +143,7 @@ _TAGS: dict[str, Table] = {
     "story_language": STORY_LANGUAGES,  # a character's languages from the story (#4229)
     "culture": CULTURES,  # the campaign's named cultures (#4257 slice 3b), before their rows
     "thread_part": THREAD_PARTS,  # a story thread's parts (#4471), after its entries
+    "party_span": PARTY_SPANS,  # who was in the party when (#4537), after its characters
     "state": STATES,
     "claim": CLAIMS,
     "alias": ALIASES,
@@ -138,12 +151,14 @@ _TAGS: dict[str, Table] = {
     # a place's land, climate and who rules it (#4256), after the connections since a road's
     # condition names one (#4258)
     "map_fact": MAP_FACTS,
+    "weather_note": WEATHER_NOTES,  # the weather noted for a place (#4748), after its climate
     "perspective": PERSPECTIVES,  # who holds beliefs (#2409)
     "alias_knower": ALIAS_KNOWERS,  # which characters know an other name (#2935)
     "knower": KNOWERS,  # which characters know each statement (#2995)
     "told": TOLD,  # which character was told an other name is an entry (#3089)
     "belief": BELIEFS,
     "evidence": EVIDENCE,  # what a connection or belief stands on (#2662)
+    "thread_guess": THREAD_GUESSES,  # which mystery a table's guess is about (#4655), after both
     "impression": IMPRESSIONS,
     "attitude": ATTITUDES,
     "correction": CORRECTIONS,
@@ -181,6 +196,9 @@ _TEXT_LIMITS = {
     "players_text": PLAYERS_TEXT_MAX,  # the players' line for an entry (#2967)
     "decided": 60,  # how a pronoun was settled (#2790): fixed words and a number
     "length_words": route_length.WORDS_MAX,  # a route's stated length, its own words (#4255)
+    # when a fact happened, in the story's words, and the reader's (#5362)
+    "when_words": WHEN_WORDS_MAX,
+    "when_said": WHEN_WORDS_MAX,
 }
 _CHOICES: dict[str, Sequence[str]] = {
     "status": (
@@ -191,11 +209,15 @@ _CHOICES: dict[str, Sequence[str]] = {
         "resolved",
         *CLAIM_STATUSES,
         *BELIEF_STATUSES,
+        "read",  # (a bias DMbot read, waiting in World notes, #4229; each table's CHECK holds it)
     ),
     "how": HOWS,
     "knows_how": KNOWS_HOWS,
     "route_state": route_words.STATES,  # (a route's state, #4173 slice 6d)
+    "toward_lineage": tuple(place_peoples.LINEAGES),  # (a bias toward a lineage, #4229 slice 4)
     "end_reason": (*END_REASONS, whereabouts.MOVED),  # (a move, #4173 slice 5)
+    "hand_over": ("", *END_REASONS),  # (a kept hand-over, #4170; "" for any other)
+    "when_from": WHEN_FROMS,  # (who said when a fact happened, #5362; "" for none)
     "place_level": place_levels.LEVELS,
     "place_level_from": place_levels.FROM,
     "form": place_levels.FORMS,  # a place's form (#4173 slice 6a)
@@ -216,16 +238,17 @@ _IDS = {"id", "entity_id", "fact_id", "merged_into", "used_by", "subject_id", "o
         "character_id",
         "relation_id", "other_id", "from_set", "viewer_id", "holder_id", "toward_id",
         "perspective_id", "manipulated_by", "unnamed_anchor", "alias_id",
-        "via_alias_id", "derived_from", "subject_picked", "object_picked"}  # fmt: skip
+        "via_alias_id", "derived_from", "subject_picked", "object_picked",
+        "toward_culture_id"}  # fmt: skip
 _INTS = {"played_by", "speaker_id", "session_started_at", "decided_at", "created_at",
          "from_session_at", "to_session_at", "from_game_time", "to_game_time",
          "game_time", "max_per_subject", "closed_at", "session_at", "recorded_at",
-         "seq"}  # fmt: skip
+         "seq", "when_earliest", "when_latest", "learned_game_time"}  # fmt: skip
 _VERSIONS = {"version", "definition_version"}  # from 1 up (#1189)
 _LISTS = {"examples", "subject_types", "object_types", "conflicts_with", "sound_codes",
           "mention_ids", "covers", "not_this", "synonyms", "evidence_ids", "hidden_by"}  # fmt: skip
 _NULLABLE = {
-    "role", "edition", "played_by", "merged_into", "used_by", "other_id", "entity_id",
+    "role", "edition", "described", "played_by", "merged_into", "used_by", "other_id", "entity_id",
     "replaced_by", "parent", "from_session_at", "to_session_at", "from_game_time",
     "to_game_time", "game_time", "max_per_subject", "closed_at", "unique_item", "fact_id",
     "session_started_at", "decided_at", "said_as", "from_set", "session_at", "manipulated_by",
@@ -236,6 +259,8 @@ _NULLABLE = {
     "setting_from",  # (who made it the campaign's setting, #4173 slice 2b)
     "both_ways",  # (the DM's direction, #4154: None is the kind's default)
     "length_words", "length_amount", "length_unit", "length_from",  # (a route's length, #4255)
+    "toward_id", "toward_lineage", "toward_culture_id",  # (an attitude's one target, #4229)
+    "when_earliest", "when_latest", "learned_game_time",  # (not known: None, #5362)
 }  # fmt: skip
 
 
@@ -254,12 +279,29 @@ def _length_whole(r: Mapping[str, Any], *, on_a_route: bool) -> bool:
     )
 
 
+def _when_whole(r: Mapping[str, Any]) -> bool:
+    """A fact's times in a file (#5362) as the database holds them: a span that does not end
+    before it starts, and nothing happened after it was learned (fact_times.md, rule 3). A damaged
+    one refuses the file, as the database's own check would. (Each value's shape is `_valid`'s.)"""
+    earliest, latest, learned = (
+        r.get("when_earliest"),
+        r.get("when_latest"),
+        r.get("learned_game_time"),
+    )
+    numbers = [n for n in (earliest, latest, learned) if n is not None]
+    if not all(isinstance(n, int) and not isinstance(n, bool) for n in numbers):
+        return True  # (not numbers: `_valid` refuses the file for its column)
+    return when_fits(earliest, latest, learned)
+
+
 def _valid(column: str, value: object) -> bool:
     """Is a value from an untrusted backup file the right shape for its column?"""
     if value is None:
         return column in _NULLABLE
     if column in _IDS:
         return is_id(value)
+    if column == "hand_over_from":  # (who a kept hand-over came from, #4170; "" for none)
+        return value == "" or is_id(value)
     if column in _VERSIONS:
         return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 10_000
     if column == "played_by":
@@ -284,12 +326,17 @@ def _valid(column: str, value: object) -> bool:
             and len(value) <= LIST_MAX
             and all(isinstance(v, str) and 0 < len(v) <= LINE_REF_MAX for v in value)
         )
-    if column == "speaker_ids":  # Discord ids
+    if column == "speaker_ids":  # Discord ids, or a negative placeholder for a speaker with no
+        # Discord account (an import's, #3690): the bot writes those itself, so its own file must
+        # pass (#4858, where every claim of an imported session refused the restore)
         return (
             isinstance(value, list)
             and len(value) <= LIST_MAX
             and all(
-                isinstance(v, int) and not isinstance(v, bool) and 0 < v <= INT64_MAX for v in value
+                isinstance(v, int)
+                and not isinstance(v, bool)
+                and (0 < v <= INT64_MAX or -INT64_MAX <= v < 0)
+                for v in value
             )
         )
     if column in (
@@ -312,8 +359,15 @@ def _valid(column: str, value: object) -> bool:
         "setting",
         "srd",
         "length_approx",  # (a route's length said "about", #4255)
+        "when_seen",  # (the table saw it happen, #5362)
     ):
         return isinstance(value, bool)
+    if column == "when_in":  # where a time sits in a season or a moon (#5362): read back whole
+        return isinstance(value, str) and (
+            value == "" or (len(value) <= WHEN_WORDS_MAX and NamedTime.from_json(value) is not None)
+        )
+    if column == "described":  # the story's words for a thing with no name (None: a name, #5173)
+        return isinstance(value, str) and 0 < len(value) <= NAME_MAX
     if column == "length_amount":  # a route's stated length (#4255)
         return (
             isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 10_000
@@ -415,6 +469,15 @@ class MemorySection:
             # connections, as the migration did (a belief the file has is left as it is)
             await beliefs.backfill(conn, guild_id, campaign_id)
         except (pg_errors.IntegrityError, pg_errors.DataError) as exc:
+            # The file passed its checks and the database still refused a row: say which table and
+            # rule (names only, never a value: #4858, where "damaged" hid it)
+            where = getattr(exc, "diag", None)
+            log.warning(
+                "Backup memory restore: the database refused a row (%s, table %s, rule %s)",
+                type(exc).__name__,
+                getattr(where, "table_name", None),
+                getattr(where, "constraint_name", None),
+            )
             raise CampaignError(DAMAGED) from exc
         await bump_version(conn, guild_id, campaign_id)
 
@@ -510,7 +573,92 @@ def _expand_default_stamp(rows: list[Any]) -> list[Any]:
     return out
 
 
+def damaged_tags(rows: list[Any]) -> list[str]:
+    """Which table's rows a damaged memory section breaks on, found by leaving each table out in
+    turn: the tags whose absence makes the rest pass (a table whose rows are refused, or whose
+    absence the rest does not mind). The tags only, never a row or a value (#4858: "bad campaign
+    memory entry" alone says nothing about which of ~30 checks refused it)."""
+    out: list[str] = []
+    for tag in _TAGS:
+        rest = [r for r in rows if not (isinstance(r, dict) and r.get("table") == tag)]
+        if len(rest) == len(rows):
+            continue
+        try:
+            # (a copy: a pass fills in and tidies rows in place, which would hide the next pass's
+            # refusal and make a table look guilty that is not)
+            _check_rows(copy.deepcopy(rest))
+        except CampaignError:
+            continue
+        out.append(tag)
+    return out
+
+
+_OWN_CHECKS = (
+    SHEETS, EVIDENCE, MAP_FACTS, CULTURES, THREAD_PARTS, WEATHER_NOTES, PARTY_SPANS,
+    THREAD_GUESSES, KNOWERS,
+)  # fmt: skip
+
+
+def refusing_columns(rows: list[Any]) -> list[str]:
+    """Every `table.column` whose value a row of the file breaks, in one pass (#4858: one rule per
+    deploy was too slow). Names only, never a value. A table with the wrong set of columns or a bad
+    lineage stamp is named `table.*`; a row that is not a row of a known table is `?`. Rules that
+    compare rows with each other have no column: `damaged_tags` names those tables."""
+    out: list[str] = []
+
+    def add(name: str) -> None:
+        if name not in out:
+            out.append(name)
+
+    try:
+        rows = _expand_default_stamp(rows)
+        rows = _with_definition_fields(_gods_are_npcs(_from_before_kinds(_unnamed_names(rows))))
+    except Exception:  # (a file too odd to prepare is named below, row by row)
+        pass
+    for raw in rows:
+        if not isinstance(raw, dict) or raw.get("table") not in _TAGS:
+            add("?")
+            continue
+        table = _TAGS[raw["table"]]
+        if set(raw) - {"made_by"} != {"table", *table.columns}:
+            add(f"{table.name}.*")
+            continue
+        if not lineage.valid(raw.get("made_by")):
+            add(f"{table.name}.made_by")
+        if table in _OWN_CHECKS:  # (their columns mean other things: `damaged_tags` names them)
+            continue
+        for c in table.columns:
+            try:
+                bad = c != "reading" and not _valid(c, raw[c])
+            except Exception:
+                bad = True
+            if bad:
+                add(f"{table.name}.{c}")
+    return out
+
+
 def _checked_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
+    """`_check_rows`, and when it refuses the file, the log says which columns and tables it breaks
+    on (names only, #4858) before the refusal goes on."""
+    try:
+        return _check_rows(rows)
+    except CampaignError as exc:
+        try:
+            # where the refusal was raised (function and line of the check, never a value)
+            site = traceback.extract_tb(exc.__traceback__)[-1]
+            log.warning(
+                "Backup memory check refused the file: columns %s; tables %s; raised in %s line %d",
+                ", ".join(refusing_columns(copy.deepcopy(rows))) or "none by column",
+                ", ".join(damaged_tags(copy.deepcopy(rows))) or "none alone",
+                site.name,
+                site.lineno,
+            )
+        except Exception:  # (a diagnosis never changes the refusal)
+            log.warning("Backup memory check refused the file")
+        raise
+
+
+def _check_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
     """A backup's memory rows, every value checked, grouped by table tag. Untrusted:
     raises CampaignError(DAMAGED) on anything out of shape.
 
@@ -561,6 +709,16 @@ def _checked_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
             )
         ):
             raise CampaignError(DAMAGED)
+        # and nothing happened after it was learned, nor ends before it starts (#5362, rule 3), as
+        # the database says
+        if table is RELATIONS and not _when_whole(raw):
+            raise CampaignError(DAMAGED)
+        # and a kept hand-over is whole, on an owns or carries only (#4170), as the database says
+        if table is RELATIONS and (
+            bool(raw.get("hand_over")) != bool(raw.get("hand_over_from"))
+            or (raw.get("hand_over") and raw.get("predicate") not in ("owns", "carries"))
+        ):
+            raise CampaignError(DAMAGED)
         if table is SHEETS:
             raw = _checked_sheet(raw)
         elif table is EVIDENCE:
@@ -572,10 +730,45 @@ def _checked_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
             _check_culture(raw)
         elif table is THREAD_PARTS:
             _check_thread_part(raw)  # (its own words for `kind`, `state`, `status` and `source`)
+        elif table is WEATHER_NOTES:  # (ids, two fixed words and a time, #4748)
+            if not (
+                all(is_id(raw[c]) for c in ("id", "place_id", "climate_id"))
+                and isinstance(raw["kind"], str)
+                and isinstance(raw["climate"], str)
+                and raw["kind"] in weather_note.KINDS
+                and raw["climate"] in weather_note.CLIMATE_SAID
+                and _valid("created_at", raw["created_at"])
+            ):
+                raise CampaignError(DAMAGED)
+        elif table is PARTY_SPANS:  # (ids, times and two fixed words, #4537)
+            if not (
+                all(is_id(raw[c]) for c in ("id", "entity_id"))
+                and all(
+                    raw[c] is None
+                    or (isinstance(raw[c], int) and not isinstance(raw[c], bool)
+                        and 0 <= raw[c] <= INT64_MAX)
+                    for c in ("to_at", "from_minute", "to_minute")
+                )
+                and isinstance(raw["from_at"], int) and not isinstance(raw["from_at"], bool)
+                and 0 <= raw["from_at"] <= INT64_MAX
+                and raw["ended"] in (None, "left", "retired", "died", "away")
+                and (raw["to_at"] is None) == (raw["ended"] is None)
+                and (raw["to_at"] is None or raw["to_at"] >= raw["from_at"])
+                and (raw["to_minute"] is None or raw["to_at"] is not None)
+                and raw["source"] in ("dm", "start")
+                and _valid("created_at", raw["created_at"])
+            ):  # fmt: skip
+                raise CampaignError(DAMAGED)
+        elif table is THREAD_GUESSES:  # (ids and a time only)
+            if not (
+                all(is_id(raw[c]) for c in ("id", "thread_id", "belief_id"))
+                and _valid("created_at", raw["created_at"])
+            ):
+                raise CampaignError(DAMAGED)
         elif table is KNOWERS:  # four statement columns, exactly one set (`_check_knowers`)
             if not all(
                 raw[c] is None or is_id(raw[c])
-                for c in ("about_entity_id", "state_id", "relation_id", "alias_id")
+                for c in ("about_entity_id", "state_id", "relation_id", "alias_id", "backstory_of")
             ) or not all(
                 _valid(c, raw[c])
                 for c in ("id", "perspective_id", "created_at", "confidence", "hidden_by")
@@ -595,7 +788,7 @@ def _checked_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
             or any(len(e) > EVIDENCE_ID_MAX for e in raw["evidence_ids"])
         ):
             raise CampaignError(DAMAGED)
-        if table is PERSPECTIVES and (raw["kind"] in ("truth", "party")) != (
+        if table is PERSPECTIVES and (raw["kind"] in ("truth", "party", "everyone")) != (
             raw["entity_id"] is None
         ):
             raise CampaignError(DAMAGED)  # only a character's perspective points at an entry
@@ -606,6 +799,7 @@ def _checked_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
         by_tag[raw["table"]].append(raw)
     _tidy_evidence(by_tag)
     _check_terms(by_tag)
+    _check_placed_readings(by_tag)
     # A sheet belongs to the player playing the character, as everywhere else (#723).
     # One left from another player, or on an entry with no player (an undone merge), is
     # shown nowhere: dropped, not a reason to refuse the backup. One for an entry not in
@@ -655,12 +849,28 @@ def _checked_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
                     "added_at": 0,
                 }
             )  # fmt: skip
+    _check_thread_guesses(by_tag)  # which mystery a guess is about (#4655)
+    # The weather already noted (#4748): one for a place or a climate row the file doesn't hold is
+    # dropped, never a reason to refuse it (the note may only come once more).
+    facts = {r["id"] for r in by_tag["map_fact"]}
+    entries = {r["id"] for r in by_tag["entity"]}
+    seen: set[tuple[str, str]] = set()
+    noted = []
+    for w in by_tag["weather_note"]:
+        key = (w["place_id"], w["kind"])
+        if w["place_id"] in entries and w["climate_id"] in facts and key not in seen:
+            seen.add(key)
+            noted.append(w)
+    by_tag["weather_note"] = noted
     # A row asleep waits for entries of this campaign: a name in the mark that is not an entry of
-    # the file is dropped from it (a row left with none is awake), never a reason to refuse.
+    # the file is dropped from it (a row left with none is awake), never a reason to refuse. A
+    # who-knows row may also be marked with its own statement (a character who had left the party
+    # when it was hidden, #4537 §6): that mark is kept.
     entry_ids = {r["id"] for r in by_tag["entity"]}
     for tag in ("knower", "belief"):
         for row in by_tag[tag]:
-            row["hidden_by"] = [h for h in row["hidden_by"] if h in entry_ids]
+            own = {row.get(c) for c in ("about_entity_id", "state_id", "relation_id", "alias_id")}
+            row["hidden_by"] = [h for h in row["hidden_by"] if h in entry_ids or h in own]
     entities = {r["id"]: r for r in by_tag["entity"]}
     if any(r["entity_id"] not in entities for r in by_tag["sheet"]):
         raise CampaignError(DAMAGED)
@@ -670,12 +880,30 @@ def _checked_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
     return by_tag
 
 
+def _check_thread_guesses(by_tag: dict[str, list[dict[str, Any]]]) -> None:
+    """Which mystery a table's guess is about (#4655): a row names a story thread and a belief
+    the file holds, one row for each belief, or the file is damaged (the database would refuse it
+    mid-restore otherwise)."""
+    entries = {r["id"]: r for r in by_tag["entity"]}
+    held = {r["id"] for r in by_tag["belief"]}
+    beliefs = [g["belief_id"] for g in by_tag["thread_guess"]]
+    if len(beliefs) != len(set(beliefs)) or any(
+        g["thread_id"] not in entries or g["belief_id"] not in held for g in by_tag["thread_guess"]
+    ):
+        raise CampaignError(DAMAGED)
+    # (one on an entry the DM has since made something other than a story thread is history, and
+    # dropped: a backup must always be loadable)
+    by_tag["thread_guess"] = [
+        g for g in by_tag["thread_guess"] if entries[g["thread_id"]]["type"] in THREAD_TYPES
+    ]
+
+
 def _check_knowers(
     by_tag: dict[str, list[dict[str, Any]]], views: dict[str, dict[str, Any]]
 ) -> None:
     """Every `memory_knowers` row names one statement in the file and a character's point of
-    view in the file (#2995). A backup must hold the whole list or none of it, so damage refuses
-    the file."""
+    view in the file (#2995), or the campaign's "everyone" view (common knowledge, #4537). A
+    backup must hold the whole list or none of it, so damage refuses the file."""
     held = {
         "about_entity_id": {r["id"] for r in by_tag["entity"]},
         "state_id": {r["id"] for r in by_tag["state"]},
@@ -687,7 +915,11 @@ def _check_knowers(
         if len(named) != 1 or k[named[0]] not in held[named[0]]:
             raise CampaignError(DAMAGED)
         view = views.get(k["perspective_id"])
-        if view is None or view["kind"] not in ("pc", "npc"):
+        # (a character's point of view, or common knowledge's, #4537: carried like the others)
+        if view is None or view["kind"] not in ("pc", "npc", "everyone"):
+            raise CampaignError(DAMAGED)
+        # (whose backstory it came from, #4795: a character in the file, or none)
+        if k.get("backstory_of") is not None and k["backstory_of"] not in held["about_entity_id"]:
             raise CampaignError(DAMAGED)
 
 
@@ -741,6 +973,7 @@ def _with_definition_fields(rows: list[Any]) -> list[Any]:
                 "length_approx": False,
                 "length_from": None,
                 "players_text": None,  # from before the players' line (#2967)
+                "described": None,  # from before #5173: every entry's name was a name
                 **raw,
             }
             if "setting_from" not in raw:  # (from before #4173 slice 2b: a setting was the DM's)
@@ -756,19 +989,28 @@ def _with_definition_fields(rows: list[Any]) -> list[Any]:
                 **raw,
             }
         elif isinstance(raw, dict) and raw.get("table") == "knower":
-            raw = {"hidden_by": [], **raw}  # from before a hide could put a row to sleep (#3082)
+            # from before a hide could put a row to sleep (#3082) and before a backstory's rows were
+            # marked (#4795: unmarked, as the migration leaves a row it can't trace)
+            raw = {"hidden_by": [], "backstory_of": None, **raw}
         elif isinstance(raw, dict) and raw.get("table") == "claim":
             raw = {
                 "reading": None,
                 "subject_picked": None,
                 "object_picked": None,
+                "when_said": "",  # (from before #5362: the reader gave no time)
+                "when_seen": False,
                 **raw,
             }  # (older files)
         elif isinstance(raw, dict) and raw.get("table") == "alias":
             raw = {"said_as": None, **raw}  # from before the narrator's spelling (#1419)
+        elif isinstance(raw, dict) and raw.get("table") == "attitude":
+            # (from before #4229 slice 4: every attitude was the DM's, toward an entry)
+            raw = {"toward_lineage": None, "toward_culture_id": None, "status": "confirmed", **raw}
         elif isinstance(raw, dict) and raw.get("table") == "map_fact":
-            # (from before named cultures, #4257 slice 3b, and road conditions, #4258)
-            raw = {"culture_id": None, "relation_id": None, **raw}
+            # (from before named cultures, #4257 slice 3b, and road conditions, #4258). The map a
+            # row rests on (#4259) is never restored: maps are not in a backup yet (OWED_TO_BACKUP),
+            # so the row comes back as the DM's or the text's, as when a map is dropped for room.
+            raw = {"culture_id": None, "relation_id": None, **raw, "map_id": None}
         elif isinstance(raw, dict) and raw.get("table") == "predicate":
             raw = {**_NEW_PREDICATE_FIELDS, **raw}
             if raw.get("key") in core_predicates:
@@ -802,6 +1044,15 @@ def _with_definition_fields(rows: list[Any]) -> list[Any]:
                 "length_unit": None,
                 "length_approx": False,
                 "length_from": None,
+                "hand_over": "",  # from before #4170: a kept hand-over didn't say how
+                "hand_over_from": "",
+                # from before #5362: no fact kept when it happened or was learned
+                "when_words": "",
+                "when_earliest": None,
+                "when_latest": None,
+                "when_from": "",
+                "when_in": "",
+                "learned_game_time": None,
                 **raw,
                 "definition_version": version,
             }
@@ -1353,6 +1604,15 @@ def _check_story_languages(rows: Sequence[Mapping[str, Any]], characters: set[st
         seen.add(key)
 
 
+def _check_placed_readings(by_tag: dict[str, list[dict[str, Any]]]) -> None:
+    """A placed reading (#4663) names the connection it was placed on, and the file holds it: a
+    file can't pass a reading off as answered with nothing it became."""
+    held = {str(r["id"]) for r in by_tag["relation"]}
+    for c in by_tag["claim"]:
+        if c["reading"] is not None and c["status"] == "confirmed" and c["fact_id"] not in held:
+            raise CampaignError(DAMAGED)
+
+
 def _check_claim(row: Mapping[str, Any]) -> None:
     """A claim in a file: a status a claim can have, a fact only when it was confirmed, and
     never a plan that someone says is waiting for the DM (a plan is never asked)."""
@@ -1360,31 +1620,54 @@ def _check_claim(row: Mapping[str, Any]) -> None:
         raise CampaignError(DAMAGED)
     if not _reading_ok(row["reading"]):
         raise CampaignError(DAMAGED)
-    if row["reading"] is not None and row["status"] == "confirmed":
-        raise CampaignError(DAMAGED)  # a reading is placed as a belief, never kept as a fact
+    if row["reading"] is not None and row["status"] == "confirmed" and row["fact_id"] is None:
+        # A reading is placed as a belief, never kept as a fact: the DM's place answers it as
+        # "confirmed" with the connection it became (`fact_id`, which `_check_placed_readings`
+        # finds in the file). Before #4663 every placed reading was refused here, so a campaign
+        # whose DM had placed one could not be restored.
+        raise CampaignError(DAMAGED)
     if row["fact_id"] is not None and row["status"] != "confirmed":
         raise CampaignError(DAMAGED)
     if row["status"] == "proposed" and row["how"] == "plan":
         raise CampaignError(DAMAGED)
 
 
-def _check_standing(by_tag: dict[str, list[dict[str, Any]]]) -> None:
+def _check_standing(onto: Ontology, by_tag: dict[str, list[dict[str, Any]]]) -> None:
     """Impressions and attitudes link entries in the file, between the kinds the screen allows,
     and only one of a pair is current (the database enforces the last; a damaged file must not
     reach it). Dates are checked by `_valid`."""
     kinds = {r["id"]: r["type"] for r in by_tag["entity"]}
     open_pairs: set[tuple[str, str, str]] = set()
+    cultures = {r["id"] for r in by_tag["culture"]}
     for tag, held, aimed in (
         ("impression", "viewer_id", "subject_id"),
         ("attitude", "holder_id", "toward_id"),
     ):
         for r in by_tag[tag]:
+            target = r[aimed]
             # Only what the database holds to: both ends are in the file and differ. (An entry
             # may have changed kind since the DM set this, so the kinds are not checked.)
-            if r[held] not in kinds or r[aimed] not in kinds or r[held] == r[aimed]:
+            if r[held] not in kinds or (
+                target is not None and (target not in kinds or r[held] == target)
+            ):
                 raise CampaignError(DAMAGED)
+            if tag == "attitude":
+                # (exactly one target: an entry, a lineage or a named culture in the file, #4229)
+                others = (r.get("toward_lineage"), r.get("toward_culture_id"))
+                if sum(x is not None for x in (target, *others)) != 1:
+                    raise CampaignError(DAMAGED)
+                if others[1] is not None and others[1] not in cultures:
+                    raise CampaignError(DAMAGED)
+                if r.get("status", biases.CONFIRMED) not in (biases.READ, biases.CONFIRMED):
+                    raise CampaignError(DAMAGED)
+                if target is not None and r.get("status") == biases.READ:
+                    raise CampaignError(DAMAGED)  # (DMbot reads a bias toward a people only)
+                if target is None:
+                    if not biases.may_hold(onto, kinds[r[held]]):
+                        raise CampaignError(DAMAGED)  # (never a person: the owner's rule)
+                    target = f"{others[0] or ''}:{others[1] or ''}"  # (for the one-open check)
             if r["closed_at"] is None:
-                key = (tag, r[held], r[aimed])
+                key = (tag, r[held], target)
                 if key in open_pairs:
                     raise CampaignError(DAMAGED)
                 open_pairs.add(key)
@@ -1427,7 +1710,7 @@ def _check_states(onto: Ontology, by_tag: dict[str, list[dict[str, Any]]]) -> No
         for r in settings
     ):
         raise CampaignError(DAMAGED)  # at most one setting, and it is a place (#4173)
-    _check_standing(by_tag)
+    _check_standing(onto, by_tag)
     open_for: set[str] = set()
     for r in by_tag["state"]:
         if r["entity_id"] not in kinds:
@@ -1506,10 +1789,15 @@ def _reading_ok(reading: object) -> bool:
     character's, and short words. Untrusted."""
     if reading is None:
         return True
-    if not isinstance(reading, dict) or set(reading) - {"liar", "spoken_at"} != set(_READING_KEYS):
+    extra = {"liar", "spoken_at", "thread_id"}  # (each only on some readings)
+    if not isinstance(reading, dict) or set(reading) - extra != set(_READING_KEYS):
         return False
+    if "thread_id" in reading and not is_id(reading["thread_id"]):
+        return False  # the mystery a guess is about (#4655): an entry's id
     optional = tuple(
-        (key, kind) for key, kind in (("liar", str), ("spoken_at", int)) if key in reading
+        (key, kind)
+        for key, kind in (("liar", str), ("spoken_at", int), ("thread_id", str))
+        if key in reading
     )
     for key, kind in (*_READING_KEYS.items(), *optional):
         value = reading[key]

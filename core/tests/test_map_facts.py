@@ -203,7 +203,7 @@ class TheStore(MemoryTest):
         player = gate.Viewer.player([pc])
         for place in (self.dale, self.council):
             await self.memory.set_statement_knowers(
-                GUILD_A, self.c, gate.ENTRY, place, [pc], source=BY_DM
+                GUILD_A, self.c, gate.ENTRY, place, [pc], source=BY_DM, dm_chose_secret=True
             )
         await self.memory.add_read_map_facts(
             GUILD_A, self.c, [Read(self.dale, mf.TERRAIN, "arctic", session_at=5)],
@@ -224,7 +224,7 @@ class TheStore(MemoryTest):
         self.assertEqual(len(await self.facts(self.bryn, player)), 1)
         lair = await self.add("Hidden Keep", type="place", status=CONFIRMED)
         await self.memory.set_hidden_from_players(  # (a place only the DM knows of)
-            GUILD_A, self.c, lair, True, source=BY_DM
+            GUILD_A, self.c, lair, True, source=BY_DM, dm_chose_secret=True
         )
         await self.memory.set_map_fact(
             GUILD_A, self.c, lair, mf.CONTROL, self.council, how="rules", source=BY_DM
@@ -281,6 +281,25 @@ class TheStore(MemoryTest):
                 rows[0].update(damage)
                 with self.assertRaisesRegex(CampaignError, "damaged"):
                     await self.campaigns.import_backup(GUILD_B, data, DM)
+
+
+class MapPointer(MemoryTest):  # (#4259 slice 8b: maps are not in a backup yet)
+    async def test_a_backup_never_carries_the_map_pointer(self) -> None:
+        # (an older file without the field and a file with one both load, the row resting on no
+        # map; never refused as damaged, never a foreign key error)
+        place = await self.add("Bryn Shander", type="place", status=CONFIRMED)
+        await self.memory.set_map_fact(GUILD_A, self.c, place, mf.TERRAIN, "hill", source=BY_DM)
+        for change in ({"map_id": "f" * 32}, None):
+            data = decode_backup(encode_backup(await self.campaigns.export(GUILD_A, self.c)))
+            assert isinstance(data, dict)
+            (row,) = [r for r in data["sections"]["memory"] if r["table"] == "map_fact"]
+            if change is None:
+                row.pop("map_id", None)
+            else:
+                row.update(change)
+            restored = await self.campaigns.import_backup(GUILD_B, data, DM)
+            copy = await self.snapshot(GUILD_B, restored.id)
+            self.assertEqual([r["map_id"] for r in copy["memory_map_facts"]], [None])
 
 
 class AfterTheReview(TheStore):
@@ -347,7 +366,9 @@ class AfterTheReview(TheStore):
         await self.memory.show_map_facts(GUILD_A, self.c, self.dale, True, source=BY_DM)
         held = await self.memory.map_facts_up(GUILD_A, self.c, self.bryn, gate.Viewer.player([pc]))
         self.assertEqual(held[mf.CLIMATE].from_id, self.dale)
-        await self.memory.set_hidden_from_players(GUILD_A, self.c, self.towns, True, source=BY_DM)
+        await self.memory.set_hidden_from_players(
+            GUILD_A, self.c, self.towns, True, source=BY_DM, dm_chose_secret=True
+        )
         hidden = await self.memory.map_facts_up(
             GUILD_A, self.c, self.bryn, gate.Viewer.player([pc]), shown={self.bryn, self.dale}
         )

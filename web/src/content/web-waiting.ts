@@ -5,7 +5,7 @@
 // answers only a DM of the campaign. WEB_WAITING_LIVE moves with the What's new entry "What is waiting
 // for you, on the Story Graph"; it needs CloudDev's #2638 and #2654 deployed and dev1 to have seen one fact
 // confirmed and one "Which Mara?" answered from the site.
-export const WEB_WAITING_LIVE = false;
+export const WEB_WAITING_LIVE = true;
 
 /** Where "Proposed" differs from "Now" (#4429, the owner, 2026-11-15): the connection phrases are compared word by word, from the front and
  * from the back; what is left in the middle of the proposed one is bold. A wholly new phrase ("ally of" for "knows") is bold whole. The names
@@ -30,6 +30,9 @@ export const waitingWords = {
   splitOne: "🙈 Kept hidden from your players: the party was split, and DMbot can't tell which group heard it. To choose who knows it, use “Who knows this?” on the Story Graph.",
   heading: "Waiting for you",
   count: (n: number): string => (n === 1 ? "1 thing is waiting for you." : `${n} things are waiting for you.`),
+  // On the Questions page (#5356): the same list says which kinds it holds, so its number is not read against a kind line that also counts
+  // lists below it (suggested names, same-person offers, family links, hand-overs).
+  countHere: (n: number): string => `${n} waiting here: connections, facts and “Which one?”`,
   none: "Nothing is waiting for you.",
   intro: "DMbot never decides these. Each one needs your answer before it goes into your story.",
   more: "Showing the first ones. Answer some and the next ones appear.",
@@ -45,12 +48,17 @@ export const waitingWords = {
   fromUpload: (label: string): string => `From ${label}`,
   fromEarlier: "From an earlier upload",
   keep: "Keep",
+  // A refused companion keep: the store's sentence for why, then what to press (#5348). The sentence is never edited.
+  companionRefused: (why: string): string => `DMbot can't keep that one. ${why} Press ❌ Leave it out to move on.`,
   // The connection card asks two questions apart (#4430, words from #4429): Q1 update or add it, Q2 can players see it.
   nowLine: (subject: string, how: string, object: string): string => `Now: ${subject} ${how} ${object}`,
   proposedLine: (subject: string, how: string, object: string, hand: string): string => `Proposed: ${subject} ${how} ${object}${hand}`,
   proposedLabel: "Proposed: ",
   nowLabel: "Now: ",
-  guessLine: (guess: string): string => `🤔 DMbot's guess (your text doesn't say it outright): ${guess}.`,
+  guessLine: (guess: string): string => `🤔 DMbot's guess: ${guess} (your lore only hints at it)`,
+  // After a Keep all that leaves DMbot's guesses (#3928): Keep all never keeps a guess, so the DM is told how many still wait.
+  guessesLeft: (n: number): string =>
+    n === 1 ? "1 of DMbot's guesses still needs your yes." : `${n} of DMbot's guesses still need your yes.`,
   fromText: (quote: string): string => `From your text: “${quote}”`,
   // The Players line: how it is now and how it will be after (an update), or how it will be (a new one).
   playersNew: (hidden: boolean): string => (hidden ? "🤫 Hidden from players." : "👁️ Players will see it."),
@@ -103,6 +111,25 @@ export const waitingWords = {
   tiesPickHelp: "Pressing a name only records your choice. Nothing is added to your story until you press Keep.",
   tiesUndo: "Undo my pick",
   tiesUndone: "Your pick is taken back. The fact is under Which one? again.",
+  // "Some know" on a waiting claim (#4680 part 1): the DM ticks who knows it; DMbot guesses nobody.
+  someButton: "👥 Some know",
+  someLegend: "Who knows this?",
+  someHelp: "Tick who knows this.",
+  someLoading: "Loading…",
+  someSave: "Save",
+  someCancel: "Cancel",
+  someEmpty: "No player characters yet.",
+  someDoneOne: (name: string): string => `👤 Known to: ${name}.`,
+  someDoneMany: (names: string): string => `👥 Known to: ${names}.`,
+  someGone: "That was already answered. Reload to see where it stands.",
+  someNotFound: "DMbot could not find one of those characters. Reload and try again.",
+  someUndo: "↩ Undo",
+  someUndone: "Taken back. The claim is waiting again.",
+  // "Some know" on a backstory connection (#4728): held back from the players; there is no website Undo for it.
+  someDoneBackstoryOne: (name: string): string => `👤 Known to: ${name}. Held back from your players.`,
+  someDoneBackstoryMany: (names: string): string => `👥 Known to: ${names}. Held back from your players.`,
+  someBackstoryNote: "Your players won't see this until it is said. If the card replaces a connection they can see now, they won't see that one any more.",
+  someBackstoryRefused: "DMbot couldn't keep that one. Check the characters and try again.",
   pronounHeading: "Who is this?",
   pronounNote: "DMbot isn't sure who a word like \"she\" means.",
   pronounQuestion: (word: string): string => `Who is ${word}?`,

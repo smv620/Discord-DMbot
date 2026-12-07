@@ -12,6 +12,7 @@ split, which is the clock again at Rejoin.
 
 from __future__ import annotations
 
+import logging
 import secrets
 import time
 from collections.abc import Callable, Mapping
@@ -27,7 +28,10 @@ from dmbot.timebot import clock as game
 from dmbot.timebot import split
 from dmbot.timebot.calendar import Calendar, DayOne
 from dmbot.timebot.clock import Clock
+from dmbot.timebot.layout import Layout
 from dmbot.timebot.split import Group
+
+log = logging.getLogger(__name__)
 
 NOT_A_DM = "Only this campaign's DMs can use the clock."
 DAMAGED = "That backup file's game clock is damaged, so nothing was restored."
@@ -58,6 +62,9 @@ class Stored:
     picked: int | None = None
     phrase_told: bool = False
     drift_told: bool = False
+    # The campaign's calendar, which words every date the clock says (#5364). Read with the clock
+    # so a line is never worded in one calendar and counted in another.
+    calendar: Calendar = field(default_factory=Calendar)
 
     @property
     def split(self) -> bool:
@@ -271,7 +278,7 @@ class ClockStore:
     @staticmethod
     async def _read_calendar(conn: Conn, guild_id: int, campaign_id: str) -> Calendar:
         cur = await conn.execute(
-            "SELECT calendar_kind, calendar_year, calendar_ordinal FROM game_clocks"
+            "SELECT calendar_kind, calendar_year, calendar_ordinal, calendar_def FROM game_clocks"
             " WHERE guild_id = %s AND campaign_id = %s",
             (guild_id, campaign_id),
         )
@@ -279,12 +286,66 @@ class ClockStore:
         if row is None or row["calendar_year"] is None:
             return Calendar()
         try:
+            if row["calendar_kind"] == calendar_mod.CUSTOM:
+                return calendar_mod.custom_from(
+                    int(row["calendar_year"]), int(row["calendar_ordinal"]), row["calendar_def"]
+                )
             return Calendar(
                 str(row["calendar_kind"]),
                 DayOne(int(row["calendar_year"]), int(row["calendar_ordinal"])),
             )
-        except ValueError:  # (a date the calendar has not got, e.g. a leap day in a common year)
+        except (ValueError, TypeError):
+            # (a date the calendar has not got, e.g. a leap day in a common year, or a damaged
+            # definition)
+            # A bad calendar must never stop the clock: it reads as plain Day N, and the log says
+            # only that it happened (never the definition's words).
+            log.warning("A campaign's calendar no longer reads; the clock says Day N")
             return Calendar()
+
+    async def set_custom_calendar(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        user_id: int,
+        layout: Layout,
+        *,
+        year: int,
+        name: str,
+        day: int | None = None,
+        weekday: str | None = None,
+    ) -> None:
+        """Give the campaign its own calendar (#5364): a checked `Layout` and the date of Day 1 in
+        it (a year, a part and a day, and the weekday when it has weekdays). The same rules as
+        `set_calendar`: only a DM of the campaign, only once it has a clock, a value the calendar
+        has not got is refused with `BAD_CALENDAR`, and a refused value leaves the row as it was.
+        Game time is untouched: only the words for its days change."""
+        async with self._db.guild(guild_id) as conn:
+            if not await self._is_dm(conn, guild_id, campaign_id, user_id):
+                raise CampaignError(NOT_A_DM)
+            try:
+                if not isinstance(layout, Layout):
+                    raise ValueError("layout")
+                start = layout.start_on(year, name, day, weekday)
+                chosen = Calendar(
+                    calendar_mod.CUSTOM, layout=layout, layout_start=start
+                )  # (checks the start once more, as a file's would be)
+            except (ValueError, TypeError, AttributeError):
+                raise CampaignError(BAD_CALENDAR) from None
+            cur = await conn.execute(
+                "UPDATE game_clocks SET calendar_kind = %s, calendar_year = %s,"
+                " calendar_ordinal = %s, calendar_def = %s WHERE guild_id = %s"
+                " AND campaign_id = %s",
+                (
+                    calendar_mod.CUSTOM,
+                    start.year,
+                    start.ordinal,
+                    Jsonb(calendar_mod.def_of(chosen)),
+                    guild_id,
+                    campaign_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise CampaignError(NO_CLOCK)
 
     async def set_calendar(
         self,
@@ -316,7 +377,8 @@ class ClockStore:
                 raise CampaignError(BAD_CALENDAR) from None
             cur = await conn.execute(
                 "UPDATE game_clocks SET calendar_kind = %s, calendar_year = %s,"
-                " calendar_ordinal = %s WHERE guild_id = %s AND campaign_id = %s",
+                " calendar_ordinal = %s, calendar_def = NULL"
+                " WHERE guild_id = %s AND campaign_id = %s",
                 (
                     chosen.kind,
                     None if start is None else start.year,
@@ -392,14 +454,19 @@ class ClockStore:
         return stored, token
 
     async def player_characters(self, guild_id: int, campaign_id: str) -> list[tuple[str, str]]:
-        """This campaign's confirmed player characters, (entry id, name) by name: who the DM can
-        place in a split-party group."""
+        """The current party (`party_record.current_members`, #4537: a character who left is not
+        placed), (entry id, name) by name: who the DM can place in a split-party group (§3)."""
+        from dmbot.memory import party_record
+        from dmbot.memory._changes import Scope
+
         async with self._db.guild(guild_id) as conn:
+            members = await party_record.current_members(Scope(conn, guild_id, campaign_id, 0))
+            if not members:
+                return []
             cur = await conn.execute(
                 "SELECT id, name FROM memory_entities WHERE guild_id = %s AND campaign_id = %s"
-                " AND type = 'character' AND role = 'player_character' AND status = 'confirmed'"
-                " ORDER BY lower(name), id",
-                (guild_id, campaign_id),
+                " AND id = ANY(%s) ORDER BY lower(name), id",
+                (guild_id, campaign_id, members),
             )
             return [(str(r["id"]), str(r["name"])) for r in await cur.fetchall()]
 
@@ -465,6 +532,13 @@ class ClockStore:
                 (guild_id, campaign_id, list(placements)),
             )
             if {str(r["id"]) for r in await cur.fetchall()} != set(placements):
+                raise CampaignError(NOT_A_PLAYER_CHARACTER)
+            # (only the current party is placed, §3: a stale menu can't place one who left, #4537)
+            from dmbot.memory import party_record
+            from dmbot.memory._changes import Scope
+
+            party = set(await party_record.current_members(Scope(conn, guild_id, campaign_id, 0)))
+            if not set(placements) <= party:
                 raise CampaignError(NOT_A_PLAYER_CHARACTER)
             before = await self._current_members(conn, guild_id, campaign_id)
             await self._write_members(
@@ -749,7 +823,9 @@ class ClockStore:
         row = await cur.fetchone()
         if row is None:
             return None
-        stored = _stored(row)
+        stored = replace(
+            _stored(row), calendar=await ClockStore._read_calendar(conn, guild_id, campaign_id)
+        )
         if row["picked_group"] is None:
             return stored
         cur = await conn.execute(
@@ -782,6 +858,7 @@ class ClockSection:
     _KEYS = frozenset({"minute", "last_long_rest"})
     _OPTIONAL = frozenset({"groups", "picked", "log", "calendar"})
     _CALENDAR_KEYS = frozenset({"kind", "year", "ordinal"})
+    _CUSTOM_KEYS = _CALENDAR_KEYS | {"def"}  # (a campaign's own calendar, #5364)
     _LOG_KEYS = frozenset({"position", "at", "minute"})
     # A clock changes a few hundred times a session, so this is far above any real log. DMbot
     # writes its backups without a cap, so a longer one is loaded too: only the newest rows are
@@ -824,6 +901,13 @@ class ClockSection:
                 "year": calendar.start.year,
                 "ordinal": calendar.start.ordinal,
             }
+        elif calendar.layout_start is not None:  # (a campaign's own calendar, #5364)
+            row["calendar"] = {
+                "kind": calendar.kind,
+                "year": calendar.layout_start.year,
+                "ordinal": calendar.layout_start.ordinal,
+                "def": calendar_mod.def_of(calendar),
+            }
         return [row]
 
     def check(self, rows: list[Any]) -> Restored | None:
@@ -851,17 +935,24 @@ class ClockSection:
         )
 
     def _calendar(self, raw: Any) -> Calendar:
-        """The calendar from a file: none (Day N), or a kind and the date of Day 1 as numbers."""
+        """The calendar from a file: none (Day N), or a kind and the date of Day 1 as numbers, and
+        for a campaign's own calendar its definition. A backup from before custom calendars has
+        none of these, and loads as it always did."""
         if raw is None:
             return Calendar()
-        if not isinstance(raw, dict) or set(raw) != self._CALENDAR_KEYS:
+        if not isinstance(raw, dict):
+            raise CampaignError(DAMAGED)
+        custom = raw.get("kind") == calendar_mod.CUSTOM
+        if set(raw) != (self._CUSTOM_KEYS if custom else self._CALENDAR_KEYS):
             raise CampaignError(DAMAGED)
         kind, year, ordinal = raw["kind"], raw["year"], raw["ordinal"]
         if type(year) is not int or type(ordinal) is not int or not isinstance(kind, str):
             raise CampaignError(DAMAGED)
         try:
+            if custom:
+                return calendar_mod.custom_from(year, ordinal, raw["def"])
             return Calendar(kind, DayOne(year, ordinal))
-        except ValueError:
+        except (ValueError, TypeError):
             raise CampaignError(DAMAGED) from None
 
     @staticmethod
@@ -930,14 +1021,24 @@ class ClockSection:
             " split_drift_told = FALSE, split_undo = NULL, updated_at = EXCLUDED.updated_at",
             (guild_id, campaign_id, clock.minute, clock.last_long_rest, int(time.time())),
         )
-        start = restored.calendar.start
+        calendar = restored.calendar
+        start = calendar.start
+        year: int | None = None
+        ordinal: int | None = None
+        if calendar.layout_start is not None:  # (a campaign's own calendar, #5364)
+            year, ordinal = calendar.layout_start.year, calendar.layout_start.ordinal
+        elif start is not None:
+            year, ordinal = start.year, start.ordinal
         await conn.execute(
-            "UPDATE game_clocks SET calendar_kind = %s, calendar_year = %s, calendar_ordinal = %s"
-            " WHERE guild_id = %s AND campaign_id = %s",
+            "UPDATE game_clocks SET calendar_kind = %s, calendar_year = %s, calendar_ordinal = %s,"
+            " calendar_def = %s WHERE guild_id = %s AND campaign_id = %s",
             (
-                restored.calendar.kind,
-                None if start is None else start.year,
-                None if start is None else start.ordinal,
+                calendar.kind,
+                year,
+                ordinal,
+                Jsonb(calendar_mod.def_of(calendar))
+                if calendar.kind == calendar_mod.CUSTOM
+                else None,
                 guild_id,
                 campaign_id,
             ),

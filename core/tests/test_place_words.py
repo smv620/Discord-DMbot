@@ -86,9 +86,12 @@ class PlaceWords(unittest.TestCase):
         from dmbot.memory.extractor import SYSTEM
 
         for word in ("lives in", "lived in", "works in", "worked in", "is kept in", "was kept in",
-                     "comes from", "was last seen in"):  # fmt: skip
+                     "comes from"):  # fmt: skip
             self.assertIn(f'"{word}"', SYSTEM)
             self.assertEqual(place_words.canonical(word), word)
+        # a visit is "went to" (#4530), kept as the sighting it is
+        self.assertIn('"went to"', SYSTEM)
+        self.assertEqual(place_words.canonical("went to"), "was last seen in")
         self.assertEqual(place_words.canonical("lives_in"), "lives in")  # (an ontology spelling)
 
     def test_the_lore_reader_is_told_the_same_words(self) -> None:
@@ -96,7 +99,7 @@ class PlaceWords(unittest.TestCase):
             self.assertIn(word, lore_read.shape_instructions(), word)
             self.assertIsNotNone(place_words.canonical(word), word)
         self.assertIn("worked in", lore_read.read_instructions())
-        self.assertIn("was last seen in", lore_read.read_instructions())
+        self.assertIn("went to", lore_read.read_instructions())  # (a visit, #4530)
 
     def test_the_sayings_a_text_uses_are_each_one_word(self) -> None:
         for said, kept in {
@@ -172,7 +175,7 @@ class OnTheCard(unittest.TestCase):
 
     def setUp(self) -> None:
         def entity(eid: str, name: str, kind: str) -> SimpleNamespace:
-            return SimpleNamespace(id=eid, name=name, type=kind, status=CONFIRMED)
+            return SimpleNamespace(id=eid, name=name, type=kind, status=CONFIRMED, described=None)
 
         self.tavin = entity("t" * 32, "Tavin", "character")
         self.town = entity("a" * 32, "Aldmoor", "place")
@@ -214,9 +217,11 @@ class OnTheCard(unittest.TestCase):
 
     def test_every_back_reading_on_the_towns_card_and_in_its_lines(self) -> None:
         silver = SimpleNamespace(
-            id="s" * 32, name="Silver Lanterns", type="faction", status=CONFIRMED
+            id="s" * 32, name="Silver Lanterns", type="faction", status=CONFIRMED, described=None
         )
-        sword = SimpleNamespace(id="w" * 32, name="Heartseeker", type="item", status=CONFIRMED)
+        sword = SimpleNamespace(
+            id="w" * 32, name="Heartseeker", type="item", status=CONFIRMED, described=None
+        )
         self.lookup.entities.update({silver.id: silver, sword.id: sword})
         rows = _rows(
             self.lookup,
@@ -246,7 +251,9 @@ class OnTheCard(unittest.TestCase):
         inside = self.relation(self.town.id, self.region.id)
         rows = _rows(self.lookup, self.region.id, [inside], False)
         self.assertEqual([connection_line(r) for r in rows], ["has **Aldmoor** inside it"])
-        fair = SimpleNamespace(id="f" * 32, name="The Fair", type="event", status=CONFIRMED)
+        fair = SimpleNamespace(
+            id="f" * 32, name="The Fair", type="event", status=CONFIRMED, described=None
+        )
         self.lookup.entities[fair.id] = fair
         rows = _rows(self.lookup, self.town.id, [self.relation(fair.id, self.town.id)], False)
         self.assertEqual([connection_line(r) for r in rows], ["is where **The Fair** took place"])

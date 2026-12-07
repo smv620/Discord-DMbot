@@ -222,9 +222,15 @@ class TheStoredList(DatabaseTest):
         self.assertEqual(await self.store.names_waiting(GUILD, self.cid), [])
 
 
+# What `add_entity` gives back: a new waiting entry, never joined (#5215 slice 3)
+MADE = SimpleNamespace(value=SimpleNamespace(id="e1", merged_into=None))
+
+
 def bot_with(**kw: Any) -> Any:
     memory = SimpleNamespace(
-        known_keys=AsyncMock(return_value=["mira"]), add_entity=AsyncMock(), entities=AsyncMock()
+        known_keys=AsyncMock(return_value=["mira"]),
+        add_entity=AsyncMock(return_value=MADE),
+        entities=AsyncMock(),
     )
     recaps = SimpleNamespace(
         set_names_state=AsyncMock(return_value=True),
@@ -238,13 +244,20 @@ def bot_with(**kw: Any) -> Any:
         recaps=recaps,
         lookup=None,
         tables={},
-        settings=SimpleNamespace(site_url=""),
+        settings=SimpleNamespace(site_url="", worker_on=False),
+        outbox=None,
         post=AsyncMock(return_value=True),
         recap_secret_names=AsyncMock(return_value=[]),
+        # (#3874 E2: the reminder looks the campaign up for its DM Bot channel; none here)
+        campaigns=SimpleNamespace(
+            get=AsyncMock(return_value=SimpleNamespace(dm_bot_channel_id=None))
+        ),
         **kw,
     )
     bot._private_names_note = DMBot._private_names_note.__get__(bot)
     bot._upkeep_channel = DMBot._upkeep_channel.__get__(bot)
+    bot._queued = DMBot._queued.__get__(bot)
+    bot._say_names = DMBot._say_names.__get__(bot)
     bot._link_recap_names = AsyncMock()  # the website's check list has its own tests
     return bot
 
@@ -306,6 +319,16 @@ class TheDMScreenNotice(unittest.IsolatedAsyncioTestCase):
         bot.post.reset_mock()
         await DMBot._queue_recap_names(cast(Any, bot), GUILD, CID, self.job(), self.CAMPAIGN)
         bot.post.assert_not_awaited()
+
+    async def test_a_name_joined_at_once_is_not_counted_as_new(self) -> None:
+        # (#5215 slice 3: "Zarathon Keep" joined a known "Zarathon Keeps": it is in Check guesses)
+        bot = bot_with()
+        joined = SimpleNamespace(value=SimpleNamespace(id="e0", merged_into="e9"))
+        bot.memory.add_entity.side_effect = [joined, MADE]
+        await DMBot._queue_recap_names(cast(Any, bot), GUILD, CID, self.job(), self.CAMPAIGN)
+        self.assertTrue(all(c.kwargs["fold"] for c in bot.memory.add_entity.await_args_list))
+        (call,) = bot.post.await_args_list
+        self.assertIn("1 new name in the recap", call.args[1])
 
     async def test_the_dm_also_gets_a_private_message_with_the_check(self) -> None:
         bot = bot_with()
@@ -374,6 +397,19 @@ class TheDMScreenNotice(unittest.IsolatedAsyncioTestCase):
         table.resumed = True
         await DMBot._waiting_recap_names(cast(Any, bot), table)
         bot.post.assert_not_awaited()
+
+    async def test_with_a_dm_bot_channel_the_reminder_goes_there(self) -> None:
+        table: Any = SimpleNamespace(
+            guild_id=GUILD, campaign_id=CID, screen_channel_id=66, resumed=False
+        )
+        bot = bot_with()
+        bot.campaigns.get.return_value.dm_bot_channel_id = 77
+        bot.tables = {GUILD: table}
+        bot.recaps.names_waiting.return_value = [(100, ["Zarathon Keep"])]
+        bot.memory.entities.return_value = [SimpleNamespace(name="Zarathon Keep")]
+        await DMBot._waiting_recap_names(cast(Any, bot), table)
+        self.assertEqual(bot.post.await_args.args[0], 77)
+        self.assertNotIn("Zarathon", bot.post.await_args.args[1])  # (a count, never a name)
 
     async def test_all_answered_means_no_reminder(self) -> None:
         table: Any = SimpleNamespace(

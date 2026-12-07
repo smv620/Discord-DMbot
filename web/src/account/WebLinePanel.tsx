@@ -11,8 +11,9 @@ import { feelingOf } from "../content/knows-feeling-words";
 import { KNOWS_HOW_LIVE } from "../content/knows-how-switch";
 import { knowsHowOf, knowsHowWords } from "../content/knows-how-words";
 import { WHO_KNOWS_LIVE } from "../content/who-knows-switch";
+import { KNOW_LINE_LIVE } from "../content/know-line-switch";
 import { webPage as words } from "../content/web-words";
-import { type AccountApi, type WebEdge, type WebLinkChange, type WebRevealTarget } from "./api";
+import { type AccountApi, type WebEdge, type WebLinkChange, type WebRevealTarget, type WebViewer } from "./api";
 import LazyPanel from "./LazyPanel";
 import SavingWait from "./SavingWait";
 import { dimmedName, markSecret } from "./know";
@@ -109,22 +110,29 @@ export function WhoKnows({
   api: AccountApi;
   refId: string;
   link: WebEdge["links"][number];
-  act: (change: WebLinkChange, ok: string) => Promise<string | null>;
+  act: (change: WebLinkChange, ok: string, own?: Partial<Record<string, string>>) => Promise<string | null>;
 }) {
   const [picking, setPicking] = useState(false);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [names, setNames] = useState<Map<string, string>>(new Map()); // the names of the characters, by id
   const [q, setQ] = useState("");
-  const [list, setList] = useState<{ id: string; name: string }[]>([]);
+  const [list, setList] = useState<WebViewer[]>([]);
   const [total, setTotal] = useState(0);
   const [failed, setFailed] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [already, setAlready] = useState("");
   const [busy, setBusy] = useState(false); // a change is with the bot: no second press until it is answered
   const latest = useRef(0);
+  // Every character the picker's list showed while it was open, the most recently shown last (#4970, #4968 ruling). Reset
+  // when the picker opens or closes and when the link changes; a save sends the last 50 (the door's SHOWN_MAX).
+  const shownIds = useRef<string[]>([]);
+  useEffect(() => {
+    shownIds.current = [];
+  }, [link.id]);
   // Undefined from an older API: no answer is pressed, and nothing is said about one (#3214).
   const current = link.who;
   const holders = link.knownBy ?? [];
+  const guessOf = (id: string) => holders.find((h) => h.id === id)?.guess;
 
   // The character search: the same wait and list as the See as… picker.
   useEffect(() => {
@@ -138,6 +146,9 @@ export function WhoKnows({
             if (mine !== latest.current) return;
             setList(got.viewers);
             setTotal(got.total);
+            for (const v of got.viewers) {
+              shownIds.current = [...shownIds.current.filter((x) => x !== v.id), v.id];
+            }
             setFailed(false);
           })
           .catch(() => {
@@ -158,20 +169,31 @@ export function WhoKnows({
       : current === "dm"
         ? words.whoStateDm
         : current === "some" && holders.length > 0
-          ? words.whoStateSome(words.whoNames(holders.map((h) => h.name)))
+          ? KNOW_LINE_LIVE && holders.every((h) => h.status === "party" || h.status === "left" || h.status === "npc")
+            ? words.whoStateSomeGrouped(
+                ...(["party", "left", "npc"] as const).map((s) => holders.filter((h) => h.status === s).map((h) => (h.guess ? words.guessNamed(h.name, h.guess) : h.name))) as [string[], string[], string[]],
+              )
+            : words.whoStateSome(words.whoNames(holders.map((h) => (h.guess ? words.guessNamed(h.name, h.guess) : h.name))))
           : current === "all"
             ? words.whoStateAll
-            : words.whoStateDm;
+            : current === "common"
+              ? words.whoStateCommon
+              : words.whoStateDm;
 
-  /** Only the DM, or everyone at the table: sent at once. Pressing the answer already set says so, and sends nothing. */
-  async function choose(who: "dm" | "everyone"): Promise<void> {
+  /** Only the DM, everyone at the table, or 🌍 common knowledge: sent at once. Pressing the answer already set says so, and sends nothing. */
+  async function choose(who: "dm" | "everyone" | "common"): Promise<void> {
     if (busy) return;
-    const now = current === "dm" ? "dm" : current === "all" ? "everyone" : null;
+    const now = current === "dm" ? "dm" : current === "all" ? "everyone" : current === "common" ? "common" : null;
     setAlready("");
     if (now === who) return setAlready(words.whoAlready);
     setBusy(true);
     try {
-      setProblem(await act({ action: "who", id: link.id, who }, who === "dm" ? words.whoDoneDm : words.whoDoneAll));
+      const done = who === "dm" ? words.whoDoneDm : who === "common" ? words.whoDoneCommon : words.whoDoneAll;
+      // Taking common knowledge back says so first; a failure shows its own error, as ever.
+      const taken = current === "common" && who !== "common" ? `${words.whoNoLongerCommon} ${done}` : done;
+      // A refusal of common knowledge says what to do first: the names are shown to the players, then the answer is sent again.
+      const own = who === "common" ? { "cannot-show": words.whoCannotShow } : undefined;
+      setProblem(await act({ action: "who", id: link.id, who }, taken, own));
     } finally {
       setBusy(false);
     }
@@ -197,9 +219,17 @@ export function WhoKnows({
     const named = ids.map((id) => names.get(id) ?? holders.find((h) => h.id === id)?.name ?? "");
     setBusy(true);
     try {
-      const problemNow = await act({ action: "who", id: link.id, who: "some", characters: ids }, words.whoDoneSome(words.whoNames(named)));
+      const said = words.whoDoneSome(words.whoNames(named));
+      const shown = shownIds.current.slice(-50);
+      const problemNow = await act(
+        { action: "who", id: link.id, who: "some", characters: ids, ...(shown.length > 0 ? { shown } : {}) },
+        current === "common" ? `${words.whoNoLongerCommon} ${said}` : said,
+      );
       setProblem(problemNow);
-      if (problemNow === null) setPicking(false); // a failure keeps the picker and the ticks
+      if (problemNow === null) {
+        setPicking(false); // a failure keeps the picker and the ticks
+        shownIds.current = [];
+      }
     } finally {
       setBusy(false);
     }
@@ -221,6 +251,7 @@ export function WhoKnows({
           aria-pressed={current === "some"}
           disabled={busy}
           onClick={() => {
+            shownIds.current = [];
             setChosen(new Set(holders.map((h) => h.id)));
             setNames(new Map(holders.map((h) => [h.id, h.name])));
             setPicking(true);
@@ -230,6 +261,9 @@ export function WhoKnows({
         </button>
         <button type="button" class="button secondary" aria-pressed={current === "all"} disabled={busy} onClick={() => void choose("everyone")}>
           {words.whoEveryone}
+        </button>
+        <button type="button" class="button secondary" aria-pressed={current === "common"} disabled={busy} onClick={() => void choose("common")}>
+          {words.whoCommon}
         </button>
       </div>
       <SavingWait active={busy} />
@@ -255,11 +289,14 @@ export function WhoKnows({
                 <label class="choice">
                   <input type="checkbox" checked={chosen.has(v.id)} onChange={() => toggle(v)} />
                   <span>{v.name}</span>
+                  {guessOf(v.id) && <span class="small muted"> {words.guessMark(guessOf(v.id)!)}</span>}
+                  {v.note && <span class="small muted"> ({v.note})</span>}
                 </label>
               </li>
             ))}
           </ul>
           {total > list.length && <p class="small muted">{words.seeAsMore(list.length, total)}</p>}
+          {[...chosen].some((id) => guessOf(id)) && <p role="status" class="small">{words.whoKeepsGuesses}</p>}
           <div class="row">
             <button type="button" class="button" disabled={chosen.size === 0 || busy} onClick={() => void save()}>
               {words.whoSave}
@@ -289,7 +326,7 @@ function LinkRow({
   a: string;
   b: string;
   canEdit: boolean;
-  act: (change: WebLinkChange, ok: string) => Promise<string | null>;
+  act: (change: WebLinkChange, ok: string, own?: Partial<Record<string, string>>) => Promise<string | null>;
   reveal: (target: WebRevealTarget) => Promise<string | null>;
   revealing: Set<string>;
   api: AccountApi;
@@ -313,7 +350,7 @@ function LinkRow({
         {!link.knowWord && link.secret && <span class="visually-hidden"> ({words.secretWords})</span>}
       </p>
       {sourceWords && <p class="small muted">{sourceWords}</p>}
-      {link.knowWord && words.knowWords[link.knowWord] && <p class="small muted">{words.knowWords[link.knowWord]}</p>}
+      {link.knowWord && words.knowWords[link.knowWord] && <p class="small muted">{(link.knowLine ?? words.knowWords[link.knowWord])}</p>}
       {canEdit && link.pinned && <p class="small">{words.pinMark} {words.pinnedWords}</p>}
       {canEdit && link.check && <p class="small">{words.checkLine(link.check)}</p>}
       {link.belief && (

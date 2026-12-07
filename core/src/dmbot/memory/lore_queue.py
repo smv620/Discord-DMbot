@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from psycopg.types.json import Jsonb
@@ -31,6 +31,8 @@ KEEP_FOR_S = 86400  # nothing stays longer than a day
 READING = "reading"
 FINDING_NAMES = "finding_names"
 FINDING_LINKS = "finding_links"
+FINDING_PICTURES = "finding_pictures"  # a website PDF: taking its pictures out (#4762)
+READING_PICTURES = "reading_pictures"  # a website PDF: the words in its pictures, n of m
 DONE = "done"
 
 # Why an upload failed: one word each, for the page to turn into plain ones.
@@ -38,6 +40,8 @@ NOT_ALLOWED = "not_allowed"  # the sender or the confirmer is not a DM of the ca
 TOO_LONG = "too_long"
 NO_AI = "no_ai"  # the AI is off, the plan has no AI, or today's reads are used
 LINK_FAILED = "link_failed"  # the link could not be opened or held nothing readable
+FILE_GONE = "file_gone"  # a website PDF's staged file expired or was replaced before the read
+FILE_UNREADABLE = "file_unreadable"  # the staged PDF could not be opened
 NOTHING_FOUND = "nothing_found"
 OUT_OF_TIME = "ran_out_of_time"
 NOT_TAKEN = "not_taken"
@@ -109,20 +113,23 @@ class LoreQueue:
                 (NOT_TAKEN, now, guild_id, now - NOT_TAKEN_AFTER_S),
             )
 
-    async def claim_next(self, guild_id: int) -> Claim | None:
-        """The oldest waiting upload of this server, marked as being worked on. One at a time per
-        campaign is the table's own rule (one open upload a campaign)."""
+    async def claim_next(
+        self, guild_id: int, *, not_campaigns: Collection[str] = ()
+    ) -> Claim | None:
+        """The oldest waiting upload of this server, marked as being worked on. `not_campaigns`:
+        campaigns that already have a read running here, so one campaign is read one upload at a
+        time while others go beside it (#4551)."""
         now = self._now()
         claimed = int(now * 1000)  # milliseconds, so two claims of one row never match
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
                 "UPDATE lore_uploads SET state = 'working', stage = %s, claimed_at = %s,"
                 " updated_at = %s, done = 0, total = 0 WHERE (guild_id, id) = (SELECT guild_id, id"
-                " FROM lore_uploads WHERE guild_id = %s AND state = 'waiting' ORDER BY seq"
-                " LIMIT 1 FOR UPDATE SKIP LOCKED)"
+                " FROM lore_uploads WHERE guild_id = %s AND state = 'waiting'"
+                " AND NOT (campaign_id = ANY(%s)) ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED)"
                 " RETURNING id, campaign_id, user_id, source, text, link, speaker, choice,"
                 " rights_by",
-                (READING, claimed, int(now), guild_id),
+                (READING, claimed, int(now), guild_id, list(not_campaigns)),
             )
             row = await cur.fetchone()
         if row is None:
@@ -188,16 +195,19 @@ class LoreQueue:
         names: int = 0,
         links: int = 0,
         found: Mapping[str, Sequence[str]] | None = None,
+        names_cut: int = 0,
     ) -> bool:
         """Done, or failed with a word. The text and the link are blanked in this same statement,
         whichever way it ends. `found`: the ids of the names this reading proposed, kind by kind,
         kept with the row for the website's "Add all" (#3207); ids only, capped so the row's size
-        limit is never hit. Only the worker that holds the claim can write. False: not its row
+        limit is never hit. `names_cut`: names past the one-document limit, a count kept for the
+        sample run (#5055 A). Only the worker that holds the claim can write. False: not its row
         any more."""
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
                 "UPDATE lore_uploads SET state = %s, stage = %s, error = %s, names_found = %s,"
-                " links_found = %s, found = %s, text = '', link = '', updated_at = %s"
+                " links_found = %s, found = %s, names_cut = %s, text = '', link = '',"
+                " updated_at = %s"
                 " WHERE guild_id = %s AND id = %s AND state = 'working' AND claimed_at = %s",
                 (
                     "failed" if error else "done",
@@ -206,6 +216,7 @@ class LoreQueue:
                     max(names, 0),
                     max(links, 0),
                     Jsonb({} if error else _capped(found or {})),
+                    max(names_cut, 0),
                     int(self._now()),
                     guild_id,
                     claim.id,

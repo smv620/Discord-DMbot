@@ -276,10 +276,19 @@ class ThePastTranscripts(NamesTest):
             await add(GUILD, cid, type="character", name="Mira", source="dm", status="confirmed")
         ).value
         await self.memory.add_knower(GUILD, cid, clue.id, mira.id, source="dm", from_session_at=100)
-        await self.memory.set_audience_limited(GUILD, cid, clue.id, True, source="dm")
+        await self.memory.set_audience_limited(
+            GUILD, cid, clue.id, True, source="dm", dm_chose_secret=True
+        )
         await self.transcripts.add_lines(
             GUILD, self.session, [Line(MS + 8000, PLAYER, "x", "Brannoch's deed and Branok's deed")]
         )
+        everything = self.memory.entries_held
+
+        async def without_the_clue(*args: Any, **kwargs: Any) -> frozenset[str]:
+            # (the gate's answer for a clue only Mira knows: the table doesn't hold it)
+            return frozenset(await everything(*args, **kwargs)) - {clue.id}
+
+        self.memory.entries_held = without_the_clue  # type: ignore[method-assign]
         before = await self.texts()
         form = name_card.FixSpellingForm(self.campaign.id, clue.id, "Branok's deed")
         form.name = SimpleNamespace(value="Brannoch's deed")  # type: ignore[assignment]
@@ -306,7 +315,7 @@ class ThePastTranscripts(NamesTest):
         keeper = await ui.save_name(self.memory, self.campaign, "Mirelle", "npc", [], [])
         await self.memory.add_alias(
             GUILD, self.campaign.id, keeper.id, "Brannoch Hall", kind="title", source="dm",
-            status="confirmed", secret=True,
+            status="confirmed", secret=True, dm_chose_secret=True,
         )  # fmt: skip
         await self.fix()
         texts = await self.texts()

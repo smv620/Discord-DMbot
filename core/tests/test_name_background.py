@@ -436,14 +436,21 @@ class ThePath(NamesTest):
         self.assertRegex(text, r"About [\d,]+ AI credits? for the lore\.")
         self.assertNotIn("cent", text)  # (the old cents wording is gone)
         self.assertIn("not a published book", text)
-        self.assertIn("does not keep it, only a short line", text)
+        self.assertIn(
+            "DMbot does not keep it. It keeps a short line beside each name until you answer it, "
+            "and, for you alone, the document's name and the heading each name was found under.",
+            text,
+        )
         self.assertEqual(
             [b.label for b in view.children],
             ["🤖 Find names", ui_bg.TRUTH_OFF, "Cancel", ui_bg.KNOWS_LABELS["world"]],
         )
-        # (#3098, owner 2026-10-31: the form starts on "Everyone knows it", marked Default)
-        self.assertIn("Everyone knows it", text)
+        # (#3098, owner 2026-10-31: the form starts on "🌍 Common knowledge", marked Default)
+        self.assertIn("🌍 Common knowledge", text)
         self.assertIn("(Default)", ui_bg.KNOWS_TEXT["world"])
+        # (the owner's words for the World choice, everywhere: #4537)
+        self.assertEqual(ui_bg.KNOWS_LABELS["world"], "🌍 Common knowledge")
+        self.assertIn("Everyone in the world knows this.", ui_bg.KNOWS_TEXT["world"])
         self.assertNotIn("(Default)", ui_bg.KNOWS_TEXT["spoilers"])
         self.assertIn("Tap the Players button to switch", text)
         self.ai.complete.assert_not_awaited()  # nothing is sent until the DM presses
@@ -668,6 +675,21 @@ class ThePath(NamesTest):
         (entity,) = await self.entities()
         self.assertEqual(entity.description, "From your background")
 
+    async def test_one_refused_name_leaves_out_only_itself_counted(self) -> None:  # (#5056)
+        bad = bg.Found("Brannoch", "npc", ("x" * 300,), (), "")  # (an other name too long to keep)
+        spell = bg.Found("Fireball", "spell", (), (), "")  # (a spell is never kept as an entry)
+        good = [bg.Found("Mirelle", "npc", (), (), ""), bg.Found("Oakmere", "place", (), (), "")]
+        refused: Counter[str] = Counter()
+        with self.assertLogs("dmbot.ui.name_background", "INFO") as logs:
+            stored = await ui_bg.store(
+                self.memory, self.campaign, [bad, spell, *good], refused=refused
+            )
+        self.assertEqual((len(stored["npc"]), len(stored["place"])), (1, 1))
+        self.assertEqual({e.name for e in await self.entities()}, {"Mirelle", "Oakmere"})
+        self.assertEqual(refused, Counter({"spelling": 1, "kind": 1}))
+        self.assertIn("kind=1, spelling=1", "".join(logs.output))
+        self.assertNotIn("Brannoch", "".join(logs.output))  # (counts only, never the name)
+
     async def test_a_name_read_from_a_picture_keeps_its_own_note(self) -> None:  # (#4003)
         from dmbot.memory.models import name_key
 
@@ -705,8 +727,27 @@ class ThePath(NamesTest):
                          held)  # fmt: skip
         self.assertEqual(ui_bg.not_held(stored, held), {"place": [entities["Northhaven"].id]})
 
+    async def test_held_picture_names_pass_the_texts_filters(self) -> None:
+        """#5056 point 4: an ordinary word and a generic item held from a picture are left out, as
+        the text's would be (an item stored `unique` was judged); a real name still goes in."""
+        from dmbot.memory.picture_names import ToCheck
+        from dmbot.memory.picture_read import Held, Sorted
+
+        sorted_ = Sorted(held=[
+            Held(bg.Found("Captain", "npc", (), (), ""), ToCheck(), 2, ""),
+            Held(bg.Found("dagger", "item", (), (), ""), ToCheck(), 3, ""),
+            Held(bg.Found("Wand of Conducting", "item", (), (), ""), ToCheck(), 4, ""),
+        ])  # fmt: skip
+        dropped: Counter[str] = Counter()
+        held = await ui_bg._store_held(
+            self.memory, self.campaign, sorted_, set(), [], {}, "map.pdf", dropped
+        )
+        self.assertEqual({e.name for e in await self.entities()}, {"Wand of Conducting"})
+        self.assertEqual(len(held), 1)
+        self.assertEqual(dropped["item_not_unique"], 1)
+
     async def test_the_players_line_comes_only_from_an_upload_they_all_know(self) -> None:
-        """#2967 slice a: "Everyone knows it" stores the read's line; a spoilers upload, a smart
+        """#2967 slice a: "🌍 Common knowledge" stores the read's line; a spoilers upload, a smart
         guess or a backstory never does; a line past the column's 120 letters is left to the DM,
         never cut; the DM's own note is never where it comes from."""
         about = "a dwarf merchant who leads a caravan"
@@ -1098,9 +1139,9 @@ class ThePath(NamesTest):
 
     async def test_a_busy_server_and_the_daily_limit_stop_it(self) -> None:
         _, view = await self.offer()
-        _ai_busy.add(GUILD)
+        _ai_busy[GUILD] = {""}
         await view._read(self.it())
-        _ai_busy.discard(GUILD)
+        _ai_busy.pop(GUILD, None)
         day = datetime.fromtimestamp(time.time(), UTC).strftime("%Y-%m-%d")
         _ai_reads[(GUILD, day)] = AI_READS_PER_DAY
         _, view = await self.offer()
