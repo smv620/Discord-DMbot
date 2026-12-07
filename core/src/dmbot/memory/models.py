@@ -10,6 +10,10 @@ import re
 import unicodedata
 import uuid
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # (description_from reads the upload kinds from here)
+    from dmbot.memory.description_from import From as DescriptionFrom
 
 # Entity status: new names start as proposed and are used for matching only. The NPC
 # tracker and PlotBot read confirmed data only.
@@ -279,6 +283,8 @@ class NewName:
     secrets: tuple[str, ...] = ()
     role: str | None = None  # for a character: player character, NPC or god
     note: str = ""  # shown with a suggestion until the DM decides (a quote, how it was found)
+    # Where the note's words came from (#5333, `description_from`): None is unknown, never quoted.
+    note_from: DescriptionFrom | None = None
     place_level: str | None = None  # how big a place is, as the reader found it (#4173)
     form: str | None = None  # a place's form, water or route, as the reader found it (#4173 6a)
     # Not held back from the players: the DM said the world knows this name (an upload's "World

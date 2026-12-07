@@ -25,6 +25,7 @@ from typing import Any, Protocol
 from psycopg.types.json import Jsonb
 
 from dmbot import lineage
+from dmbot.memory import description_from as dfrom
 from dmbot.memory import graph_review as gr
 from dmbot.memory.scene_step import parse_ref
 from dmbot.memory.store import MemoryStore
@@ -173,7 +174,9 @@ class GraphReviews:
         async with self._memory._read(guild_id, campaign_id, snapshot=True) as scope:
             cur = await scope.conn.execute(
                 "SELECT id, name, type, description, status, merged_into, unnamed,"
-                " made_by_commit FROM memory_entities WHERE guild_id = %s AND campaign_id = %s"
+                " made_by_commit, description_from, description_upload_kind,"
+                " description_speakers FROM memory_entities WHERE guild_id = %s"
+                " AND campaign_id = %s"
                 " AND id = ANY(%s::text[])",
                 (*scope.ids, ids),
             )
@@ -217,7 +220,7 @@ class GraphReviews:
                 eid, str(e["name"]), str(e["type"]), str(e["description"] or ""),
                 scenes.get(eid, ""), tuple(await self._lines(guild_id, campaign_id, eid, agreed)),
                 lore=tuple(held)[:6], made_by=e["made_by_commit"],
-                lore_kinds=tuple(held.values())[:6],
+                lore_kinds=tuple(held.values())[:6], description_from=dfrom.of_row(e),
             )  # fmt: skip
         out: list[gr.Fix] = []
         seen: set[tuple[str, str]] = set()

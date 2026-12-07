@@ -71,6 +71,7 @@ from dmbot.memory import (
     whereabouts,
     world_notes,
 )
+from dmbot.memory import description_from as dfrom
 from dmbot.memory import hand_over as hand_over_mod
 from dmbot.memory import isolated as isolated_mod
 from dmbot.memory import join_questions as join_questions_mod
@@ -2653,6 +2654,7 @@ class MemoryStore:
             {
                 "id": new_id(), "type": subtype, "name": name,
                 "description": clean_text(aim)[:DESCRIPTION_MAX] if aim else "",
+                **dfrom.columns(dfrom.BY_DM if source == DM else None),
                 "status": CONFIRMED, "merged_into": None, "source": source,
                 "created_at": w.now, "played_by": None, "role": None, "needs_look": False,
                 "unique_item": None, "audience_limited": False, "party": False,
@@ -3201,7 +3203,9 @@ class MemoryStore:
             entity = await _entity_row(w, promise_id)
             if entity["type"] != threads_mod.PROMISE:
                 raise MemoryRuleError("That is not a promise.")
-            row = await w.update(ENTITIES, promise_id, {"description": text})
+            row = await w.update(
+                ENTITIES, promise_id, {"description": text, **dfrom.columns(dfrom.BY_DM)}
+            )
             return Written(_entity(row), w.batch)
 
     async def link_event(
@@ -3876,6 +3880,7 @@ class MemoryStore:
                 {
                     "id": new_id(), "type": DEED, "name": words[:DEED_NAME_MAX],
                     "description": words, "status": CONFIRMED, "merged_into": None,
+                    **dfrom.columns(dfrom.BY_DM if source == DM else None),
                     "source": source, "created_at": w.now, "played_by": None, "role": None,
                     "needs_look": False, "unique_item": None, "audience_limited": False,
                     "party": False,
@@ -4201,6 +4206,8 @@ class MemoryStore:
                 "type": kind,
                 "name": unnamed_mod.stored(word, anchor_name),
                 "description": details.strip(),
+                # (#5333: no caller gives details today; any that does is of unknown source)
+                **dfrom.columns(None),
                 "status": PROPOSED,
                 "merged_into": None,
                 "source": "extractor",
@@ -5140,6 +5147,8 @@ class MemoryStore:
                 {
                     "id": new_id(), "type": kind, "name": name,
                     "description": _met_description(str(row["what"]), int(row["count"])),
+                    # (the words the table said when they met them, #5333)
+                    **dfrom.columns(dfrom.heard(int(u) for u in row["speaker_ids"])),
                     "status": CONFIRMED, "merged_into": None, "source": DM,
                     "created_at": w.now, "played_by": None, "role": role,
                     "needs_look": False, "unique_item": None,
@@ -5349,6 +5358,7 @@ class MemoryStore:
                     {
                         "id": entity_id, "type": kind, "name": name,
                         "description": n.note[:DESCRIPTION_MAX],
+                        **dfrom.columns(n.note_from),
                         "status": n.status, "merged_into": None,
                         "source": entity_source or source,
                         "created_at": w.now, "played_by": None, "role": role,
@@ -5859,6 +5869,9 @@ class MemoryStore:
                     "unnamed_role": None,
                     "unnamed_what": None,
                     "description": description,
+                    # (#5333: the label's words have no recorded source, so any of them in it
+                    # makes the description's source unknown; kept whole, it keeps its mark)
+                    **dfrom.columns(dfrom.of_row(current) if description == had else None),
                 }
                 keep_old = False
             if current.get("described"):
@@ -5975,7 +5988,10 @@ class MemoryStore:
             current = await _entity_row(w, entity_id)
             if current["status"] != PROPOSED:
                 raise MemoryRuleError(NOT_FOUND)
-            row = await w.update(ENTITIES, entity_id, {"description": note})
+            # (#5333: the DM's own words; a scan's note is DMbot's, from lines it keeps no
+            # speakers of, so unknown)
+            mark = dfrom.BY_DM if source == DM else None
+            row = await w.update(ENTITIES, entity_id, {"description": note, **dfrom.columns(mark)})
             return Written(_entity(row), w.batch)
 
     async def set_players_text(
@@ -6724,6 +6740,7 @@ class MemoryStore:
                     {
                         "id": new_id(), "type": kind, "name": part, "role": current["role"],
                         "description": current["description"], "status": PROPOSED,
+                        **{c: current[c] for c in dfrom.COLUMNS},  # (the same words: #5333)
                         "merged_into": None, "source": current["source"],
                         "created_at": w.now, "played_by": None,
                         "needs_look": False, "unique_item": None,
@@ -6968,6 +6985,7 @@ class MemoryStore:
                     {
                         "id": new_id(), "type": "character", "name": part, "role": "npc",
                         "description": current["description"], "status": PROPOSED,
+                        **{c: current[c] for c in dfrom.COLUMNS},  # (the same words: #5333)
                         "merged_into": None, "source": current["source"],
                         "created_at": w.now, "played_by": None,
                         "needs_look": False, "unique_item": None,
@@ -10176,6 +10194,7 @@ class MemoryStore:
                     "type": "concept",
                     "name": name,
                     "description": "Typed by the DM for a misheard word",
+                    **dfrom.columns(None),  # (DMbot's own words: no one's to quote, #5333)
                     "status": PROPOSED,
                     "merged_into": None,
                     "source": DM,
@@ -13405,6 +13424,8 @@ async def _make_entity(
             "type": type,
             "name": name,
             "description": description.strip(),
+            # (#5333: the DM's own words; any other maker's are DMbot's fixed words, unknown)
+            **dfrom.columns(dfrom.BY_DM if source == DM else None),
             "status": status,
             "merged_into": None,
             "source": source,

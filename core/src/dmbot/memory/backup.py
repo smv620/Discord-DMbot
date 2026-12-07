@@ -38,6 +38,7 @@ from dmbot.memory import (
     thread_parts,
     whereabouts,
 )
+from dmbot.memory import description_from as dfrom
 from dmbot.memory import threads as threads_mod
 from dmbot.memory import unnamed as unnamed_mod
 from dmbot.memory._changes import (
@@ -104,6 +105,7 @@ from dmbot.memory.models import (
     STORY_LANGUAGE_MAX,
     THREAD_STATES,
     THREAD_TYPES,
+    UPLOAD_KINDS,
     WHEN_FROMS,
     WHEN_WORDS_MAX,
     is_id,
@@ -222,6 +224,8 @@ _CHOICES: dict[str, Sequence[str]] = {
     "place_level_from": place_levels.FROM,
     "form": place_levels.FORMS,  # a place's form (#4173 slice 6a)
     "form_from": place_levels.FROM,
+    "description_from": dfrom.ORDER,  # (where a description's words came from, #5333)
+    "description_upload_kind": tuple(sorted(UPLOAD_KINDS)),
     "length_unit": route_length.UNITS,  # (a route's stated length, #4255)
     "length_from": place_levels.FROM,
     "setting_from": (*place_levels.FROM, "declined"),  # who made it the setting (#4173 slice 2b)
@@ -261,6 +265,8 @@ _NULLABLE = {
     "length_words", "length_amount", "length_unit", "length_from",  # (a route's length, #4255)
     "toward_id", "toward_lineage", "toward_culture_id",  # (an attitude's one target, #4229)
     "when_earliest", "when_latest", "learned_game_time",  # (not known: None, #5362)
+    # (where a description's words came from: None is unknown, #5333)
+    "description_from", "description_upload_kind", "description_speakers",
 }  # fmt: skip
 
 
@@ -326,9 +332,10 @@ def _valid(column: str, value: object) -> bool:
             and len(value) <= LIST_MAX
             and all(isinstance(v, str) and 0 < len(v) <= LINE_REF_MAX for v in value)
         )
-    if column == "speaker_ids":  # Discord ids, or a negative placeholder for a speaker with no
-        # Discord account (an import's, #3690): the bot writes those itself, so its own file must
-        # pass (#4858, where every claim of an imported session refused the restore)
+    if column in ("speaker_ids", "description_speakers"):
+        # Discord ids, or a negative placeholder for a speaker with no Discord account (an
+        # import's, #3690): the bot writes those itself, so its own file must pass (#4858, where
+        # every claim of an imported session refused the restore)
         return (
             isinstance(value, list)
             and len(value) <= LIST_MAX
@@ -974,6 +981,10 @@ def _with_definition_fields(rows: list[Any]) -> list[Any]:
                 "length_from": None,
                 "players_text": None,  # from before the players' line (#2967)
                 "described": None,  # from before #5173: every entry's name was a name
+                # from before #5333: where a description's words came from is unknown
+                "description_from": None,
+                "description_upload_kind": None,
+                "description_speakers": None,
                 **raw,
             }
             if "setting_from" not in raw:  # (from before #4173 slice 2b: a setting was the DM's)
@@ -1691,6 +1702,9 @@ def _check_states(onto: Ontology, by_tag: dict[str, list[dict[str, Any]]]) -> No
         or (r.get("form") is not None and not onto.is_a(r["type"], "place"))
         or (r.get("form") is None) != (r.get("form_from") is None)
         or not _length_whole(r, on_a_route=r.get("form") == "route")
+        # an upload's kind only with an upload, speakers only with a session (#5333)
+        or (r.get("description_upload_kind") is not None and r.get("description_from") != "upload")
+        or (r.get("description_speakers") is not None and r.get("description_from") != "session")
         for r in by_tag["entity"]
     ):
         raise CampaignError(DAMAGED)

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 import psycopg
 
+from dmbot.memory import description_from as dfrom
 from dmbot.memory import (
     descriptions,
     evidence,
@@ -1798,6 +1799,7 @@ class ClaimStore:
                     {
                         "id": new_id(), "type": kind, "name": name, "role": role,
                         "description": f"Heard {sum(times[k] for k in group)} times",
+                        **dfrom.columns(None),  # (DMbot's own words: no one's to quote, #5333)
                         "status": PROPOSED, "merged_into": None, "source": EXTRACTOR,
                         "created_at": w.now, "played_by": None,
                         "needs_look": False,

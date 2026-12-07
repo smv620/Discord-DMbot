@@ -208,7 +208,7 @@ class TheBackup(_Base):
             " WHERE table_schema = current_schema()"
             " AND (data_type = 'bigint' OR udt_name = '_int8')",
         )
-        named = re.compile(r"(_id|_ids|_by)$|^(guild|user|speakers|speaker_ids|played_by)$")
+        named = re.compile(r"(_id|_ids|_by|speakers)$|^(guild|user|speaker_ids|played_by)$")
         missing = sorted(
             f"{r['t']}.{r['c']}"
             for r in rows
