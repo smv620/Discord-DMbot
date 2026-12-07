@@ -14,9 +14,10 @@ from __future__ import annotations
 # in code, never searched in SQL, so text and not five columns; '' for none). The claim keeps the
 # reader's words and whether the table saw it (`when_said`, `when_seen`), for slice 3.
 #
-# Nothing happens after it was learned (rule 3), so the database refuses a `when_latest` after
-# `learned_game_time` when both are set, and a span that ends before it starts. Every column has a
-# default and nothing fills it yet, so no row changes and no row-level security is opened. The
+# Nothing happens after it was learned (rule 3), so the database refuses a `when_latest` or a
+# `when_earliest` after `learned_game_time` when both are set (a span may have only its start),
+# and a span that ends before it starts. Every column has a default and nothing fills it yet, so
+# no row changes and no row-level security is opened. The
 # columns sit on rows that are already isolated, backed up and moved with their campaign: nothing
 # new for `campaigns/tables.py` or the move cascade.
 SQL = r"""
@@ -34,7 +35,10 @@ SQL = r"""
             CHECK (when_earliest IS NULL OR when_latest IS NULL OR when_earliest <= when_latest),
         ADD CONSTRAINT memory_relations_when_not_after_learned
             CHECK (when_latest IS NULL OR learned_game_time IS NULL
-                   OR when_latest <= learned_game_time);
+                   OR when_latest <= learned_game_time),
+        ADD CONSTRAINT memory_relations_when_start_not_after_learned
+            CHECK (when_earliest IS NULL OR learned_game_time IS NULL
+                   OR when_earliest <= learned_game_time);
     ALTER TABLE memory_claims
         ADD COLUMN when_said TEXT NOT NULL DEFAULT ''
             CHECK (char_length(when_said) <= 200),

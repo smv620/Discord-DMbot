@@ -45,7 +45,7 @@ def visit(learned: int | None) -> Relation:
 
 class TheCardWords(unittest.TestCase):
     def test_a_learned_visit_says_its_day_in_the_campaigns_calendar(self) -> None:
-        self.assertEqual(learned_after(visit(DAY_5), Calendar()), " · learned Day 5")
+        self.assertEqual(learned_after(visit(DAY_5), Calendar()), " · learned on Day 5")
 
     def test_no_learned_time_or_no_calendar_says_nothing(self) -> None:
         self.assertEqual(learned_after(visit(None), Calendar()), "")
@@ -54,7 +54,7 @@ class TheCardWords(unittest.TestCase):
     def test_the_line_carries_it_after_the_place(self) -> None:
         r = visit(DAY_5)
         row = Row(r.id, "was last seen in", "Veldmoor", False, r, "", learned_after(r, Calendar()))
-        self.assertEqual(connection_line(row), "was last seen in **Veldmoor** · learned Day 5")
+        self.assertEqual(connection_line(row), "was last seen in **Veldmoor** · learned on Day 5")
         plain = dataclasses.replace(row, learned="")
         self.assertEqual(connection_line(plain), "was last seen in **Veldmoor**")
 
@@ -118,6 +118,7 @@ class TheBackupChecks(unittest.TestCase):
         self.assertTrue(whole({"when_latest": 10, "learned_game_time": 10}))
         self.assertFalse(whole({"when_latest": 11, "learned_game_time": 10}))
         self.assertFalse(whole({"when_earliest": 12, "when_latest": 11}))
+        self.assertFalse(whole({"when_earliest": 11, "learned_game_time": 10}))  # (only a start)
 
 
 class LearnedTime(ConfirmedMemoryTest):
@@ -213,6 +214,18 @@ class LearnedTime(ConfirmedMemoryTest):
         await self.clock_row(100, None, DAY_5)
         await self.clock_row(600, 1, DAY_7)  # (split, and nobody placed in a group)
         kept = await self.keep("is in", "Veldmoor", "3")
+        self.assertIsNone(kept.learned_game_time)
+
+    async def test_an_imported_session_is_not_known(self) -> None:
+        """Its lines carry the dates the DM chose: a live clock running then is a coincidence."""
+        await self.clock_row(100, None, DAY_5)
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute(
+                "INSERT INTO session_imports (guild_id, campaign_id, session_id, import_id,"
+                " file_name, imported_by, imported_at) VALUES (%s, %s, 's500', %s, 'a.txt', 7, 1)",
+                (GUILD_A, self.c, new_id()),
+            )
+        kept = await self.keep("is in", "Veldmoor", "1")
         self.assertIsNone(kept.learned_game_time)
 
     async def test_any_other_kind_keeps_none(self) -> None:
@@ -365,6 +378,7 @@ class TheMigration(unittest.IsolatedAsyncioTestCase):
         for change in (
             "when_latest = 11, learned_game_time = 10",  # (after it was learned, rule 3)
             "when_earliest = 12, when_latest = 11",  # (ends before it starts)
+            "when_latest = NULL, when_earliest = 11",  # (only a start, after it was learned)
             "when_from = 'guessed'",
             "learned_game_time = -1",
         ):

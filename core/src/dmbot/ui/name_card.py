@@ -337,7 +337,7 @@ class Row:
     after: str = (
         ""  # words after the name, for the few that read "is where **Tavin** was last seen"
     )
-    learned: str = ""  # " · learned Summer 5th, 1201 AR" on a visit with a learned time (#5362)
+    learned: str = ""  # " · learned on Day 5" on a visit with a learned time (#5362)
 
 
 # A place's parent DMbot assumed from where the story was (#4173 slice 3): the DM's card only
@@ -355,12 +355,13 @@ def length_after(r: Relation) -> str:
     return f" · {_md(r.length_words)}{mark}"
 
 
-LEARNED = " · learned {day}"  # (when the table learned a visit, #5362; nothing when not known)
+LEARNED = " · learned on {day}"  # (when the table learned a visit, #5362; nothing when not known)
 
 
 def learned_after(r: Relation, calendar: Calendar | None) -> str:
-    """When the table learned it, after its line (#5362, fact_times.md 2.1): " · learned Summer
-    5th, 1201 AR", in the campaign's calendar words. Nothing when it isn't known (no clock ran, an
+    """When the table learned it, after its line (#5362, fact_times.md 2.1): " · learned on Summer
+    5th, 1201 AR", in the campaign's calendar words ("on", the Expert's: it reads as when the table
+    learned it, not when the visit happened). Nothing when it isn't known (no clock ran, an
     imported session) or no calendar was read for this card, never a guess. Only a visit has one."""
     if r.learned_game_time is None or calendar is None:
         return ""

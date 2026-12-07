@@ -118,6 +118,17 @@ DM = "dm"
 WHEN_WORDS_MAX = 200
 WHEN_FROMS = ("", "said", "worked_out", "seen", DM)
 
+
+def when_fits(earliest: int | None, latest: int | None, learned: int | None) -> bool:
+    """Whether a fact's times hold together (#5362, fact_times.md rule 3), as the database's own
+    checks say: a span that doesn't end before it starts, and no part of it after it was learned.
+    The store checks it before a write (a twin gains a learned time only when it fits), so the
+    database's own error is never what a DM meets; slice 5's Change when refuses in plain words."""
+    if earliest is not None and latest is not None and earliest > latest:
+        return False
+    return learned is None or all(t is None or t <= learned for t in (earliest, latest))
+
+
 # What state facts say (docs/STORY_MEMORY.md, "State facts"): beings have a condition among
 # the first group, items and places among the second. The rules for changing one live in
 # `ontology.STATE_CHANGES`.

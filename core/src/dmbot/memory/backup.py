@@ -110,6 +110,7 @@ from dmbot.memory.models import (
     lookup_key,
     name_key,
     new_id,
+    when_fits,
 )
 from dmbot.memory.ontology import (
     ACTIVE,
@@ -290,9 +291,7 @@ def _when_whole(r: Mapping[str, Any]) -> bool:
     numbers = [n for n in (earliest, latest, learned) if n is not None]
     if not all(isinstance(n, int) and not isinstance(n, bool) for n in numbers):
         return True  # (not numbers: `_valid` refuses the file for its column)
-    if earliest is not None and latest is not None and earliest > latest:
-        return False
-    return latest is None or learned is None or latest <= learned
+    return when_fits(earliest, latest, learned)
 
 
 def _valid(column: str, value: object) -> bool:

@@ -228,6 +228,7 @@ from dmbot.memory.models import (
     name_key,
     new_id,
     spelling_key,
+    when_fits,
 )
 from dmbot.memory.ontology import (
     ACTIVE,
@@ -9004,7 +9005,7 @@ class MemoryStore:
                 learned is not None
                 and live
                 and same.learned_game_time is None
-                and (same.when_latest is None or same.when_latest <= learned)  # (rule 3)
+                and when_fits(same.when_earliest, same.when_latest, learned)  # (rule 3)
             ):
                 # (a visit kept before the clock ran, or before #5362, learns when it was learned;
                 # one that has a time keeps the first)
@@ -11223,6 +11224,17 @@ async def _cited_lines(
     return list(await cur.fetchall())
 
 
+async def _imported(w: Changes, session_started_at: int) -> bool:
+    """Whether this campaign's session that began then was imported (`session_imports`)."""
+    cur = await w.conn.execute(
+        "SELECT 1 FROM session_imports i JOIN transcript_sessions s"
+        " ON s.id = i.session_id AND s.guild_id = i.guild_id"
+        " WHERE s.guild_id = %s AND s.campaign_id = %s AND s.started_at = %s LIMIT 1",
+        (w.guild_id, w.campaign_id, session_started_at),
+    )
+    return await cur.fetchone() is not None
+
+
 async def learned_at(
     w: Changes, session_started_at: int | None, lines: Sequence[str]
 ) -> int | None:
@@ -11230,9 +11242,11 @@ async def learned_at(
     cited line that is still there (`_cited_lines`). When the party was split, the clock of the
     group that line's own speaker was in (`group_of_speakers`): never another line's speaker, whose
     group may not have heard it. None when that can't be told (the DM spoke it, nobody placed), and
-    for no session, no line, or no clock row at or before the line (an imported session usually has
-    none): "not known", never a guess (rule 1)."""
-    if session_started_at is None:
+    for no session, no line, or no clock row at or before the line: "not known", never a guess (rule
+    1). An imported session is always not known: its lines carry the dates the DM chose, and a live
+    clock that happened to run then would order and bound its facts on a coincidence (the Expert,
+    on #5362; unlike `split_scene`, which reads the clock there on purpose, #4034)."""
+    if session_started_at is None or await _imported(w, session_started_at):
         return None
     rows = await _cited_lines(w, session_started_at, lines)
     if not rows:
