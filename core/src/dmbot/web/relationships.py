@@ -60,6 +60,7 @@ from dmbot.web import (
     route_lengths,
     visit_learned,
     visit_whens,
+    waiting_visits,
     which_choices,
 )
 from dmbot.web.names import _parse
@@ -1942,7 +1943,7 @@ async def read_waiting(
     totals = got.get("totals") or {}
     total_claims = max(int(totals.get("claims", 0)), len(claims))  # (the lists are cut at caps)
     total_backstory = max(int(totals.get("backstory", 0)), len(backstory))
-    return {
+    page = {
         "claims": claims,
         "backstory": backstory,
         "which": which,
@@ -1954,3 +1955,8 @@ async def read_waiting(
             "all": total_claims + total_backstory + len(which),
         },
     }
+    try:
+        await waiting_visits.with_waiting_visits(db, session, ref, page)
+    except Exception:  # (the question's time words are extra: the page keeps its usual line)
+        log.exception("waiting visits: read failed")
+    return page
