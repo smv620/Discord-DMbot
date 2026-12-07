@@ -58,6 +58,28 @@ class TheOrder(unittest.TestCase):
         self.assertEqual(wb.visit_order(bryn, targos, NO_LINES), -1)
         self.assertEqual(wb.visit_order(targos, bryn, NO_LINES), 1)
 
+    def test_a_time_the_dm_set_is_never_held_back_as_told(self) -> None:
+        """Rule 4 holds a told visit back when nothing places it. A visit the DM gave "not known"
+        keeps its words but `when_from` is "dm": it is not told, so the learned order decides
+        (fact_times.md 2.7)."""
+        seen_here = visit("1", TARGOS, S1, **seen(minute_of(5, 12)))
+        told = visit(
+            "2", BRYN, S2, when_words="a while back", learned_game_time=minute_of(10, 12),
+            when_from="said",
+        )  # fmt: skip
+        self.assertIsNone(wb.visit_order(told, seen_here, NO_LINES))  # (rule 4)
+        by_dm = dataclasses.replace(told, when_from="dm")
+        self.assertEqual(wb.visit_order(by_dm, seen_here, NO_LINES), 1)  # (the learned order)
+
+    def test_a_dm_day_that_overlaps_falls_to_the_learned_order_not_rule_4(self) -> None:
+        here = visit("1", TARGOS, S1, **seen(minute_of(10, 12)))
+        first = day(10)[0]
+        by_dm = visit(
+            "2", BRYN, S2, when_words="a while back", when_from="dm", when_earliest=first,
+            when_latest=minute_of(10, 14), learned_game_time=minute_of(10, 14),
+        )  # fmt: skip
+        self.assertEqual(wb.visit_order(by_dm, here, NO_LINES), 1)
+
     def test_seen_against_two_days_ago(self) -> None:
         here = visit("1", TARGOS, S1, **seen(minute_of(10, 12)))
         first, last = day(8)
