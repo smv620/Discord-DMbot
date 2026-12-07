@@ -50,6 +50,7 @@ from dmbot.web import (
     pc_icons,
     road_conditions,
     route_lengths,
+    visit_whens,
     which_choices,
 )
 from dmbot.web.names import _parse
@@ -428,6 +429,8 @@ async def read_web(
     # a route's stated length (#4392): a length DMbot only read is the DM's alone (the door
     # leaves it out for anyone else), and only the DM's own view says it was read
     await route_lengths.with_route_lengths(db, session, ref, page, full=bool(own_view))
+    # which connections are kept visits the DM may change the time of (#5408; the DM's view only)
+    await visit_whens.with_visit_whens(db, session, ref, page, full=bool(own_view))
     # a road's condition (#4451): a player is told only of one the DM kept and showed (the door)
     await road_conditions.with_road_conditions(db, session, ref, page, full=bool(own_view))
     # each player character's picture, for the nodes this person may see (#3621)
@@ -1377,6 +1380,7 @@ async def read_answer(db: Database, session: Session, ref: str, answer: str) -> 
             "names-fixed-",
             "world-",
             "route-",
+            "visit-when",
             "road-",
             "maps-",
             "thread-",
@@ -1548,6 +1552,16 @@ async def read_answer(db: Database, session: Session, ref: str, answer: str) -> 
             else None,
             "waits": waited["waits"],
             "progress": _name_action_progress(got),
+        }
+    if got["action"] == "visit-when":
+        # 📅 Change when (#5408): a refusal is the store's own sentence, never a code or a raw error
+        why = web_actions.visit_when_words(str(got["error"] or ""))
+        batches = got.get("resultBatches") or []
+        return {
+            "state": got["state"],
+            "error": "visit_when" if why else got["error"],
+            **({"why": why} if why else {}),
+            "batch": int(batches[0]) if got["state"] == "done" and batches else None,
         }
     edge = None
     if str(got["action"]).startswith(("claim-", "backstory-")):

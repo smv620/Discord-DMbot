@@ -7,6 +7,8 @@
 // Off (CONNECTION_PANEL_LIVE) the old panel, WebLinePanel, is shown as it was. Its own file, loaded when a line is chosen.
 import RoadCondition from "./RoadCondition";
 import RouteLength from "./RouteLength";
+import VisitWhen from "./VisitWhen";
+import { VISIT_WHEN_LIVE } from "../content/visit-when-switch";
 import { ROUTE_LENGTH_LIVE } from "../content/route-length-switch";
 import { ROAD_CONDITION_LIVE } from "../content/road-condition-switch";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -455,6 +457,10 @@ function Line({
               canEdit={canEdit}
               onChanged={() => reload?.()}
             />
+          )}
+          {/* 📅 Change when on a kept visit (#5408): behind VISIT_WHEN_LIVE; the DM's own view only (the API sends `when` to no one else). */}
+          {VISIT_WHEN_LIVE && canEdit && link.when && (
+            <VisitWhen api={api} refId={refId} id={link.id} offer={link.when} canEdit={canEdit} onChanged={() => reload?.()} />
           )}
           {/* A road's condition (#4451): behind ROAD_CONDITION_LIVE. The road is named by its two ends, as the panel names them. */}
           {ROAD_CONDITION_LIVE && (link.road || link.condition) && (
