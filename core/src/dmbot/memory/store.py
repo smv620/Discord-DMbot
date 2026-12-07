@@ -228,6 +228,7 @@ from dmbot.memory.models import (
     name_key,
     new_id,
     spelling_key,
+    when_fits,
 )
 from dmbot.memory.ontology import (
     ACTIVE,
@@ -252,7 +253,7 @@ from dmbot.memory.sounds import sound_codes
 from dmbot.memory.voice import split_effect_note
 from dmbot.names import not_names
 from dmbot.timebot.calendar import names_of as calendar_names
-from dmbot.timebot.stamp import group_at, group_of_speakers
+from dmbot.timebot.stamp import game_time_at, group_at, group_of_speakers
 
 log = logging.getLogger(__name__)
 
@@ -681,6 +682,9 @@ def _relation(r: dict[str, Any]) -> Relation:
         length_unit=r.get("length_unit"), length_approx=bool(r.get("length_approx")),
         length_from=r.get("length_from"), hand_over=str(r.get("hand_over") or ""),
         hand_over_from=str(r.get("hand_over_from") or ""),
+        when_words=str(r.get("when_words") or ""), when_earliest=r.get("when_earliest"),
+        when_latest=r.get("when_latest"), when_from=str(r.get("when_from") or ""),
+        when_in=str(r.get("when_in") or ""), learned_game_time=r.get("learned_game_time"),
     )  # fmt: skip
 
 
@@ -718,6 +722,12 @@ def _relation_row(rel: Relation) -> dict[str, Any]:
         "length_from": rel.length_from,
         "hand_over": rel.hand_over,
         "hand_over_from": rel.hand_over_from,
+        "when_words": rel.when_words,
+        "when_earliest": rel.when_earliest,
+        "when_latest": rel.when_latest,
+        "when_from": rel.when_from,
+        "when_in": rel.when_in,
+        "learned_game_time": rel.learned_game_time,
     }
 
 
@@ -8850,6 +8860,7 @@ class MemoryStore:
         hand_over: str = "",
         hand_over_from: str = "",
         end_reason: str | None = None,
+        learned_game_time: int | None = None,
     ) -> tuple[Relation, list[Flag]]:
         """`add_relation` inside a write that is already open (#1301), with the same checks;
         the write's own source is the fact's source. The caller opened `w` for the right
@@ -8867,7 +8878,10 @@ class MemoryStore:
         here replaces the place's assumed one (see `_replace_assumed`). `route_state` (#4173 slice
         6d): on a `route_to` only, known (""), travelled or planned (`route_words`).
         `hand_over`, `hand_over_from` and `end_reason`: see `add_relation` (#4170); a twin already
-        there gains the hand-over when it has none, and a twin is never ended here."""
+        there gains the hand-over when it has none, and a twin is never ended here.
+        `learned_game_time` (#5362): the game minute the table learned it (`learned_at`), kept on a
+        visit only in this slice (fact_times.md, slice 2); any other kind keeps None. A twin that
+        has none gains it; one that has one keeps it (the first time it was learned)."""
         source = made_by or w.source
         if bool(hand_over) != bool(hand_over_from) or (hand_over and hand_over not in END_REASONS):
             raise ValueError("A hand-over is a reason and who it came from.")
@@ -8929,6 +8943,15 @@ class MemoryStore:
             subject_id: (await _entity_row(w, subject_id))["type"],
             object_id: (await _entity_row(w, object_id))["type"],
         }
+        # (#5362: only a visit carries when it was learned in this slice; other kinds wait for their
+        # own ruling, so their value is dropped here whoever passed it)
+        learned = (
+            learned_game_time
+            if whereabouts.is_visit(pred.key, detail, types[subject_id], types[object_id])
+            else None
+        )
+        if learned is not None and (isinstance(learned, bool) or learned < 0):
+            raise ValueError("A game time is a minute from Day 1.")
         if pred.key == route_words.ROUTE_TO:
             detail = route_words.canonical(detail)  # ("by road" and "highway" are one road)
         elif route_state:
@@ -8964,6 +8987,7 @@ class MemoryStore:
             knows_how=knows_how if pred.key == KNOWS and _people(types.values()) else "",
             both_ways=both_ways, assumed=assumed, route_state=route_state,
             end_reason=end_reason, hand_over=hand_over, hand_over_from=hand_over_from,
+            learned_game_time=learned,
         )  # fmt: skip
         existing = await _relations_touching(w, s, o)
         same = duplicate_of(
@@ -8992,6 +9016,15 @@ class MemoryStore:
             if hand_over and live and not same.hand_over and same.to_session_at is None:
                 # (a live twin kept by the sale's press now says how it came, #4170)
                 upgrade = {**upgrade, "hand_over": hand_over, "hand_over_from": hand_over_from}
+            if (
+                learned is not None
+                and live
+                and same.learned_game_time is None
+                and when_fits(same.when_earliest, same.when_latest, learned)  # (rule 3)
+            ):
+                # (a visit kept before the clock ran, or before #5362, learns when it was learned;
+                # one that has a time keeps the first)
+                upgrade = {**upgrade, "learned_game_time": learned}
             if same.assumed and not assumed and live and status == CONFIRMED:
                 # (stated and kept now: the guess was right; a mere proposal changes nothing)
                 upgrade = {**upgrade, "assumed": False}
@@ -11178,22 +11211,68 @@ async def split_scene(
         return None
     if not await _ever_split(w):
         return None  # (the party was never split: the common case, one read)
-    numbers = sorted({int(n) for n in lines if str(n).isascii() and str(n).isdecimal()})
-    rows = []
-    if numbers:
-        cur = await w.conn.execute(
-            "SELECT x.started_ms / 1000 AS at FROM ("
-            "  SELECT l.started_ms, row_number() OVER (ORDER BY l.started_ms, l.id) AS n"
-            "  FROM transcript_lines l JOIN transcript_sessions s"
-            "   ON s.id = l.session_id AND s.guild_id = l.guild_id"
-            "  WHERE s.guild_id = %s AND s.campaign_id = %s AND s.started_at = %s) x"
-            " WHERE x.n = ANY(%s)",
-            (w.guild_id, w.campaign_id, session_started_at, numbers),
-        )
-        rows = await cur.fetchall()
+    rows = await _cited_lines(w, session_started_at, lines)
     if not rows:
         return () if await _split_during_session(w, session_started_at) else None
     return await _scene_at(w, sorted({int(r["at"]) for r in rows}), speaker_ids)
+
+
+async def _cited_lines(
+    w: Changes, session_started_at: int, lines: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The claim's cited lines that are still there, in the order said: each one's moment (`at`,
+    Unix seconds) and speaker (`user_id`). `lines` are 1-based, as `extractor.readable` numbers the
+    session's lines (by `started_ms`, then id); one rule for `split_scene` and `learned_at`."""
+    numbers = sorted({int(n) for n in lines if str(n).isascii() and str(n).isdecimal()})
+    if not numbers:
+        return []
+    cur = await w.conn.execute(
+        "SELECT x.started_ms / 1000 AS at, x.user_id FROM ("
+        "  SELECT l.started_ms, l.user_id,"
+        "   row_number() OVER (ORDER BY l.started_ms, l.id) AS n"
+        "  FROM transcript_lines l JOIN transcript_sessions s"
+        "   ON s.id = l.session_id AND s.guild_id = l.guild_id"
+        "  WHERE s.guild_id = %s AND s.campaign_id = %s AND s.started_at = %s) x"
+        " WHERE x.n = ANY(%s) ORDER BY x.n",
+        (w.guild_id, w.campaign_id, session_started_at, numbers),
+    )
+    return list(await cur.fetchall())
+
+
+async def _imported(w: Changes, session_started_at: int) -> bool:
+    """Whether this campaign's session that began then was imported (`session_imports`)."""
+    cur = await w.conn.execute(
+        "SELECT 1 FROM session_imports i JOIN transcript_sessions s"
+        " ON s.id = i.session_id AND s.guild_id = i.guild_id"
+        " WHERE s.guild_id = %s AND s.campaign_id = %s AND s.started_at = %s LIMIT 1",
+        (w.guild_id, w.campaign_id, session_started_at),
+    )
+    return await cur.fetchone() is not None
+
+
+async def learned_at(
+    w: Changes, session_started_at: int | None, lines: Sequence[str]
+) -> int | None:
+    """The game minute the table learned a claim (#5362, fact_times.md 2.1): the clock at its first
+    cited line that is still there (`_cited_lines`). When the party was split, the clock of the
+    group that line's own speaker was in (`group_of_speakers`): never another line's speaker, whose
+    group may not have heard it. None when that can't be told (the DM spoke it, nobody placed), and
+    for no session, no line, or no clock row at or before the line: "not known", never a guess (rule
+    1). An imported session is always not known: its lines carry the dates the DM chose, and a live
+    clock that happened to run then would order and bound its facts on a coincidence (the Expert,
+    on #5362; unlike `split_scene`, which reads the clock there on purpose, #4034)."""
+    if session_started_at is None or await _imported(w, session_started_at):
+        return None
+    rows = await _cited_lines(w, session_started_at, lines)
+    if not rows:
+        return None
+    at, speaker = int(rows[0]["at"]), rows[0]["user_id"]
+    group = (
+        await group_of_speakers(w.conn, w.guild_id, w.campaign_id, [int(speaker)], at)
+        if speaker is not None
+        else None
+    )
+    return await game_time_at(w.conn, w.guild_id, w.campaign_id, at, group)
 
 
 async def split_scene_at_ms(
