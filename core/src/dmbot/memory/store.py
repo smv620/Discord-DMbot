@@ -9596,14 +9596,23 @@ class MemoryStore:
         character_id: str,
         *,
         source: str,
+        heard_in: tuple[int | None, Sequence[str]] | None = None,
     ) -> Written[bool]:
         """One character learns one statement (#2996): the DM keeps a "who learned what"
         proposal. One row at that character's own point of view, sure; nobody else changes. Once
         kept, the gate shows the statement (and the entries it names) to that character's player.
-        One change, so one Undo. Only the DM. Returns whether anything changed."""
+        One change, so one Undo. Only the DM. Returns whether anything changed.
+
+        `heard_in` (#5412, fact_times slice 6): the proposal's session and lines, so the row
+        carries when this character learned it: that session, and the clock at its first line
+        still there by its speaker's group (`learned_at`, as a fact's own time)."""
         async with self._write(guild_id, campaign_id, source) as w:
             await _not_assumed(w, kind, statement_id)
-            changed = await knowers.learn(w, kind, statement_id, character_id)
+            when = None
+            if heard_in is not None:
+                session_at, lines = heard_in
+                when = knowers.Learned(session_at, await learned_at(w, session_at, lines))
+            changed = await knowers.learn(w, kind, statement_id, character_id, when)
             return Written(changed, w.batch)
 
     async def learn_statements(
@@ -9758,6 +9767,17 @@ class MemoryStore:
             mine = frozenset(await knowers.characters_of(scope, user_id))
             viewer = gate.Viewer.player(mine) if mine else gate.Viewer.the_world()
             return await gate.entries_for(scope, viewer) | mine
+
+    async def own_learned_times(
+        self, guild_id: int, campaign_id: str, user_id: int, relation_ids: Sequence[str]
+    ) -> dict[str, int | None]:
+        """For a player (not a DM): when their own characters learned each of these connections,
+        where that was not with the table (#5412: told later, caught up, joined): the game minute,
+        or None when it wasn't told. A connection they learned with the table is left out, so its
+        own learned time stands. Who plays a character is read here, never from the request."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            mine = await knowers.characters_of(scope, user_id)
+            return await knowers.own_learned(scope, mine, relation_ids)
 
     async def connection_knowers(
         self, guild_id: int, campaign_id: str, relation_ids: Sequence[str]

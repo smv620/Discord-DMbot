@@ -247,7 +247,8 @@ _IDS = {"id", "entity_id", "fact_id", "merged_into", "used_by", "subject_id", "o
 _INTS = {"played_by", "speaker_id", "session_started_at", "decided_at", "created_at",
          "from_session_at", "to_session_at", "from_game_time", "to_game_time",
          "game_time", "max_per_subject", "closed_at", "session_at", "recorded_at",
-         "seq", "when_earliest", "when_latest", "learned_game_time"}  # fmt: skip
+         "seq", "when_earliest", "when_latest", "learned_game_time",
+         "learned_session_at"}  # fmt: skip
 _VERSIONS = {"version", "definition_version"}  # from 1 up (#1189)
 _LISTS = {"examples", "subject_types", "object_types", "conflicts_with", "sound_codes",
           "mention_ids", "covers", "not_this", "synonyms", "evidence_ids", "hidden_by"}  # fmt: skip
@@ -265,6 +266,7 @@ _NULLABLE = {
     "length_words", "length_amount", "length_unit", "length_from",  # (a route's length, #4255)
     "toward_id", "toward_lineage", "toward_culture_id",  # (an attitude's one target, #4229)
     "when_earliest", "when_latest", "learned_game_time",  # (not known: None, #5362)
+    "learned_session_at",  # (a knower's own, #5412: None is as the fact says)
     # (where a description's words came from: None is unknown, #5333)
     "description_from", "description_upload_kind", "description_speakers",
 }  # fmt: skip
@@ -778,7 +780,15 @@ def _check_rows(rows: list[Any]) -> dict[str, list[dict[str, Any]]]:
                 for c in ("about_entity_id", "state_id", "relation_id", "alias_id", "backstory_of")
             ) or not all(
                 _valid(c, raw[c])
-                for c in ("id", "perspective_id", "created_at", "confidence", "hidden_by")
+                for c in (
+                    "id",
+                    "perspective_id",
+                    "created_at",
+                    "confidence",
+                    "hidden_by",
+                    "learned_session_at",
+                    "learned_game_time",
+                )
             ):
                 raise CampaignError(DAMAGED)
         elif not all(_valid(c, raw[c]) for c in table.columns if c != "reading"):
@@ -1002,7 +1012,14 @@ def _with_definition_fields(rows: list[Any]) -> list[Any]:
         elif isinstance(raw, dict) and raw.get("table") == "knower":
             # from before a hide could put a row to sleep (#3082) and before a backstory's rows were
             # marked (#4795: unmarked, as the migration leaves a row it can't trace)
-            raw = {"hidden_by": [], "backstory_of": None, **raw}
+            # (and before a character's own learned time, #5412: as the fact says)
+            raw = {
+                "hidden_by": [],
+                "backstory_of": None,
+                "learned_session_at": None,
+                "learned_game_time": None,
+                **raw,
+            }
         elif isinstance(raw, dict) and raw.get("table") == "claim":
             raw = {
                 "reading": None,

@@ -836,6 +836,33 @@ async def confirm_assumed(
     await show_card(interaction, campaign_id, entity_id, replace=True, note=note)
 
 
+async def _own_times(
+    interaction: discord.Interaction,
+    memory: Any,
+    campaign: Campaign,
+    connections: Sequence[Relation],
+    secrets: bool,
+) -> list[Relation]:
+    """A player's card says when their own character learned a visit, where that was not with the
+    table (#5412, fact_times slice 6: "Tell Mira", a catch-up, a join): their own day replaces the
+    table's, and no line shows when their moment had no clock. The DM's card keeps the table's.
+    A failure to read leaves the table's day, never an error."""
+    visits = [r.id for r in connections if r.predicate == "located_in"]
+    if secrets or not visits:
+        return list(connections)
+    try:
+        own = await memory.own_learned_times(
+            campaign.guild_id, campaign.id, interaction.user.id, visits
+        )
+    except Exception:
+        log.warning("Couldn't read when a player's character learned a visit", exc_info=True)
+        return list(connections)
+    return [
+        dataclasses.replace(r, learned_game_time=own[r.id]) if r.id in own else r
+        for r in connections
+    ]
+
+
 async def _calendar(
     interaction: discord.Interaction, campaign: Campaign, connections: Sequence[Relation]
 ) -> Calendar | None:
@@ -1026,6 +1053,7 @@ async def show_card(
         tagged = tags.tag_for(entity, ties.get(entity_id, ()), dm=True)
         title = "" if tagged == entity.name else tagged
     summary_lines = await _summary_lines(interaction, memory, campaign, entity, secrets)
+    connections = await _own_times(interaction, memory, campaign, connections, secrets)
     calendar = await _calendar(interaction, campaign, connections)
     text = card_text(
         names,
@@ -1333,6 +1361,7 @@ async def show_section(
     if entity is None or entity.status != CONFIRMED:
         await _tell(interaction, GONE)
         return
+    connections = await _own_times(interaction, memory, campaign, connections, secrets)
     calendar = await _calendar(interaction, campaign, connections)
     lines = sections(
         names, entity_id, connections, secrets=secrets, standing=dm_standing, calendar=calendar
