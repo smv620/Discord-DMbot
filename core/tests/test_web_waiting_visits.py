@@ -1,0 +1,121 @@
+"""The waiting-visit question says when, on the website (#5400, migration 0666, web half of
+#5398): the DM's waiting page words a visit as Discord's card does (the same pure `visit_card`),
+from the door's time words and stored learned minute; a player gets no waiting page at all; a
+claim that is no visit, or has no time known, keeps its usual line; the game minute never reaches
+the page. Invented names. The wording tests need no database; the door tests need Postgres."""
+
+from __future__ import annotations
+
+import unittest
+from typing import Any
+
+from dmbot.timebot.calendar import Calendar, minute_of
+from dmbot.web import relationships, waiting_visits
+from dmbot.web.recaps import RecapError
+from tests.test_memory_claims import said
+from tests.test_web_link_actions import Editing
+
+VISIT = {"subject": "Mira Voss", "relationship": "went to", "object": "Far Hall", "details": ""}
+LEARNED = minute_of(5, 10)
+
+
+def asked(
+    said: str = "", *, seen: bool = False, learned: int | None = LEARNED, **claim: Any
+) -> str:
+    row = {"id": "k1", "said": said, "seen": seen, "learned": learned}
+    return waiting_visits.question({**VISIT, "at": 1_700_000_000, **claim}, row, Calendar())
+
+
+class TheWords(unittest.TestCase):
+    def test_a_day_said_is_asked_with_when_the_party_learned_it(self) -> None:
+        self.assertEqual(
+            asked("Day 3"),
+            "Mira Voss was in Far Hall on Day 3?"
+            " The party learned it on Day 5 (session of 14 Nov).",
+        )
+
+    def test_a_visit_the_table_watched_says_the_day_it_went(self) -> None:
+        self.assertEqual(
+            asked(seen=True), "Mira Voss went to Far Hall on Day 5 (session of 14 Nov)?"
+        )
+
+    def test_a_count_back_is_worked_out_from_when_it_was_learned(self) -> None:
+        self.assertIn("about Day 3", asked("two days ago"))
+
+    def test_no_words_and_no_learned_day_leaves_the_day_parts_out(self) -> None:
+        text = asked(learned=None)
+        self.assertIn("Mira Voss", text)
+        self.assertNotIn("Day", text)
+        self.assertNotIn("**", text)  # (words, never Discord's markdown or its icon)
+        self.assertNotIn("🗺", text)
+
+    def test_the_words_alone_without_a_learned_day_are_asked_as_said(self) -> None:
+        self.assertIn("a while back", asked("a while back", learned=None))
+
+    def test_a_claim_that_is_no_visit_has_no_question(self) -> None:
+        for claim in ({"relationship": "knows"}, {"object": ""}):
+            self.assertEqual(asked("Day 3", **claim), "")
+
+    def test_a_calendar_that_will_not_word_the_minute_never_stops_the_question(self) -> None:
+        self.assertIn("Mira Voss", asked("Day 3", learned=-1))
+
+    def test_nothing_known_of_its_time_is_still_a_question(self) -> None:
+        text = waiting_visits.question(VISIT, None, Calendar())
+        self.assertIn("Far Hall", text)
+
+
+class TheDoor(Editing):
+    async def claim(self, subject: str, obj: str, *, speaker: int = 7) -> str:
+        """A claim PlotBot found at the table, waiting for the DM (session of 14 Nov 2023)."""
+        await self.agree(speaker)
+        await self.claims.propose(
+            self.g, self.one.id, [said(subject, "knows", obj)], {"1": speaker},
+            opted_in={speaker}, prompt_version="p1", model="m1",
+            session_started_at=1_700_000_000,
+        )  # fmt: skip
+        found = await self.claims.waiting(self.g, self.one.id, opted_in={speaker})
+        return found[-1].id
+
+    async def visit(self, **columns: Any) -> str:
+        found = await self.claim("Mira Voss", "Far Hall")
+        await self.put(found, relationship="went to", **columns)
+        return found
+
+    async def waiting(self, who: Any = None) -> dict[str, Any]:
+        return await relationships.read_waiting(
+            self.web, who or self.session, self.cref, outside_engine=None
+        )
+
+    async def put(self, claim: str, **columns: Any) -> None:
+        async with self.db.guild(self.g) as conn:
+            for column, value in columns.items():
+                await conn.execute(
+                    f"UPDATE memory_claims SET {column} = %s WHERE guild_id = %s AND id = %s",
+                    (value, self.g, claim),
+                )
+
+    async def test_the_dm_sees_the_question_with_when(self) -> None:
+        found = await self.visit(when_said="Day 3")
+        await self.put(found, learned_game_time=LEARNED)
+        (row,) = [c for c in (await self.waiting())["claims"] if c["id"] == found]
+        self.assertEqual(
+            row["question"].split("? ")[1], "The party learned it on Day 5 (session of 14 Nov)."
+        )
+        self.assertTrue(row["question"].startswith("Mira Voss was in Far Hall on Day 3?"))
+        self.assertNotIn(str(LEARNED), str(row))  # (the minute never reaches the page)
+
+    async def test_a_claim_from_before_has_no_learned_day_and_no_guess(self) -> None:
+        found = await self.visit(when_said="Day 3")
+        (row,) = [c for c in (await self.waiting())["claims"] if c["id"] == found]
+        self.assertNotIn("learned it on", row["question"])
+
+    async def test_a_claim_that_is_no_visit_keeps_its_usual_line(self) -> None:
+        found = await self.claim("Mira Voss", "Far Hall")
+        (row,) = [c for c in (await self.waiting())["claims"] if c["id"] == found]
+        self.assertNotIn("question", row)
+        self.assertEqual(row["statement"], "Mira Voss knows Far Hall")
+
+    async def test_a_player_is_given_no_waiting_page(self) -> None:
+        await self.visit(when_said="Day 3")
+        with self.assertRaises(RecapError):
+            await self.waiting(self.player)
