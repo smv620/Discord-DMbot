@@ -4,9 +4,10 @@ players: last known in Bryn Shander (Day 12)", the words of Discord's name card.
 database door (`dmbot_web_kept_newer`, migration 0668) gives each mover's visit rows and the
 first transcript line numbers; this module builds the same `Relation` the store does and runs the
 one pure rule (`whereabouts.kept_newer`) and the one set of time words
-(`memory.kept_newer_words`, Discord's card too), so the website and Discord never disagree. Only the DM's own view asks (a player's response, and
-"See as…", never carry it: rule 7), and the page never gets a row, a line number or a minute: only
-the finished words on the shown visit's connection."""
+(`memory.kept_newer_words`, Discord's card too), so the website and Discord never disagree.
+Only the DM's own view asks (a player's response, and
+"See as…", never carry it: rule 7), and the page never gets a row, a line number or a minute:
+only the finished words on the shown visit's connection."""
 
 from __future__ import annotations
 
