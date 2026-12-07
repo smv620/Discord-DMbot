@@ -21,6 +21,7 @@ import discord
 
 from dmbot.campaigns.models import CampaignError
 from dmbot.dm_screen.clock import FAILED, GONE, _reply
+from dmbot.memory import mark_redate
 from dmbot.timebot import mark_phrases
 from dmbot.timebot.named_times import NamedTime
 from dmbot.timebot.store import MarksChange
@@ -112,10 +113,14 @@ async def mark_today(interaction: discord.Interaction, campaign_id: str, words: 
         return
     view = discord.ui.View(timeout=None)
     view.add_item(ClockMarkUndoButton(campaign_id, change.token))
-    with contextlib.suppress(discord.HTTPException):
-        await interaction.followup.send(
-            done_line(place, replaced_place(change, said)), view=view, ephemeral=True
-        )
+    try:
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.followup.send(
+                done_line(place, replaced_place(change, said)), view=view, ephemeral=True
+            )
+    finally:
+        # (the mark is saved: the re-date runs after the answer, whatever the answer did, #5428)
+        await mark_redate.after_mark(getattr(client, "memory", None), guild.id, campaign_id)
 
 
 class ClockMarkUndoButton(
@@ -161,5 +166,10 @@ class ClockMarkUndoButton(
         if not undone:
             await _reply(interaction, STALE)
             return
-        with contextlib.suppress(discord.HTTPException):
-            await interaction.edit_original_response(content=UNDONE, view=None)
+        try:
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.edit_original_response(content=UNDONE, view=None)
+        finally:
+            await mark_redate.after_mark(
+                getattr(client, "memory", None), guild.id, self.campaign_id
+            )

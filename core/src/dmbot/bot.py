@@ -352,6 +352,7 @@ from dmbot.memory import (
     importance_step,
     lore_context,
     lore_queue,
+    mark_redate,
     meaning,
     name_groups,
     name_reader,
@@ -6961,6 +6962,8 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             change = await self.clocks.set_mark(table.guild_id, campaign.id, user_id, said)
             changed = change.changed
             if changed:
+                # (first: the mark is saved, so the re-date runs even if the line below fails)
+                await mark_redate.after_mark(self.memory, table.guild_id, campaign.id)  # (#5428)
                 place = mark_phrases.words(said)
                 await clock_screen.say(
                     self,
@@ -15806,7 +15809,13 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             if self.clocks is None:
                 return web_clock_marks.FAILED
             return await web_clock_marks.apply(
-                self.clocks, guild_id, campaign_id, user_id, action, text
+                self.clocks,
+                guild_id,
+                campaign_id,
+                user_id,
+                action,
+                text,
+                redate=lambda: mark_redate.after_mark(self.memory, guild_id, campaign_id),
             )
 
         return run
