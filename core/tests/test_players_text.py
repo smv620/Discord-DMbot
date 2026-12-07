@@ -59,7 +59,11 @@ class TheLine(ConfirmedMemoryTest):
         async with self.memory._write(GUILD_A, self.c, "dm") as w:
             from dmbot.memory._changes import ENTITIES
 
-            await w.update(ENTITIES, self.lantern, {"description": "secret: it is cursed"})
+            await w.update(
+                ENTITIES,
+                self.lantern,
+                {"description": "secret: it is cursed", "description_from": "dm"},
+            )
         self.assertNotIn("cursed", await self.says(PLAYERS))  # no line, no fallback
         await self.set(LINE)
         players = await self.says(PLAYERS)
@@ -128,7 +132,11 @@ class TheLine(ConfirmedMemoryTest):
         async with self.memory._write(GUILD_A, self.c, "dm") as w:
             from dmbot.memory._changes import ENTITIES
 
-            await w.update(ENTITIES, self.lantern, {"description": "secret: it is cursed"})
+            await w.update(
+                ENTITIES,
+                self.lantern,
+                {"description": "secret: it is cursed", "description_from": "dm"},
+            )
         self.assertNotIn("cursed", await self.sheet())  # no line yet: no fallback to the note
         await self.set(LINE)
         sheet = await self.sheet()

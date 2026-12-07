@@ -25,6 +25,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from dmbot.db import Conn
+from dmbot.memory import description_from as dfrom
 from dmbot.memory.models import UPLOAD_UNKNOWN
 
 WAIT_S = 15 * 60  # the owner's "nothing touched for 15 minutes"
@@ -183,6 +184,8 @@ class Side:
     # The upload kind of each lore quote, in the same order (`memory_link_sources.upload_kind`,
     # #3742); a quote with none given is `UNKNOWN_UPLOAD`, so the poster keeps it generic.
     lore_kinds: tuple[str, ...] = ()
+    # Where its description's words came from (#5333, `description_from`); None is unknown.
+    description_from: dfrom.From | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +209,30 @@ class Verdict:
     # The upload kinds of the lore quotes it was found in (#3742), so the poster posts a lore quote
     # only when every one of them is the DM's own writing.
     upload_kinds: tuple[str, ...] = ()
+    # Where the description it was found in came from (#5333): None when no description holds the
+    # quote; `UNKNOWN_FROM` when one does and its source is not known (the poster holds it). Found
+    # in two, it is the less safe of the two (`description_from.least`).
+    description_from: str | None = None
+    description_upload_kind: str | None = None
+    description_speakers: tuple[int, ...] = ()
+
+
+UNKNOWN_FROM = "unknown"  # a description whose words' source was never recorded (#5333)
+
+
+def _description_mark(verdict: Verdict, marks: Sequence[dfrom.From | None]) -> None:
+    """The verdict's description source, from the marks of the descriptions holding its quote."""
+    if not marks:
+        return
+    mark = marks[0]
+    for other in marks[1:]:
+        mark = dfrom.least(mark, other)
+    if mark is None:
+        verdict.description_from = UNKNOWN_FROM
+        return
+    verdict.description_from = mark.source
+    verdict.description_upload_kind = mark.upload_kind
+    verdict.description_speakers = mark.speakers
 
 
 def system() -> str:
@@ -258,17 +285,21 @@ def merge_kind(held: dict[str, str], quote: str, kind: str) -> None:
     held[quote] = kind if held.get(quote, kind) == kind else UNKNOWN_UPLOAD
 
 
-def _quotable(fix: Fix) -> list[tuple[str, int | None, str, str | None]]:
+_Quotable = tuple[str, int | None, str, str | None, dfrom.From | None]
+
+
+def _quotable(fix: Fix) -> list[_Quotable]:
     """The texts a quote may come from, each with its speaker (None for lore and descriptions),
-    its source, and for lore its upload's kind (None otherwise), so #3742 can keep anything from
-    shared material out of what it posts."""
-    out: list[tuple[str, int | None, str, str | None]] = []
+    its source, for lore its upload's kind (None otherwise), so #3742 can keep anything from
+    shared material out of what it posts, and for a description where its words came from
+    (#5333; None otherwise, and for an unknown one)."""
+    out: list[_Quotable] = []
     for side in fix.sides:
-        out += [(s.text, s.user_id, LINE, None) for s in side.lines]
+        out += [(s.text, s.user_id, LINE, None, None) for s in side.lines]
         kinds = (*side.lore_kinds, *([UNKNOWN_UPLOAD] * len(side.lore)))
-        out += [(t, None, LORE, kind) for t, kind in zip(side.lore, kinds, strict=False)]
+        out += [(t, None, LORE, kind, None) for t, kind in zip(side.lore, kinds, strict=False)]
         if side.description:
-            out.append((side.description, None, DESCRIPTION, None))
+            out.append((side.description, None, DESCRIPTION, None, side.description_from))
     return out
 
 
@@ -298,15 +329,16 @@ def parse(raw: str, fixes: Sequence[Fix]) -> list[Verdict] | None:
         if item.get("in_story") is True and wanted.strip():
             # (padded, so a quote matches whole words only: "ran" is not found in "Fran")
             hits = [
-                (who, src, kind)
-                for text, who, src, kind in _quotable(fix)
+                (who, src, kind, mark)
+                for text, who, src, kind, mark in _quotable(fix)
                 if wanted in f" {_norm(text)} "
             ]
             if hits:
                 verdict = Verdict(fix.number, True, " ".join(str(quote).split()))
-                verdict.speaker_ids = {who for who, _, _ in hits if who is not None}
-                verdict.sources = tuple(sorted({src for _, src, _ in hits}))
-                verdict.upload_kinds = tuple(sorted({k for _, _, k in hits if k is not None}))
+                verdict.speaker_ids = {who for who, _, _, _ in hits if who is not None}
+                verdict.sources = tuple(sorted({src for _, src, _, _ in hits}))
+                verdict.upload_kinds = tuple(sorted({k for _, _, k, _ in hits if k is not None}))
+                _description_mark(verdict, [m for _, src, _, m in hits if src == DESCRIPTION])
         out.append(verdict)
     return out
 
@@ -412,6 +444,10 @@ def verdicts_json(
                 "sources": list(v.sources),
                 "speaker_ids": sorted(v.speaker_ids),
                 "upload_kinds": list(v.upload_kinds),
+                # (where a description holding the quote came from, #5333; None: none holds it)
+                "description_from": v.description_from,
+                "description_upload_kind": v.description_upload_kind,
+                "description_speakers": list(v.description_speakers),
             }
         )
     return {"items": items, "more_not_shown": more}

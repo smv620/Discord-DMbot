@@ -69,7 +69,9 @@ TRANSCRIPTS: Rules = {
 }  # fmt: skip
 TRANSCRIPTS.update(
     {
-        "memory_entities": ("played_by",),
+        # (who said a description's words, #5333: cleared with its mark by a speaker's forget,
+        # `ClaimStore.forget_speaker`, the words kept as unknown)
+        "memory_entities": ("played_by", "description_speakers"),
         "speaker_removals": ("speaker",),
         "transcript_suggestions": ("user_id",),
         "waiting_name_questions": ("speaker_id",),
