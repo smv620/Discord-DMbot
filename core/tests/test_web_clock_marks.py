@@ -6,7 +6,9 @@ core's own sentences, and a player queues and reads nothing. Invented names. Nee
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
+from dmbot.memory import mark_redate
 from dmbot.memory import web_actions as wa
 from dmbot.memory import web_clock_marks as wcm
 from dmbot.timebot.store import NO_MARK_CLOCK, ClockStore
@@ -21,6 +23,7 @@ class Marks(ThreadWeb):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         self.clocks = ClockStore(self.db)
+        self.redater = AsyncMock()  # (stands in for the memory's `redate_named`, #5428)
 
     async def put_clock(self, day: int = 5) -> None:
         await self.sql(
@@ -33,7 +36,15 @@ class Marks(ThreadWeb):
         done = []
 
         async def run(cid: str, user: int, action: str, text: str) -> str:
-            return await wcm.apply(self.clocks, self.g, cid, user, action, text)
+            return await wcm.apply(
+                self.clocks,
+                self.g,
+                cid,
+                user,
+                action,
+                text,
+                redate=lambda: mark_redate.after_mark(self.redater, self.g, cid),
+            )
 
         while (action := await self.actions.claim_next(self.g)) is not None:
             outcome = await wa.apply(
@@ -189,3 +200,29 @@ class Acting(Marks):
         for example in ("the 10th day of summer", "the first day of winter"):
             self.assertIn(example, wcm.WORDS[wcm.CANT_READ])
             self.assertIn(example, discord_marks.NOT_READ)
+
+
+class ReDating(Marks):
+    """The told visits are worked out again after a website mark that did something (#5428)."""
+
+    async def test_a_set_and_a_clear_that_changed_re_date_once_each(self) -> None:
+        await self.put_clock()
+        await self.mark("the 10th day of summer")
+        self.redater.redate_named.assert_awaited_once_with(self.g, self.one.id)
+        await self.clear("season")
+        self.assertEqual(self.redater.redate_named.await_count, 2)
+
+    async def test_nothing_changed_or_refused_does_not_re_date(self) -> None:
+        await self.put_clock()
+        await self.mark("the 10th day of summer")
+        self.redater.redate_named.reset_mock()
+        await self.mark("the 10th day of summer")  # (the same again)
+        await self.clear("moon")  # (nothing to clear)
+        self.assertEqual((await self.mark("the middle of summer")).error, wcm.CANT_READ)
+        self.redater.redate_named.assert_not_awaited()
+
+    async def test_a_failed_re_date_still_gives_the_usual_answer(self) -> None:
+        await self.put_clock()
+        self.redater.redate_named.side_effect = RuntimeError("boom")
+        self.assertEqual((await self.mark("the 10th day of summer")).error, "")
+        self.assertEqual(len(await self.read()), 1)
