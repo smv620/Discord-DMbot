@@ -178,8 +178,19 @@ class LearnedTime(ConfirmedMemoryTest):
         self.assertIsNone(kept.learned_game_time)
 
     async def test_a_line_no_longer_there_is_not_known(self) -> None:
+        """The cited line was taken back after the claim was read (a person's lines removed)."""
         await self.clock_row(100, None, DAY_5)
-        kept = await self.keep("is in", "Veldmoor", "9")
+        await self.claims.propose(
+            GUILD_A, self.c, [said("Bram", "is in", "Veldmoor", "dm_said", "1")],
+            {"1": 7, "2": 8, "3": 7}, opted_in={7, 8}, prompt_version="p1", model="m1",
+            session_started_at=500,
+        )  # fmt: skip
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute("DELETE FROM transcript_lines WHERE guild_id = %s", (GUILD_A,))
+        (waiting,) = await self.claims.waiting(GUILD_A, self.c, opted_in=EVERYONE)
+        done = await self.claims.confirm(GUILD_A, self.c, waiting.id, opted_in={7, 8})
+        (kept,) = [r for r in await self.memory.relations(GUILD_A, self.c, include_secret=True)
+                   if r.id == done.claim.fact_id]  # fmt: skip
         self.assertIsNone(kept.learned_game_time)
 
     async def split_with_wren(self, at: int) -> None:
