@@ -1455,7 +1455,7 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
     return {
       center: centre,
       nodes: knownNodes,
-      edges: whoEdges.map((e) => ({ ...e, links: e.links.map((l) => ({ ...l, ...routeOf(l.id), ...(dm && all && /last seen in/.test(l.words) ? { when: { learned: true, different: "" } } : {}) })) })),
+      edges: whoEdges.map((e) => ({ ...e, links: e.links.map((l) => ({ ...l, ...routeOf(l.id), ...(dm && all && /last seen in/.test(l.words) ? { when: { learned: true, different: "" }, keptNewer: "Kept from the players: last known in Bryn Shander (Day 12)" } : {}) })) })),
       truncated: false,
       maxHops: 8,
       canEdit: dm && all,

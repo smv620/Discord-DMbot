@@ -479,6 +479,7 @@ function Line({
           )}
           {sourceWords && <p class="small muted">{sourceWords}</p>}
           {link.learned && <p class="small muted">{link.learned}</p>}
+          {link.keptNewer && <p class="small muted">🤫 {link.keptNewer}</p>}
           {link.knowWord && words.knowWords[link.knowWord] && <p class="small muted">{(link.knowLine ?? words.knowWords[link.knowWord])}</p>}
           {link.belief && (
             <p class="small">
