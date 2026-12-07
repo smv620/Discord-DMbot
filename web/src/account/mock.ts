@@ -1450,7 +1450,7 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
     return {
       center: centre,
       nodes: knownNodes,
-      edges: whoEdges.map((e) => ({ ...e, links: e.links.map((l) => ({ ...l, ...routeOf(l.id) })) })),
+      edges: whoEdges.map((e) => ({ ...e, links: e.links.map((l) => ({ ...l, ...routeOf(l.id), ...(dm && all && /last seen in/.test(l.words) ? { when: { learned: true, different: "" } } : {}) })) })),
       truncated: false,
       maxHops: 8,
       canEdit: dm && all,
@@ -2838,6 +2838,18 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       await reachable();
       signedIn();
       if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+    },
+    async changeVisitWhen(ref, change) {
+      calls.push(`changeVisitWhen:${ref}:${change.id}:${change.choice}${change.choice === "day" ? `:${change.day}` : ""}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      // The store's own refusal for a day after the table heard of it (the mock's visit was learned on Day 10).
+      if (change.choice === "day" && /(^|\D)(1[1-9]|[2-9]\d)(\D|$)/.test(change.day)) {
+        const failure = new ApiError("visit-when");
+        failure.note = "That day is after the table heard about it. Pick Day 10 or earlier.";
+        throw failure;
+      }
     },
     async changeRouteLength(ref, change) {
       calls.push(`changeRouteLength:${ref}:${change.action}`);

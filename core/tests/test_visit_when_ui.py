@@ -32,22 +32,22 @@ def visit(**kw: Any) -> Relation:
 
 class Reading(unittest.TestCase):
     def test_a_bare_number_is_a_day(self) -> None:
-        self.assertEqual(visit_when.day_from_text("12", Calendar(), LEARNED), 12)
+        self.assertEqual(vw.day_from_text("12", Calendar(), LEARNED), 12)
 
     def test_day_n_and_spaces(self) -> None:
-        self.assertEqual(visit_when.day_from_text("  Day   3 ", Calendar(), LEARNED), 3)
+        self.assertEqual(vw.day_from_text("  Day   3 ", Calendar(), LEARNED), 3)
 
     def test_a_count_back_needs_the_learned_time(self) -> None:
-        self.assertEqual(visit_when.day_from_text("two days ago", Calendar(), LEARNED), 8)
-        self.assertIsNone(visit_when.day_from_text("two days ago", Calendar(), None))
+        self.assertEqual(vw.day_from_text("two days ago", Calendar(), LEARNED), 8)
+        self.assertIsNone(vw.day_from_text("two days ago", Calendar(), None))
 
     def test_a_day_after_learning_is_still_read_so_the_store_can_say_why(self) -> None:
-        self.assertEqual(visit_when.day_from_text("Day 40", Calendar(), LEARNED), 40)
+        self.assertEqual(vw.day_from_text("Day 40", Calendar(), LEARNED), 40)
 
     def test_what_is_not_a_day_is_none(self) -> None:
         for text in ("", "   ", "long ago", "sometime in spring", "Day 3 or Day 4", "0"):
             with self.subTest(text):
-                self.assertIsNone(visit_when.day_from_text(text, Calendar(), LEARNED))
+                self.assertIsNone(vw.day_from_text(text, Calendar(), LEARNED))
 
     def test_not_known_says_so_not_the_old_words(self) -> None:
         got = visit_when.when_now(visit(when_from="dm", when_words="a while back"), Calendar())

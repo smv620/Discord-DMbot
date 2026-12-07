@@ -9,7 +9,8 @@ from dataclasses import dataclass
 
 from dmbot.memory.models import DM, MemoryRuleError, Relation, when_fits
 from dmbot.timebot import named_times
-from dmbot.timebot.calendar import minute_of
+from dmbot.timebot import when_words as when_words_mod
+from dmbot.timebot.calendar import Calendar, minute_of
 from dmbot.timebot.clock import MAX_DAY, MINUTES_PER_DAY, day_of
 
 DAY, LEARNED, UNKNOWN, APART = "day", "learned", "unknown", "apart"
@@ -19,6 +20,7 @@ AFTER_LEARNED = "That day is after the table heard about it. Pick Day {day} or e
 NO_LEARNED_TIME = "DMbot doesn't know when the table heard about it. Pick a day instead."
 NO_SUCH_DAY = "DMbot's calendar has no such day. Try Day 1 or later."
 NO_NAMED_TIME = "This visit has no summer or moon to change."
+CANT_READ = "I couldn't read that. Try “Day 12” or a date from your calendar."
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,3 +66,30 @@ def changes(visit: Relation, choice: VisitWhen) -> dict[str, object]:
     if named is None:
         raise MemoryRuleError(NO_NAMED_TIME)
     return {"when_from": DM, "when_in": dataclasses.replace(named, apart=True).to_json()}
+
+
+def day_from_text(text: str, calendar: Calendar, learned: int | None) -> int | None:
+    """The game day the DM's box says: a bare number is "Day N", otherwise "Day 12", a date of the
+    campaign's calendar, or a count back ("two days ago"), read by code (`when_words`), never the
+    AI. None when it can't be read. A date after the table learned it is still returned: the
+    store refuses it in plain words (rule 3), so the DM learns why."""
+    words = " ".join(text.split())
+    if not words or not words.isprintable():
+        return None
+    if words.isdigit() and len(words) <= 5:
+        words = f"Day {words}"
+    for at in (learned, None):  # (a count back needs the learned time; a date said never does)
+        got = when_words_mod.read_when(words, at, calendar)
+        if got.earliest is not None:
+            return day_of(got.earliest)
+    return None
+
+
+def different_label(when_in: str) -> str:
+    """The words of the "different" choice ("A different summer", "A different moon"), or "" when
+    the visit has no season or moon time in it (or the DM has already split it off)."""
+    named = named_times.NamedTime.from_json(when_in)
+    if named is None or named.apart:
+        return ""
+    label = f"A different {named.time if named.cycle == 'season' else 'moon'}"
+    return label if len(label) <= 25 else "A different season"  # (a menu label's limit)
