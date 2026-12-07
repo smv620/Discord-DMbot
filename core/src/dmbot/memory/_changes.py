@@ -340,14 +340,24 @@ KNOWERS = Table(
         "confidence",
         "hidden_by",
         "backstory_of",
+        "learned_session_at",
+        "learned_game_time",
     ),
+    # learned_session_at, learned_game_time (0661, #5412): when this character learned it, if
+    # not with the table (a catch-up, a join, a kept "who learned what"); None: as the fact says.
     # backstory_of (0556, #4795): the character whose backstory the row came from, else None;
     # the party's copies never pass it to another character.
     # confidence: how sure that character is, 0.0 to 1.0 (0286). hidden_by (0298): the entries
     # whose being hidden from the players put this row to sleep; a row with any is DORMANT, and
     # every reader ignores it (`Scope.select` leaves it out unless asked) until each of them is
     # shown again and it wakes, so the lists a hide closed come back exactly as they were.
-    defaults={"confidence": 1.0, "hidden_by": [], "backstory_of": None},
+    defaults={
+        "confidence": 1.0,
+        "hidden_by": [],
+        "backstory_of": None,
+        "learned_session_at": None,
+        "learned_game_time": None,
+    },
 )
 BELIEFS = Table(
     "memory_beliefs",
@@ -1236,7 +1246,10 @@ _ADDED_LATER: dict[str, dict[str, Any]] = {
         "pinned": False, "hidden_by": [], "derived_from": None, "change_kind": None,
         "game_time": None,
     },
-    "memory_knowers": {"confidence": 1.0, "hidden_by": []},  # (0286 added the certainty)
+    # (0286 added the certainty; nobody had a time of their own before 0661, #5412)
+    "memory_knowers": {
+        "confidence": 1.0, "hidden_by": [], "learned_session_at": None, "learned_game_time": None,
+    },
     "memory_predicates": {
         "covers": [], "not_this": [], "inverse_label": "", "synonyms": [], "version": 1,
         "from_set": None,

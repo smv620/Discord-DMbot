@@ -405,7 +405,9 @@ async def apply_waiting_guesses(w: Changes, entity_id: str) -> int:
 NOT_ONE_CHARACTER = "Only a character can learn something this way."
 
 
-async def learn(w: Changes, kind: str, statement_id: str, character_id: str) -> bool:
+async def learn(
+    w: Changes, kind: str, statement_id: str, character_id: str, when: Learned | None = None
+) -> bool:
     """One character learns one statement (#2996, part 2 slice 1: the DM keeps a "who learned
     what" proposal). Unlike `set_statement_knowers`, which sets the whole list, this adds ONE row,
     at the character's own point of view and sure (1.0), and leaves everyone else as they were:
@@ -417,7 +419,11 @@ async def learn(w: Changes, kind: str, statement_id: str, character_id: str) -> 
     player character's belief in a held-back connection (`connection_knowers`), and a secret other
     name's own list (`alias_knowers`). Otherwise the menu would show the character as not knowing
     it, and saving the menu would erase what was learned. Returns whether anything changed for
-    this character's own rows (False: they already knew it surely, in every table)."""
+    this character's own rows (False: they already knew it surely, in every table).
+
+    `when` (#5412, fact_times slice 6): when this character learned it, if not with the table (a
+    kept "who learned what"); written on a new row only. A row already there keeps its own time:
+    the character knew it before now, if less surely."""
     if w.source != DM:
         raise MemoryRuleError(ONLY_THE_DM)
     if kind not in _COLUMNS:
@@ -440,7 +446,10 @@ async def learn(w: Changes, kind: str, statement_id: str, character_id: str) -> 
     )
     if not have:
         await w.insert(
-            KNOWERS, _row(column, statement_id, view, w.now) | {"backstory_of": marks.get(view)}
+            KNOWERS,
+            _row(column, statement_id, view, w.now)
+            | {"backstory_of": marks.get(view)}
+            | (when or AS_THE_FACT).columns(),
         )
         changed = True
     elif have[0]["confidence"] < KNOWN:
@@ -811,6 +820,34 @@ async def characters_of(scope: Scope, user_id: int) -> list[str]:
     return [str(r["id"]) for r in rows]
 
 
+async def own_learned(
+    scope: Scope, characters: Collection[str], relation_ids: Sequence[str]
+) -> dict[str, int | None]:
+    """When these characters learned each of these connections, where it was not with the table
+    (#5412, fact_times slice 6): the earliest game minute among their own rows (None when none was
+    told, as for a press with no clock). A connection any of them knew with the table (a row with
+    no time of its own) or holds no row for is left out: the fact's own time stands for it."""
+    if not characters or not relation_ids:
+        return {}
+    rows = await scope.select(
+        KNOWERS,
+        " AND relation_id = ANY(%s) AND perspective_id IN"
+        " (SELECT id FROM memory_perspectives WHERE guild_id = %s AND campaign_id = %s"
+        " AND entity_id = ANY(%s))",
+        [list(relation_ids), *scope.ids, sorted(characters)],
+    )
+    by_relation: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_relation.setdefault(str(row["relation_id"]), []).append(row)
+    out: dict[str, int | None] = {}
+    for relation_id, held in by_relation.items():
+        if any(all(r[c] is None for c in LEARNED_COLUMNS) for r in held):
+            continue  # (one of them learned it with the table: the fact's own time)
+        minutes = [int(r["learned_game_time"]) for r in held if r["learned_game_time"] is not None]
+        out[relation_id] = min(minutes) if minutes else None
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class MineConnection:
     """A hidden connection one of this player's characters knows: the two names and the words
@@ -1123,12 +1160,25 @@ async def fold_knowers(
         held = seen.get(k)
         if held is not None and not _stronger(row, held):
             await w.delete(KNOWERS, row["id"])
+            await w.update(KNOWERS, held["id"], _earlier(held, row))  # (known since, #5412)
             continue
         if held is not None:  # (the moving row is the stronger: it stays, the weaker goes, #4524)
             await w.delete(KNOWERS, held["id"])
+            moved = moved | _earlier(row, held)
         seen[k] = row
         await w.update(KNOWERS, row["id"], moved)
     await rehome_hidden_by(w, keep_id, gone_id, rows)
+
+
+def _earlier(row: Mapping[str, Any], other: Mapping[str, Any]) -> dict[str, Any]:
+    """The time a kept row carries when two rows of one character meet in a fold (#5412): the
+    earlier moment, since knowing it once means knowing it from then. Empty is "with the table",
+    the earliest of all; otherwise each column's smaller value."""
+    out: dict[str, Any] = {}
+    for column in LEARNED_COLUMNS:
+        mine, theirs = row.get(column), other.get(column)
+        out[column] = None if mine is None or theirs is None else min(int(mine), int(theirs))
+    return out
 
 
 def _stronger(row: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
@@ -1155,11 +1205,13 @@ async def move_rows(w: Changes, column: str, old_id: str, new_id: str, *, asleep
         held = have.get(row["perspective_id"])
         if held is not None and not _stronger(row, held):
             await w.delete(KNOWERS, row["id"])
+            await w.update(KNOWERS, held["id"], _earlier(held, row))  # (known since, #5412)
             continue
+        moved: dict[str, Any] = {column: new_id}
         if held is not None:  # (the folded row is the stronger: it stays, the weaker goes, #4524)
             await w.delete(KNOWERS, held["id"])
+            moved |= _earlier(row, held)
         have[row["perspective_id"]] = row
-        moved: dict[str, Any] = {column: new_id}
         if asleep and held is None:  # (asleep until the DM answers `asleep`, a 🤫 question)
             moved["hidden_by"] = _joined(row["hidden_by"], [asleep])
         await w.update(KNOWERS, row["id"], moved)
@@ -1249,6 +1301,44 @@ async def _all_player_views(w: Changes) -> list[str]:
     from dmbot.memory import party_record
 
     return [await _view_of(w, e) for e in await party_record.player_characters(w)]
+
+
+LEARNED_COLUMNS = ("learned_session_at", "learned_game_time")
+
+
+@dataclass(frozen=True, slots=True)
+class Learned:
+    """When one character learned a statement, when not with the table (#5412, fact_times.md 2.9):
+    the session it was then (Unix seconds) and the game minute of the clock of the character's own
+    group. Either can be None (not known). `AS_THE_FACT` (both None) is "as the fact says"."""
+
+    session_at: int | None = None
+    game_time: int | None = None
+
+    def columns(self) -> dict[str, int | None]:
+        return {"learned_session_at": self.session_at, "learned_game_time": self.game_time}
+
+
+AS_THE_FACT = Learned()
+
+
+async def learned_now(w: Changes, character_id: str) -> Learned:
+    """The moment of a press that tells a character something ("Tell Mira", a catch-up, a join,
+    a secret name): the campaign's latest session that has started, and the game minute now by the
+    clock of the group the character is in, if the party is split (Supervisor's ruling on #5412).
+    None for either that can't be told, never a guess (rule 1)."""
+    from dmbot.timebot.stamp import game_time_at, group_at
+
+    cur = await w.conn.execute(
+        "SELECT max(started_at) AS at FROM transcript_sessions"
+        " WHERE guild_id = %s AND campaign_id = %s AND started_at <= %s",
+        (*w.ids, w.now),
+    )
+    row = await cur.fetchone()
+    session = None if row is None or row["at"] is None else int(row["at"])
+    group = await group_at(w.conn, w.guild_id, w.campaign_id, character_id, w.now)
+    minute = await game_time_at(w.conn, w.guild_id, w.campaign_id, w.now, group)
+    return Learned(session, minute)
 
 
 def _row(column: str, statement_id: str, view_id: str, now: int) -> dict[str, Any]:
@@ -1388,8 +1478,14 @@ async def inherit_table_rows(w: Changes, joined: Sequence[str]) -> int:
     w.player_views = None  # (made views may have changed the list)
     others = {await _view_of(w, i) for i in await _caught_up(w, ids - set(new))}
     made = await _inherit_plan(w, list(new_views.values()), others)
+    # (each learned it on joining, now: by their own group's clock if the party is split, #5412)
+    when = {v: (await learned_now(w, i)).columns() for i, v in new_views.items()}
     await w.insert_many(
-        KNOWERS, [_row(c, st, v, w.now) | {"confidence": sure} for c, st, v, sure in made]
+        KNOWERS,
+        [
+            _row(c, st, v, w.now) | {"confidence": sure} | when.get(v, AS_THE_FACT.columns())
+            for c, st, v, sure in made
+        ],
     )
     return len({(c, st) for c, st, _, _ in made})
 
@@ -1783,8 +1879,10 @@ async def choose_write(
         view = await _view_of(w, member)
         w.player_views = None
         made = await tell_plan(w, member, only, view, choosing=members)
+        when = (await learned_now(w, member)).columns()  # (caught up now, #5412)
         await w.insert_many(
-            KNOWERS, [_row(c, st, v, w.now) | {"confidence": sure} for c, st, v, sure in made]
+            KNOWERS,
+            [_row(c, st, v, w.now) | {"confidence": sure} | when for c, st, v, sure in made],
         )
         if made:
             told[member] = len({(c, st) for c, st, _, _ in made})
@@ -1802,8 +1900,9 @@ async def tell_member(w: Changes, member_id: str, entity_id: str) -> int:
     made = await tell_plan(w, member_id, only, view)
     if not made:  # (never a change with nothing in it: it would have no Undo to show)
         return 0
+    when = (await learned_now(w, member_id)).columns()  # (told now, #5412)
     await w.insert_many(
-        KNOWERS, [_row(c, st, v, w.now) | {"confidence": sure} for c, st, v, sure in made]
+        KNOWERS, [_row(c, st, v, w.now) | {"confidence": sure} | when for c, st, v, sure in made]
     )
     return len({(c, st) for c, st, _, _ in made})
 
