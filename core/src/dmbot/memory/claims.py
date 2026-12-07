@@ -126,7 +126,6 @@ from dmbot.memory.voice import (
 )
 from dmbot.names import not_names
 from dmbot.session_locks import lock_sessions_of
-from dmbot.timebot import when_words
 from dmbot.timebot.calendar import Calendar
 from dmbot.timebot.store import ClockStore
 from dmbot.word_end import at_word_end
@@ -2047,16 +2046,10 @@ class ClaimStore:
                 learned = c.learned_game_time
                 if learned is None:
                     learned = await learned_at(scope, c.session_started_at, c.lines)
-                happened: place_words.Happened | None = None
-                if c.when_said and not c.when_seen:
-                    got = when_words.read_when(c.when_said, learned, calendar, marks)
-                    said = got.when_from in (when_words.SAID, when_words.WORKED_OUT)
-                    if said and got.earliest is not None:  # (Day 1 starts at minute 0)
-                        happened = place_words.Happened(
-                            got.when_from, _day_words(calendar, got.earliest)
-                        )
-                    elif got.when_in:
-                        happened = place_words.Happened(place_words.NAMED, c.when_said)
+                # (the one rule the website's card uses too, #5431)
+                happened = place_words.happened_of(
+                    c.when_said, c.when_seen, learned, calendar, marks
+                )
                 said_day = _day_words(calendar, learned) if learned is not None else ""
                 out[c.id] = (said_day, happened)
         return out
