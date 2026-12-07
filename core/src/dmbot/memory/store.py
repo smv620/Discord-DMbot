@@ -12103,7 +12103,44 @@ async def _settle_whereabouts(
         rel = _relation(await w.update(RELATIONS, rel.id, dict(settled.new_changes)))
     for ended_id, changes in settled.ends.items():
         await w.update(RELATIONS, ended_id, dict(changes))
-    return rel, set(settled.ends)
+    ended = set(settled.ends)
+    # (never for the DM's own by-hand place: it is the newest when made, #4571, and a replay would
+    # rank it as an upload's)
+    if relation is not None and visit and rel.status == CONFIRMED and not by_hand:
+        # the mover's visits in the order they happened, replayed once in this same change
+        # (fact_times.md 2.5 and 7, slice 4): a late visit with an earlier time moves nobody
+        # back, and one whose time puts it later is where they were last seen
+        replayed = await _resettle(w, rel, kinds[rel.subject_id], relation)
+        ended |= {i for i, changes in replayed.items() if changes.get("to_session_at")}
+        if rel.id in replayed:
+            rel = _relation(await w.get(RELATIONS, rel.id) or {})
+    return rel, ended
+
+
+async def _resettle(
+    w: Changes, current: Relation, kind: str, relation: Callable[[str, str], str]
+) -> dict[str, dict[str, Any]]:
+    """`resettle(mover)` (fact_times.md 7, slice 4): the mover's confirmed visits reopened and
+    settled again by `whereabouts.visit_order` (`whereabouts.replay_visits`), in the caller's change
+    so one Undo takes it back. Returns the changes written (none when the order stands)."""
+    rows = await w.select(
+        RELATIONS, " AND subject_id = %s AND predicate = %s AND status = %s",
+        [current.subject_id, whereabouts.LOCATED, CONFIRMED],
+    )  # fmt: skip
+    visits = [
+        r for r in map(_relation, rows)
+        if place_words.slot(r.detail, kind)[0] == place_words.LAST_SEEN
+    ]  # fmt: skip
+    # (no visit with a time: #4571's order already stands, and the replay leaves it untouched)
+    if len(visits) < 2 or not any(whereabouts.has_time(v) for v in visits):
+        return {}
+    lines = await _first_lines(w, visits)
+    if w.said_line is not None and w.said_line[0] == current.from_session_at:
+        lines.setdefault(current.id, w.said_line[1])  # (the claim being kept: no claim row yet)
+    changes = whereabouts.replay_visits(visits, kind, relation=relation, line_of=lines.get)
+    for visit_id, change in changes.items():
+        await w.update(RELATIONS, visit_id, change)
+    return changes
 
 
 async def _first_lines(w: Changes, facts: Sequence[Relation]) -> dict[str, int]:
