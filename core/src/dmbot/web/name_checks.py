@@ -15,7 +15,7 @@ from typing import Any
 
 from dmbot.consent import TERMS_VERSION
 from dmbot.db import Database
-from dmbot.memory import name_words
+from dmbot.memory import name_reader, name_words
 from dmbot.memory.models import NAME_MAX, MemoryRuleError, lookup_key
 from dmbot.memory.name_longer import MAX_OFFERED, longer_names
 from dmbot.memory.name_words import SPELLED_OUT
@@ -127,12 +127,51 @@ async def read_checks(
             "SELECT dmbot_recap_name_found(%s, %s, %s, %s, %s) AS r",
             (gid, cid, at, TERMS_VERSION, outside_engine),
         )
-        name_found.attach(waiting, (await cur.fetchone() or {}).get("r") or {})
+        found_rows = (await cur.fetchone() or {}).get("r") or {}
+        name_found.attach(waiting, found_rows)
         # The scene kept for each waiting name (#3644): the DM's alone, through the DM-only door.
         await scenes.attach(conn, gid, cid, waiting)
         # The players' line a shared lore upload filled in (#3833): the DM's alone, as above.
         await players_lines.attach(conn, gid, cid, waiting)
+        # Last, so a failed read can only cost this one key (the transaction is not used again).
+        await _with_rules_words(conn, gid, cid, waiting, found_rows)
     return {"names": waiting, "known": got["known"], "kinds": name_answers.kinds()}
+
+
+async def _with_rules_words(
+    conn: Any, gid: int, cid: str, waiting: list[dict[str, Any]], found: dict[str, Any]
+) -> None:
+    """`rulesWord: true` on a waiting name that is a rules word the session used like a name
+    (#5220, #5240), so the card can say why DMbot asks about a word it otherwise leaves out, as
+    Discord's card does (`ui.names`, #5214 part 2a). All three must hold: the reader found it
+    (introduced, addressed, a place or spoken of: never a scan's guess), it is not singled out, and
+    `name_reader.rules_word` says so for the campaign's rulesets. The key is absent otherwise, and
+    when the lookup fails: a card without it is today's card."""
+    reader_ones = [
+        (card, raw)
+        for card in waiting
+        if isinstance(raw := found.get(str(card.get("id"))), dict)
+        and raw.get("how") in name_reader.WHYS
+        and raw.get("how") != name_reader.SINGLED_OUT
+    ]
+    if not reader_ones:
+        return
+    try:
+        cur = await conn.execute(
+            "SELECT target_ruleset, fallback_ruleset FROM campaigns"
+            " WHERE guild_id = %s AND id = %s",
+            (gid, cid),
+        )
+        mine = await cur.fetchone()
+        if mine is None:
+            return
+        rules = (str(mine["target_ruleset"]), str(mine["fallback_ruleset"]))
+        for card, raw in reader_ones:
+            if name_reader.rules_word(str(card.get("name", "")), str(raw.get("type", "")), rules):
+                card["rulesWord"] = True
+    except Exception:
+        for card, _raw in reader_ones:
+            card.pop("rulesWord", None)  # (all or none: never half a read)
 
 
 async def _with_sounds_like(conn: Any, gid: int, cid: str, card: dict[str, Any]) -> None:

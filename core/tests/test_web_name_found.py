@@ -8,7 +8,7 @@ import unittest
 from typing import Any, cast
 
 from dmbot.consent import TERMS_VERSION
-from dmbot.memory import name_words
+from dmbot.memory import name_reader, name_words
 from dmbot.memory.name_found import NameFound
 from dmbot.recaps import name_answers as na
 from dmbot.transcript.models import Line, line_ref
@@ -260,6 +260,84 @@ class TheYes(TheFoundCard):
         tools = na.HeardTools(TranscriptStore(self.db), FakeConsent(ALICE.id))
         why = await na.apply(self.memory, GUILD, {ALICE.id}, answer, kept, self.answers, tools)
         self.assertEqual((why, kept.batch), ("", None))
+
+
+class TheRulesWord(TheFoundCard):
+    """`rulesWord` on a waiting name the reader found that is a rules word (#5240): the three
+    conditions each alone, the one-name page, and a failed lookup."""
+
+    async def kept(self, name: str, how: str = "introduced") -> str:
+        entity = await self.suggest(name)
+        await self.keep(entity, how, None, times=2)
+        return entity
+
+    async def test_a_reader_found_rules_word_carries_it(self) -> None:
+        await self.kept("Insight")
+        self.assertIs((await self.card())["rulesWord"], True)
+
+    async def test_a_name_that_is_not_a_rules_word_gives_none(self) -> None:
+        await self.kept("Harrow")  # (not a rules word)
+        self.assertNotIn("rulesWord", await self.card())
+
+    async def test_only_the_readers_four_reasons_carry_it(self) -> None:
+        for how in ("introduced", "addressed", "place", "spoken_of"):
+            with self.subTest(how=how):
+                entity = await self.kept("Insight", how)
+                got = {n["id"]: n for n in (await self.listed())["names"]}
+                self.assertIs(got[entity]["rulesWord"], True)
+                await self.memory.set_entity_status(
+                    GUILD, self.one.id, entity, "rejected", source="dm"
+                )
+        entity = await self.kept("Insight", "typed")
+        got = {n["id"]: n for n in (await self.listed())["names"]}
+        self.assertNotIn("rulesWord", got[entity])
+
+    async def test_a_failure_on_the_second_card_leaves_no_card_with_it(self) -> None:
+        from unittest import mock
+
+        await self.kept("Insight")
+        await self.kept("Stealth")
+        real = name_reader.rules_word
+        calls = []
+
+        def second_fails(*args: Any) -> bool:
+            calls.append(args)
+            if len(calls) == 2:
+                raise RuntimeError("boom")
+            return real(*args)
+
+        with mock.patch.object(name_reader, "rules_word", side_effect=second_fails):
+            names = (await self.listed())["names"]
+        self.assertEqual(len(names), 2)
+        self.assertTrue(all("rulesWord" not in n for n in names))
+
+    async def test_a_name_the_scan_found_gives_none(self) -> None:
+        await self.kept("Insight", "scan")
+        self.assertNotIn("rulesWord", await self.card())
+
+    async def test_a_singled_out_name_gives_none(self) -> None:
+        await self.kept("Insight", "singled_out")
+        self.assertNotIn("rulesWord", await self.card())
+
+    async def test_a_name_with_no_found_row_gives_none(self) -> None:
+        await self.suggest("Insight")
+        self.assertNotIn("rulesWord", await self.card())
+
+    async def test_the_one_name_page_sends_it_too(self) -> None:
+        from dmbot.web import who_names
+
+        entity = await self.kept("Insight")
+        got = await who_names.read_one(self.web, self.session, self.ref, entity)
+        self.assertIs(got["rulesWord"], True)
+
+    async def test_a_failed_lookup_sends_the_card_without_it(self) -> None:
+        from unittest import mock
+
+        await self.kept("Insight")
+        with mock.patch.object(name_reader, "rules_word", side_effect=RuntimeError("boom")):
+            card = await self.card()
+        self.assertNotIn("rulesWord", card)
+        self.assertEqual(card["name"], "Insight")
 
 
 class TheSoundsLike(TheFoundCard):
