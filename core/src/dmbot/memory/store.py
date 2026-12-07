@@ -182,6 +182,7 @@ from dmbot.memory.models import (
     PROPOSED,
     REJECTED,
     ROLES,
+    SEEN,
     SETTING_GUESS_SOURCE,
     SHORT_NAME_SOURCE,
     SOURCES,
@@ -190,6 +191,8 @@ from dmbot.memory.models import (
     THREAD_TYPES,
     UPLOAD_KINDS,
     UPLOAD_OWN_WRITING,
+    WHEN_FROMS,
+    WHEN_WORDS_MAX,
     WHO_SOURCE,
     WORKED_OUT_SOURCE,
     Alias,
@@ -252,8 +255,10 @@ from dmbot.memory.ontology import (
 from dmbot.memory.sounds import sound_codes
 from dmbot.memory.voice import split_effect_note
 from dmbot.names import not_names
+from dmbot.timebot import when_words as when_words_mod
 from dmbot.timebot.calendar import names_of as calendar_names
 from dmbot.timebot.stamp import game_time_at, group_at, group_of_speakers
+from dmbot.timebot.store import ClockStore
 
 log = logging.getLogger(__name__)
 
@@ -8785,6 +8790,8 @@ class MemoryStore:
         hand_over: str = "",
         hand_over_from: str = "",
         end_reason: str | None = None,
+        when_words: str = "",
+        when_from: str = "",
     ) -> Written[tuple[Relation, list[Flag]]]:
         """Store a fact, checked against the rules. Problems become flags for the DM to
         review; the fact is stored as given either way. A fact already known is only
@@ -8807,6 +8814,7 @@ class MemoryStore:
                 directional=directional, decided=decided, keep_flags=keep_flags,
                 by_hand=by_hand, knows_how=knows_how, assumed=assumed, route_state=route_state,
                 hand_over=hand_over, hand_over_from=hand_over_from, end_reason=end_reason,
+                when_words=when_words, when_from=when_from,
             )  # fmt: skip
             if known_by and w.source == DM and (value[0].secret or value[0].unrevealed):
                 # The characters who know it from the start (#2935): the same change as the
@@ -8861,6 +8869,11 @@ class MemoryStore:
         hand_over_from: str = "",
         end_reason: str | None = None,
         learned_game_time: int | None = None,
+        when_words: str = "",
+        when_from: str = "",
+        when_earliest: int | None = None,
+        when_latest: int | None = None,
+        when_in: str = "",
     ) -> tuple[Relation, list[Flag]]:
         """`add_relation` inside a write that is already open (#1301), with the same checks;
         the write's own source is the fact's source. The caller opened `w` for the right
@@ -8881,7 +8894,12 @@ class MemoryStore:
         there gains the hand-over when it has none, and a twin is never ended here.
         `learned_game_time` (#5362): the game minute the table learned it (`learned_at`), kept on a
         visit only in this slice (fact_times.md, slice 2); any other kind keeps None. A twin that
-        has none gains it; one that has one keeps it (the first time it was learned)."""
+        has none gains it; one that has one keeps it (the first time it was learned).
+        `when_words` and `when_from` (#5398): when the visit happened, in the story's own words, and
+        who said it (`models.WHEN_FROMS`); `when_earliest`, `when_latest` and `when_in` are code's
+        reading of them (`timebot.when_words.read_when`, never the AI's). On a visit only, as the
+        learned time, and a twin with none gains them. Numbers that would put it after it was
+        learned (rule 3) are dropped and the words kept: never a time DMbot can't stand behind."""
         source = made_by or w.source
         if bool(hand_over) != bool(hand_over_from) or (hand_over and hand_over not in END_REASONS):
             raise ValueError("A hand-over is a reason and who it came from.")
@@ -8952,6 +8970,32 @@ class MemoryStore:
         )
         if learned is not None and (isinstance(learned, bool) or learned < 0):
             raise ValueError("A game time is a minute from Day 1.")
+        _check_choice(when_from, WHEN_FROMS, "when it happened")
+        is_visit = whereabouts.is_visit(pred.key, detail, types[subject_id], types[object_id])
+        happened_words = " ".join(when_words.split())[:WHEN_WORDS_MAX] if is_visit else ""
+        # (who said it goes with words, or alone for "seen": it happened as it was learned)
+        happened_from = when_from if is_visit and (happened_words or when_from == SEEN) else ""
+        span: tuple[int | None, int | None] = (when_earliest, when_latest)
+        happened_in = when_in
+        if not is_visit:
+            span, happened_in = (None, None), ""
+        elif happened_from == SEEN:
+            span, happened_in = (learned, learned), ""  # (it happened as the table learned it)
+        elif happened_words and span == (None, None) and not happened_in:
+            # code reads the words, never the AI (rule 2): a day said or counted back from when it
+            # was learned, or a season or moon time; anything else stays words, `when_from` ""
+            got = when_words_mod.read_when(
+                happened_words, learned, await ClockStore._read_calendar(w.conn, *w.ids)
+            )
+            # (a season or moon time alone is a time said too: Supervisor's ruling 4 on #5398)
+            span, happened_in = (got.earliest, got.latest), got.when_in
+            happened_from = got.when_from or (when_words_mod.SAID if got.when_in else "")
+        if len(happened_in) > WHEN_WORDS_MAX:
+            happened_in = ""
+        if not when_fits(span[0], span[1], learned):
+            # (rule 3: nothing happened after it was learned; the words stay, the numbers go)
+            span, happened_in = (None, None), ""
+            happened_from = "" if happened_from != SEEN else happened_from
         if pred.key == route_words.ROUTE_TO:
             detail = route_words.canonical(detail)  # ("by road" and "highway" are one road)
         elif route_state:
@@ -8980,7 +9024,8 @@ class MemoryStore:
         # DM's choice (the upgrade below reads the caller's `secret`).
         new = Relation(
             new_id(), s, predicate, o, " ".join(detail.split()), confidence, status, source,
-            tuple(mention_ids), from_session_at, to_session_at, None, None,
+            # (the game day it happened, when code knows it: fact_times.md 2.2, #5398)
+            tuple(mention_ids), from_session_at, to_session_at, span[0], None,
             secret or pred.key == DISGUISED_AS, w.now,
             pred.version, unrevealed, directional, (decided or None),
             # (between two people only: a character "knows" a place or a secret, never "met" it)
@@ -8988,6 +9033,8 @@ class MemoryStore:
             both_ways=both_ways, assumed=assumed, route_state=route_state,
             end_reason=end_reason, hand_over=hand_over, hand_over_from=hand_over_from,
             learned_game_time=learned,
+            when_words=happened_words, when_from=happened_from,
+            when_earliest=span[0], when_latest=span[1], when_in=happened_in,
         )  # fmt: skip
         existing = await _relations_touching(w, s, o)
         same = duplicate_of(
@@ -9025,6 +9072,26 @@ class MemoryStore:
                 # (a visit kept before the clock ran, or before #5362, learns when it was learned;
                 # one that has a time keeps the first)
                 upgrade = {**upgrade, "learned_game_time": learned}
+            if (
+                (happened_words or happened_from)
+                and live
+                and not (same.when_words or same.when_from)
+            ):
+                # (a visit kept again with words for when it happened, where it had none, #5398).
+                # The twin keeps the first learned time, so rule 3 is held to that one: a "two
+                # days ago" said later may be after it, and then only the words are kept
+                first = same.learned_game_time if same.learned_game_time is not None else learned
+                twin_span, twin_in, twin_from = span, happened_in, happened_from
+                if twin_from == SEEN:
+                    twin_span = (first, first)
+                elif not when_fits(twin_span[0], twin_span[1], first):
+                    twin_span, twin_in, twin_from = (None, None), "", ""
+                upgrade = {
+                    **upgrade, "when_words": happened_words, "when_from": twin_from,
+                    "when_earliest": twin_span[0], "when_latest": twin_span[1], "when_in": twin_in,
+                }  # fmt: skip
+                if same.from_game_time is None and twin_span[0] is not None:
+                    upgrade["from_game_time"] = twin_span[0]  # (a known day: 2.2)
             if same.assumed and not assumed and live and status == CONFIRMED:
                 # (stated and kept now: the guess was right; a mere proposal changes nothing)
                 upgrade = {**upgrade, "assumed": False}
@@ -11218,7 +11285,7 @@ async def split_scene(
 
 
 async def _cited_lines(
-    w: Changes, session_started_at: int, lines: Sequence[str]
+    w: Scope, session_started_at: int, lines: Sequence[str]
 ) -> list[dict[str, Any]]:
     """The claim's cited lines that are still there, in the order said: each one's moment (`at`,
     Unix seconds) and speaker (`user_id`). `lines` are 1-based, as `extractor.readable` numbers the
@@ -11239,7 +11306,7 @@ async def _cited_lines(
     return list(await cur.fetchall())
 
 
-async def _imported(w: Changes, session_started_at: int) -> bool:
+async def _imported(w: Scope, session_started_at: int) -> bool:
     """Whether this campaign's session that began then was imported (`session_imports`)."""
     cur = await w.conn.execute(
         "SELECT 1 FROM session_imports i JOIN transcript_sessions s"
@@ -11250,9 +11317,7 @@ async def _imported(w: Changes, session_started_at: int) -> bool:
     return await cur.fetchone() is not None
 
 
-async def learned_at(
-    w: Changes, session_started_at: int | None, lines: Sequence[str]
-) -> int | None:
+async def learned_at(w: Scope, session_started_at: int | None, lines: Sequence[str]) -> int | None:
     """The game minute the table learned a claim (#5362, fact_times.md 2.1): the clock at its first
     cited line that is still there (`_cited_lines`). When the party was split, the clock of the
     group that line's own speaker was in (`group_of_speakers`): never another line's speaker, whose

@@ -34,8 +34,9 @@ class TheQuestion(unittest.TestCase):
         )
         self.assertTrue(
             text.startswith(
-                "🗺️ **the party** went to **Bryn Shander** (reached the town by the road): "
-                "session of 15 Nov?"
+                # (no time said: fact_times.md 2.6's wording since #5398)
+                "🗺️ **the party** was in **Bryn Shander** (reached the town by the road) at some "
+                "point? Learned in the session of 15 Nov."
             ),
             text,
         )

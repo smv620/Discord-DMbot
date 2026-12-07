@@ -42,6 +42,7 @@ from dmbot.memory import (
     scenes,
     trace_note,
     unique_item,
+    when_said,
     whereabouts,
     who_answers,
 )
@@ -73,7 +74,9 @@ from dmbot.memory.models import (
     NAME_MAX,
     PLAYER_CHARACTER,
     PROPOSED,
+    SEEN,
     SPECIES,
+    WHEN_WORDS_MAX,
     Flag,
     MemoryRuleError,
     clean_text,
@@ -122,6 +125,9 @@ from dmbot.memory.voice import (
 )
 from dmbot.names import not_names
 from dmbot.session_locks import lock_sessions_of
+from dmbot.timebot import when_words
+from dmbot.timebot.calendar import Calendar
+from dmbot.timebot.store import ClockStore
 from dmbot.word_end import at_word_end
 
 logger = logging.getLogger(__name__)
@@ -218,6 +224,11 @@ class Extracted:
     # A belief for the DM to place (#2412, `memory.readings`), as plain words and numbers, or None
     # for a claim that is just something said.
     reading: Mapping[str, Any] | None = None
+    # When it happened (#5398, fact_times.md 2.3 and 2.10): the cited lines' own time words, kept
+    # only when they are in those lines; or `seen`, the reader's word that it happened as the table
+    # watched. Never in `details`, which feeds the shown label and `knows_how`.
+    when_said: str = ""
+    when_seen: bool = False
 
 
 def is_family(claim: Extracted) -> bool:
@@ -257,6 +268,9 @@ class Claim:
     # Why a player character's line is "something that happened to them" (#2562), apart from the
     # details: the note is stored run on to them and taken off here (#3624).
     note: str = ""
+    # When it happened, as the reader said it (#5398): the lines' own words, or seen
+    when_said: str = ""
+    when_seen: bool = False
 
 
 def claim_of(r: Mapping[str, Any]) -> Claim:
@@ -267,6 +281,7 @@ def claim_of(r: Mapping[str, Any]) -> Claim:
         tuple(r["lines"]), tuple(r["speaker_ids"]), r["source"], r["prompt_version"], r["model"],
         r["status"], r["reason"], r["session_started_at"], r["created_at"], r["decided_at"],
         r["fact_id"], r.get("reading"), r.get("subject_picked"), r.get("object_picked"), note,
+        str(r.get("when_said") or ""), bool(r.get("when_seen")),
     )  # fmt: skip
 
 
@@ -378,10 +393,14 @@ def _whole_items(text: str) -> list[object]:
         items.append(item)
 
 
-def parse_answer(text: str, refs: Collection[str]) -> tuple[list[Extracted], int]:
+def parse_answer(
+    text: str, refs: Collection[str], texts: Mapping[str, str] | None = None
+) -> tuple[list[Extracted], int]:
     """The claims in an extractor's JSON answer, and how many items were not well-formed.
     Only line references that were sent count; a claim citing none of them is dropped here
-    (it can't be traced to anything). Pure, and strict about every field: the answer is data."""
+    (it can't be traced to anything). Pure, and strict about every field: the answer is data.
+    `texts`: the sent lines' words by number, for a claim's `when` (#5398, `when_of`); without
+    them no `when` is kept."""
     start, end = text.find("{"), text.rfind("}")
     try:
         data = json.loads(text[start : end + 1]) if 0 <= start < end else None
@@ -421,8 +440,36 @@ def parse_answer(text: str, refs: Collection[str]) -> tuple[list[Extracted], int
             bad += 1
             continue
         assert isinstance(how, str)
-        out.append(Extracted(subject, relationship, obj, details, lines, how))
+        cited_texts = [texts[n] for n in lines if n in texts] if texts is not None else []
+        said, seen = when_of(item.get("when"), cited_texts, texts)
+        out.append(Extracted(subject, relationship, obj, details, lines, how, None, said, seen))
     return out, bad
+
+
+def when_of(raw: object, cited: Sequence[str], texts: Mapping[str, str] | None) -> tuple[str, bool]:
+    """A claim's `when` (#5398, fact_times.md 2.10): (the time words, seen). `seen` is kept as the
+    reader's judgement; words are kept only when the cited lines hold them, letter for letter apart
+    from capitals, spacing and the marks around words (the guard every reader field has: DMbot
+    never stores a time nobody said), else dropped. Nothing when there are no line texts."""
+    if texts is None or not isinstance(raw, str):
+        return "", False
+    words = " ".join(raw.split())
+    if words.casefold() == SEEN:
+        return "", True
+    if not words or len(words) > WHEN_WORDS_MAX or reads_like_instruction(words):
+        return "", False
+    if any(when_said.holds(line, words) for line in cited):
+        return words, False
+    return "", False
+
+
+def _day_words(calendar: Calendar, minute: int) -> str:
+    """A game minute's day in the campaign's calendar words ("Day 10", "Hammer 3rd, 1492 DR"); ""
+    when the calendar can't word it (a card must never stop for a calendar)."""
+    try:
+        return calendar.words(minute)
+    except ValueError:
+        return ""
 
 
 def reads_like_instruction(text: str) -> bool:
@@ -1688,6 +1735,8 @@ class ClaimStore:
             "decided_at": None,
             "fact_id": None,
             "reading": dict(claim.reading) if claim.reading is not None else None,
+            "when_said": claim.when_said,  # (#5398: the lines' own time words, or "")
+            "when_seen": claim.when_seen,
         }
 
     async def _link(
@@ -1961,6 +2010,35 @@ class ClaimStore:
         found = ready[:limit]  # the limit is after the split: waiting ones can't hide ready ones
         found.sort(key=lambda c: name_key(c.subject))  # stable: oldest first within a name
         return found
+
+    async def visit_times(
+        self, guild_id: int, campaign_id: str, claims: Sequence[Claim]
+    ) -> dict[str, tuple[str, place_words.Happened | None]]:
+        """For each waiting visit, what its card says of when (#5398, fact_times.md 2.6): the
+        game day the table learned it and the day code read from its words (`read_when`), both in
+        the campaign's calendar words; ("", None) parts when not known. A season or moon time is
+        the story's own words, never a day. Read-only; nothing for any other kind of claim."""
+        visits = [c for c in claims if c.object and place_words.is_visit(c.relationship)]
+        if not visits:
+            return {}
+        out: dict[str, tuple[str, place_words.Happened | None]] = {}
+        async with self._store._read(guild_id, campaign_id) as scope:
+            calendar = await ClockStore._read_calendar(scope.conn, guild_id, campaign_id)
+            for c in visits:
+                learned = await learned_at(scope, c.session_started_at, c.lines)
+                happened: place_words.Happened | None = None
+                if c.when_said and not c.when_seen:
+                    got = when_words.read_when(c.when_said, learned, calendar)
+                    said = got.when_from in (when_words.SAID, when_words.WORKED_OUT)
+                    if said and got.earliest is not None:  # (Day 1 starts at minute 0)
+                        happened = place_words.Happened(
+                            got.when_from, _day_words(calendar, got.earliest)
+                        )
+                    elif got.when_in:
+                        happened = place_words.Happened(place_words.NAMED, c.when_said)
+                said_day = _day_words(calendar, learned) if learned is not None else ""
+                out[c.id] = (said_day, happened)
+        return out
 
     async def starting_feelings(
         self, guild_id: int, campaign_id: str, claims: Sequence[Claim]
@@ -2664,6 +2742,10 @@ class ClaimStore:
                     if term.key == KNOWS_PREDICATE
                     else "",
                     learned_game_time=learned,
+                    # when it happened, as the reader said it (#5398): the lines' own words, or
+                    # seen (it happened as the table watched); the days come with #5397's parser
+                    when_words=claim.when_said,
+                    when_from=SEEN if claim.when_seen else "",
                 )  # fmt: skip
             finally:
                 w.said_line = None

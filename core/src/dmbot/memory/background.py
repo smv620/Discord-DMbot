@@ -30,6 +30,7 @@ from dmbot.memory import (
     route_words,
     trace_note,
     unique_item,
+    when_said,
 )
 from dmbot.memory import reputation_words as feeling_words
 from dmbot.memory.backstory_links import QUOTE_MAX
@@ -221,6 +222,8 @@ def schema(own: Mapping[str, str] | None = None) -> dict[str, Any]:
                         # (who had the item before, and how it moved, #4115: "" for none)
                         "from": {"type": "string"},
                         "change": {"type": "string", "enum": ["", *HAND_OVERS]},
+                        # (a visit's time words from the text, #5398: "" for none)
+                        "when": {"type": "string"},
                     },
                     "required": [
                         "a",
@@ -232,6 +235,7 @@ def schema(own: Mapping[str, str] | None = None) -> dict[str, Any]:
                         "sure",
                         "from",
                         "change",
+                        "when",
                     ],
                     "additionalProperties": False,
                 },
@@ -284,6 +288,10 @@ class Connection:
     # for) and how it moved, one of HAND_OVERS. "" for none. Only on an `owns` or `carries`.
     from_holder: str = ""
     change: str = ""
+    # When a visit happened, in the text's own words ("two days ago", "on Day 3", #5398), only
+    # when the quote holds them (`when_in_quote`); "" for none. A document is never watched, so
+    # there is no "seen" here.
+    when_said: str = ""
 
 
 def hand_over_of(how: str, raw_from: object, raw_change: object) -> tuple[str, str, str]:
@@ -1344,6 +1352,9 @@ def read_connections(
             else "",
             change=str(item.get("change") or "").strip().lower() if how in ("owns", "carries")
             else "",
+            # (a place tie's time words, held to the quote once it is settled below, #5398)
+            when_said=" ".join(str(item.get("when") or "").split()) if how == "located_in"
+            and isinstance(item.get("when"), str) else "",
         )  # fmt: skip
         if not (
             _in_text(haystack, seen[0], piece)
@@ -1420,6 +1431,12 @@ def _own_ends(seen: Sequence[str], forms: Callable[[str], list[str]]) -> set[str
     these is a third name when a reach looks for one."""
     keys = {name_key(f) for end in seen for f in forms(end)}
     return keys | {w for k in keys for w in k.split() if len(w) >= SHORTEST}
+
+
+def when_in_quote(words: str, quote: str) -> bool:
+    """Whether a lore line's time words are in its quote (#5398, `when_said.holds`): DMbot never
+    keeps a time the text did not say. The quote is itself checked against the text."""
+    return when_said.holds(quote, words)
 
 
 def _via(
@@ -1669,6 +1686,7 @@ def keep_connections(
                 decided=c.decided,
                 inferred=c.inferred,
                 inferred_sure=c.inferred_sure,  # (a region's listed town, #4636 part 3)
+                when_said=c.when_said,  # (a visit's time words, #5398)
             )
             if c.change:  # (who it came from is a name DMbot has, and no end, or no hand-over)
                 prev_end, no_prev = speaker_end(c.from_holder, speaker)
