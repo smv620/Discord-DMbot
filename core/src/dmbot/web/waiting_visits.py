@@ -6,7 +6,7 @@ watched it, the game minute the table learned it (stored at filing, 0665) and th
 calendar. This module words them with the same pure code Discord uses (`read_when`,
 `place_words.visit_card`) and attaches `question` to each waiting visit. A claim from before 0665
 has no stored minute: it is worded without the day parts, never a guess (Supervisor's ruling on
-#5400). The page never sees a game minute."""
+#5400, option 2 narrowed: Discord may still work an old claim's day out from its lines). The page never sees a game minute."""
 
 from __future__ import annotations
 
@@ -99,6 +99,7 @@ async def with_waiting_visits(
 ) -> None:
     """Reads the door for the waiting claims of this page (DM only: the door answers no one else)
     and words each visit's question."""
+    # (the list is capped upstream at 200 claims, so the ids stay small)
     ids = sorted(str(c["id"]) for c in page.get("claims", []))
     if not ids:
         return
