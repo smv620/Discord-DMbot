@@ -67,9 +67,13 @@ def question(
         else ""
     )
     # (the one rule Discord's card uses too, with the DM's marks, #5431)
-    happened = place_words.happened_of(
-        words, seen, learned_minute if learned else None, calendar, marks
+    # (the minute itself, as Discord's card passes it: one rule, whether or not its day words)
+    minute = (
+        learned_minute
+        if isinstance(learned_minute, int) and not isinstance(learned_minute, bool)
+        else None
     )
+    happened = place_words.happened_of(words, seen, minute, calendar, marks)
     card = place_words.visit_card(
         str(claim.get("subject") or ""),
         obj,
@@ -86,12 +90,10 @@ def question(
 def attach(page: dict[str, Any], found: dict[str, Any]) -> None:
     """Adds `question` to each waiting visit claim of the page, in place. A calendar that no
     longer reads falls back to Day N, never an error."""
-    calendar = (
-        from_door(found["calendar"]) if isinstance(found.get("calendar"), dict) else Calendar()
-    )
-    # (the DM's marks, #5431: a value that no longer reads is no marks, never an error)
     door = found.get("calendar")
-    stored = door.get("marks") if isinstance(door, dict) else None  # (beside the setting, 0667)
+    calendar = from_door(door) if isinstance(door, dict) else Calendar()
+    # (the DM's marks beside the setting, 0667, #5431: a value that no longer reads is no marks)
+    stored = door.get("marks") if isinstance(door, dict) else None
     marks = marks_from_json(stored if isinstance(stored, str) else "") or []
     rows = {str(r["id"]): r for r in found.get("claims") or []}
     for claim in page.get("claims", []):

@@ -52,6 +52,15 @@ class TheRule(unittest.TestCase):
             pw.happened_of(SECOND, False, DAY_12, Calendar()), pw.Happened(pw.NAMED, SECOND)
         )
 
+    def test_a_day_the_calendar_cannot_word_is_none_never_an_empty_day(self) -> None:
+        """Discord's card used to say "on ****" here; now both cards keep the day parts out."""
+
+        class Broken(Calendar):
+            def words(self, minute: int, **_: Any) -> str:
+                raise ValueError("gone")
+
+        self.assertIsNone(pw.happened_of("on Day 3", False, DAY_12, Broken()))
+
     def test_seen_or_no_words_has_none(self) -> None:
         self.assertIsNone(pw.happened_of(SECOND, True, DAY_12, Calendar(), MARKS))
         self.assertIsNone(pw.happened_of("", False, DAY_12, Calendar(), MARKS))
@@ -79,6 +88,12 @@ class TheWebsite(unittest.TestCase):
                     learned="Day 12", happened=happened,
                 )  # fmt: skip
                 self.assertEqual(self.ask(marks), card.removeprefix("🗺️ ").replace("**", ""))
+
+    def test_a_learned_minute_is_used_as_discord_uses_it(self) -> None:
+        page: dict[str, Any] = {"claims": [{"id": "k1", **VISIT, "at": 1_700_000_000}]}
+        found = {"claims": [{"id": "k1", "said": "two days ago", "seen": False, "learned": DAY_12}]}
+        waiting_visits.attach(page, found)
+        self.assertIn("about Day 10", page["claims"][0]["question"])
 
     def test_a_marks_value_that_no_longer_reads_is_no_marks(self) -> None:
         self.assertIn(SECOND, self.ask("not json"))
