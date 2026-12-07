@@ -2026,11 +2026,13 @@ class ClaimStore:
         out: dict[str, tuple[str, place_words.Happened | None]] = {}
         async with self._store._read(guild_id, campaign_id) as scope:
             calendar = await ClockStore._read_calendar(scope.conn, guild_id, campaign_id)
+            # (the DM's marks, #5423: a season or moon time in a marked summer is a day)
+            marks = (await ClockStore._read_marks(scope.conn, guild_id, campaign_id))[0]
             for c in visits:
                 learned = await learned_at(scope, c.session_started_at, c.lines)
                 happened: place_words.Happened | None = None
                 if c.when_said and not c.when_seen:
-                    got = when_words.read_when(c.when_said, learned, calendar)
+                    got = when_words.read_when(c.when_said, learned, calendar, marks)
                     said = got.when_from in (when_words.SAID, when_words.WORKED_OUT)
                     if said and got.earliest is not None:  # (Day 1 starts at minute 0)
                         happened = place_words.Happened(
