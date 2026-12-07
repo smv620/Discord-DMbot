@@ -350,7 +350,9 @@ class Recalling(MemoryTest):
         gemstone mine", in its own entry and in a fact, for the DM screen and the players alike,
         never as "Gemstone mine" like a name."""
         mine = await self.add("Gemstone mine", type="place", described="gemstone mine")
-        held = await self.fact(self.cerric, "located_in", mine, from_session_at=S1)
+        # (S2: a later visit than the Far Keep's, so the mine is where Cerric was last seen; two
+        # visits in one session with nothing to order them would both be history, #4530)
+        held = await self.fact(self.cerric, "located_in", mine, from_session_at=S2)
         near = await self.fact(mine, "located_in", self.far, from_session_at=S1)
         for audience in (DM_SCREEN, PLAYERS):
             got = await self.recall(audience, "Cerric", hops=2)
