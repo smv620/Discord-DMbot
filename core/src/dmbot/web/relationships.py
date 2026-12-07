@@ -54,6 +54,7 @@ from dmbot.web import (
     all_names,
     first_feelings,
     graph_view,
+    kept_newer,
     link_sources,
     pc_icons,
     road_conditions,
@@ -447,6 +448,8 @@ async def read_web(
         await visit_learned.with_own_learned(db, session, ref, page)
     # which connections are kept visits the DM may change the time of (#5408; the DM's view only)
     await visit_whens.with_visit_whens(db, session, ref, page, full=bool(own_view))
+    # the DM's line about a newer visit kept from the players (#5418): the DM's own view only
+    await kept_newer.with_kept_newer(db, session, ref, page, full=bool(own_view))
     # a road's condition (#4451): a player is told only of one the DM kept and showed (the door)
     await road_conditions.with_road_conditions(db, session, ref, page, full=bool(own_view))
     # each player character's picture, for the nodes this person may see (#3621)
