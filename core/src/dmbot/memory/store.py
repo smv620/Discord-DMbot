@@ -12104,7 +12104,9 @@ async def _settle_whereabouts(
     for ended_id, changes in settled.ends.items():
         await w.update(RELATIONS, ended_id, dict(changes))
     ended = set(settled.ends)
-    if relation is not None and visit and rel.status == CONFIRMED:
+    # (never for the DM's own by-hand place: it is the newest when made, #4571, and a replay would
+    # rank it as an upload's)
+    if relation is not None and visit and rel.status == CONFIRMED and not by_hand:
         # the mover's visits in the order they happened, replayed once in this same change
         # (fact_times.md 2.5 and 7, slice 4): a late visit with an earlier time moves nobody
         # back, and one whose time puts it later is where they were last seen
@@ -12129,7 +12131,8 @@ async def _resettle(
         r for r in map(_relation, rows)
         if place_words.slot(r.detail, kind)[0] == place_words.LAST_SEEN
     ]  # fmt: skip
-    if len(visits) < 2:
+    # (no visit with a time: #4571's order already stands, and the replay leaves it untouched)
+    if len(visits) < 2 or not any(whereabouts.has_time(v) for v in visits):
         return {}
     lines = await _first_lines(w, visits)
     if w.said_line is not None and w.said_line[0] == current.from_session_at:
