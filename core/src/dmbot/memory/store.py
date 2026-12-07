@@ -88,6 +88,7 @@ from dmbot.memory import thread_guesses as guesses_mod
 from dmbot.memory import thread_progress as tp_mod
 from dmbot.memory import threads as threads_mod
 from dmbot.memory import unnamed as unnamed_mod
+from dmbot.memory import visit_when as visit_when_mod
 from dmbot.memory import worked_out as worked_out_mod
 from dmbot.memory._changes import (
     ALIASES,
@@ -433,6 +434,7 @@ PARTY_NAME = "The party"
 # (`web_actions` matches this text to give the website its own refusal word: reword both together.)
 NAMES_NOT_SHOWN = "Show both names to the players first, then this connection."
 ONLY_DM_SAYS = "Only the DM can say that."
+NOT_A_VISIT = "That isn't a place someone was seen in. Open the name card again to see the list."
 TWO_ENTRIES = "A relationship needs two different entries."
 # (#4173 slice 3: an assumed parent never goes over one the story or the DM said)
 STATED_PARENT = "That place is already inside another place."
@@ -9547,6 +9549,44 @@ class MemoryStore:
                     await w.update(RELATIONS, statement_id, {"assumed": False})
             return Written(chosen, w.batch)
 
+    async def set_visit_when(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        relation_id: str,
+        choice: visit_when_mod.VisitWhen,
+        *,
+        source: str,
+    ) -> Written[Relation]:
+        """📅 Change when (#5407, fact_times.md 2.7): the DM says when a kept visit happened: a game
+        day, as it was learned, not known, or (a season or moon time) a different one from the
+        others. Written with `when_from` "dm" (`visit_when.changes`), and the mover's visits are put
+        in order again in the same change, so one Undo takes both back. The replay runs even for
+        the DM's own word: this is the DM setting *when*, not the by-hand *place* that #4571 makes
+        newest. Only the DM, and only a confirmed "was last seen in" visit of this campaign; a day
+        after the table learned it is refused in plain words (rule 3). Returns the visit as it
+        now stands."""
+        if source != DM:
+            raise MemoryRuleError(ONLY_DM_SAYS)
+        async with self._write(guild_id, campaign_id, source) as w:
+            row = await w.get(RELATIONS, relation_id)
+            if row is None:
+                raise MemoryRuleError(NOT_A_VISIT)
+            rel = _relation(row)
+            kind = str((await _entity_row(w, rel.subject_id))["type"])
+            if (
+                rel.predicate != whereabouts.LOCATED
+                or rel.status != CONFIRMED
+                or kind == "item"
+                or not whereabouts._moves(kind)
+                or place_words.slot(rel.detail, kind)[0] != place_words.LAST_SEEN
+            ):
+                raise MemoryRuleError(NOT_A_VISIT)
+            await w.update(RELATIONS, rel.id, visit_when_mod.changes(rel, choice))
+            nesting = await states.place_nesting(w, await _load_ontology(w))
+            await _resettle(w, rel, kind, nesting.relation)
+            return Written(_relation(await w.get(RELATIONS, rel.id) or {}), w.batch)
+
     async def learn_statement(
         self,
         guild_id: int,
@@ -10551,6 +10591,9 @@ class MemoryStore:
                 ended = rows
             if not ended and _is_a_length_change(rows):  # the DM's 🛣️ Length (#4255)
                 ended = rows
+            when_row = None if ended else _visit_when_change(rows)  # 📅 Change when (#5407)
+            if when_row is not None:
+                ended = [when_row]
             if len(ended) != 1 or any(r["source"] != DM for r in rows):
                 raise MemoryRuleError(NOT_FOUND)  # only a removal, rewording or reveal by the DM
             for r in rows:  # a secret is not even mentioned, old or not
@@ -10565,7 +10608,7 @@ class MemoryStore:
             if back is None:
                 raise MemoryRuleError(NOT_FOUND)
             restored = _relation(back)
-            if restored.status == CONFIRMED and restored.to_session_at is None:
+            if when_row is None and restored.status == CONFIRMED and restored.to_session_at is None:
                 # The DM took a removal back: an item has one current whereabouts (#3375), and
                 # what the DM brings back counts as the newest word.
                 restored, _ = await _settle_whereabouts(w, restored, by_hand=True)
@@ -11141,6 +11184,27 @@ def _is_a_length_change(rows: list[dict[str, Any]]) -> bool:
     before, after = rows[0]["before"] or {}, rows[0]["after"] or {}
     changed_keys = {k for k in {*before, *after} if before.get(k) != after.get(k)}
     return bool(changed_keys) and all(k.startswith("length_") for k in changed_keys)
+
+
+_WHEN_KEYS = ("when_", "detail", "to_session_at", "end_reason")
+
+
+def _visit_when_change(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The visit the DM's 📅 Change when (#5407) changed, when `rows` are exactly that: updates
+    only, and only to the `when_*` columns of the visit and to the words and end of the mover's
+    other visits that the replay then put right. None otherwise. The card's Undo takes it all back
+    (`undo_connection`), the replay with it."""
+    if not rows or any(r["op"] != "update" for r in rows):
+        return None
+    visit = None
+    for r in rows:
+        before, after = r["before"] or {}, r["after"] or {}
+        keys = {k for k in {*before, *after} if before.get(k) != after.get(k)}
+        if not keys or not all(k.startswith(_WHEN_KEYS) for k in keys):
+            return None
+        if visit is None and any(k.startswith("when_") for k in keys):
+            visit = r
+    return visit
 
 
 async def _let_go_of_anchored(w: Changes, anchor_id: str) -> None:
