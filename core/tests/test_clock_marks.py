@@ -243,6 +243,13 @@ class AtTheTableMarks(test_timebot.AtTheTable):
         await self.say(DM, "Today is the 10th day of summer.")  # (nothing changed)
         mem.redate_named.assert_awaited_once()
 
+    async def test_the_spoken_re_date_runs_even_when_the_screen_line_fails(self) -> None:
+        mem = self.memory()
+        await self.press("set", set_to=NOON4)
+        self.bot.post_message = AsyncMock(side_effect=RuntimeError("down"))  # type: ignore[method-assign]
+        await self.say(DM, "Today is the 10th day of summer.")
+        mem.redate_named.assert_awaited_once_with(GUILD_A, self.a.id)
+
     async def test_a_failed_re_date_leaves_the_spoken_mark_and_its_line(self) -> None:
         self.memory(fails=True)
         await self.press("set", set_to=NOON4)
@@ -365,7 +372,7 @@ class Buttons(test_gametime.PlayersClock):
         mem = AsyncMock()
         if fails:
             mem.redate_named.side_effect = RuntimeError("boom")
-        self.discord.memory = mem  # type: ignore[attr-defined]
+        cast(Any, self.discord).memory = mem
         return mem
 
     async def test_the_form_re_dates_once_after_a_change_and_not_after_none(self) -> None:

@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 class Redates(Protocol):
-    async def redate_named(self, guild_id: int, campaign_id: str) -> object: ...
+    async def redate_named(self, guild_id: int, campaign_id: str) -> int: ...
 
 
 async def after_mark(memory: Redates | None, guild_id: int, campaign_id: str) -> None:
