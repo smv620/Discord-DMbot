@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { campaignPage as words } from "../content/campaign-page";
+import { CHANNEL_SCOPE_LIVE } from "../content/channel-scope-switch";
 import { CO_DMS_LIVE } from "../content/game-masters-switch";
 import { OPTIONAL_RULES_LIVE } from "../content/optional-rules-switch";
 import { PAUSE_LIVE } from "../content/pause-switch";
@@ -342,6 +343,10 @@ export default function CampaignSettings({
       )}
       {CO_DMS_LIVE && api.campaignGameMasters && (
         <LazyPanel load={() => import("./GameMasters")} what="the game masters" props={{ api, campaignRef }} />
+      )}
+      {/* Who can see the campaign's channels (#3894): any of the campaign's people reads the choice; only a game master gets the list and the buttons. */}
+      {CHANNEL_SCOPE_LIVE && api.channelScope && api.setCampaignSetting && (
+        <LazyPanel key={`scope-${campaignRef}`} load={() => import("./ChannelScopePanel")} what="who can see the channels" props={{ api, campaignRef }} />
       )}
       {KIND_OFFERS_LIVE && api.campaignKindOffers && (
         <LazyPanel load={() => import("./KindOffersPanel")} what="the words DMbot stopped asking about" props={{ api, campaignRef }} />

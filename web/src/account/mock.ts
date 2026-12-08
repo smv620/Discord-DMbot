@@ -64,6 +64,8 @@ import type {
   CampaignSettingAnswer,
   OptionalRules,
   GameMaster,
+  ChannelPerson,
+  ChannelScope,
   GameMasterCandidate,
   GameMasters,
   CharacterSheets,
@@ -133,6 +135,9 @@ const PRETEND_MEMBERS: GameMasterCandidate[] = [
   { userId: "200000000000000003", name: "Fay Merrow" },
 ];
 const GAME_MASTERS_MAX = 5;
+/** The pretend list of people added by hand to those who see a campaign's channels (#3894): one is already on it. */
+const PRETEND_BY_HAND: ChannelPerson[] = [{ userId: "200000000000000009", name: "Gus Thornfield" }];
+const CHANNEL_PEOPLE_MAX = 25;
 
 const user: Person = { id: "100000000000000001", name: "Belleros" };
 
@@ -1671,6 +1676,13 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
     gameMasterLists.set(ref, found);
     return found;
   };
+  // Who can see each pretend campaign's channels (#3894): the choice and the people added by hand.
+  const channelScopes = new Map<string, { visibility: "people" | "everyone"; byHand: ChannelPerson[] }>();
+  const channelScopeOf = (ref: string) => {
+    const found = channelScopes.get(ref) ?? { visibility: /\.sc-everyone$/.test(ref) ? ("everyone" as const) : ("people" as const), byHand: PRETEND_BY_HAND.map((p) => ({ ...p })) };
+    channelScopes.set(ref, found);
+    return found;
+  };
   const reachable = async (): Promise<void> => {
     if (scenario === "down") throw new ApiError("network");
   };
@@ -1919,6 +1931,26 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
           return { ...base, state: "failed", error: "refused", note: `**${person.name}** holds this campaign's plan, so they can't be removed.` };
         list.splice(list.indexOf(person), 1);
         return { ...base, state: "done", note: `**${person.name}** is no longer a game master.` };
+      }
+      // Who can see the channels (#3894): `.sc-refused` is Discord's own refusal, `.sc-notyet` saves but could not change the channels yet.
+      if (asked.setting === "channels_visibility") {
+        if (/\.sc-refused$/.test(ref)) return { ...base, state: "failed", error: "refused", note: "That didn't save." };
+        channelScopeOf(ref).visibility = asked.value === "everyone" ? "everyone" : "people";
+        return { ...base, state: "done", note: /\.sc-notyet$/.test(ref) ? "Saved, but the channels haven't changed yet. DMbot needs **Manage Channels**." : "" };
+      }
+      if (asked.setting === "channel_person") {
+        const scope = channelScopeOf(ref);
+        const known = [...PRETEND_MEMBERS, ...PRETEND_BY_HAND].find((m) => m.userId === asked.value);
+        if (asked.on === true) {
+          if (/\.sc-refused$/.test(ref)) return { ...base, state: "failed", error: "refused", note: "Bots can't be added. Pick a person." };
+          if (!known) return { ...base, state: "failed", error: "bad_value" };
+          if (scope.byHand.length >= CHANNEL_PEOPLE_MAX)
+            return { ...base, state: "failed", error: "refused", note: `The list is full (${CHANNEL_PEOPLE_MAX} people). Remove someone first.` };
+          if (!scope.byHand.some((p) => p.userId === known.userId)) scope.byHand.push({ userId: known.userId, name: known.name });
+          return { ...base, state: "done" };
+        }
+        scope.byHand = scope.byHand.filter((p) => p.userId !== asked.value);
+        return { ...base, state: "done" };
       }
       // Sharing the story (#3741): `.ss-failed` is a refusal, with nothing changed; every other campaign says done at once.
       if (asked.setting === "ask_before_adding") return { ...base, state: "done" };
@@ -4320,6 +4352,26 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (/\.cp-player$/.test(ref)) throw new ApiError("not-allowed");
       if (/\.gm-nobody$/.test(ref)) return [];
       const have = new Set(gameMastersOf(ref).map((g) => g.userId));
+      const q = query.trim().toLowerCase();
+      return PRETEND_MEMBERS.filter((m) => !have.has(m.userId) && (q === "" || m.name.toLowerCase().includes(q)));
+    },
+    // Who can see the channels (#3894): a game master gets the list; any other of the campaign's people only the choice.
+    async channelScope(ref): Promise<ChannelScope> {
+      calls.push(`channelScope:${ref}`);
+      await reachable();
+      signedIn();
+      if (/\.cp-none$/.test(ref) || webView(ref) === "none") throw new ApiError("not-found");
+      const scope = channelScopeOf(ref);
+      if (webView(ref) !== "dm") return { visibility: scope.visibility };
+      return { visibility: scope.visibility, max: CHANNEL_PEOPLE_MAX, byHand: scope.byHand.map((p) => ({ ...p })) };
+    },
+    async channelScopeCandidates(ref, query): Promise<ChannelPerson[]> {
+      calls.push(`channelScopeCandidates:${ref}:${query}`);
+      await reachable();
+      signedIn();
+      if (/\.cp-none$/.test(ref) || webView(ref) === "none") throw new ApiError("not-found");
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      const have = new Set(channelScopeOf(ref).byHand.map((p) => p.userId));
       const q = query.trim().toLowerCase();
       return PRETEND_MEMBERS.filter((m) => !have.has(m.userId) && (q === "" || m.name.toLowerCase().includes(q)));
     },

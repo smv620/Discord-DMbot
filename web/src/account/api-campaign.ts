@@ -29,6 +29,8 @@ import type {
   CharacterSheets,
   FixAnswer,
   FixMode,
+  ChannelPerson,
+  ChannelScope,
   GameMasterCandidate,
   GameMasters,
   HomebrewCampaign,
@@ -278,6 +280,15 @@ export default function campaignArea({ call, waitForAnswer }: ApiHelpers): Parti
           "GET",
           `/me/campaigns/${encodeURIComponent(campaignRef)}/game-masters/candidates?q=${encodeURIComponent(query)}`,
         )) as { people: GameMasterCandidate[] }
+      ).people,
+    channelScope: async (campaignRef) =>
+      (await call("GET", `/me/campaigns/${encodeURIComponent(campaignRef)}/channel-scope`)) as ChannelScope,
+    channelScopeCandidates: async (campaignRef, query) =>
+      (
+        (await call(
+          "GET",
+          `/me/campaigns/${encodeURIComponent(campaignRef)}/channel-scope/candidates?q=${encodeURIComponent(query)}`,
+        )) as { people: ChannelPerson[] }
       ).people,
     campaignSettingAnswer: async (campaignRef, answer) =>
       (await call(
