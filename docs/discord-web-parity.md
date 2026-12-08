@@ -112,7 +112,7 @@ match. "In Discord" says where the DM finds it today.
 | House rules (see, add, edit, remove) | `/dmbot houserules` | House rules (read live; the file is switched off) |
 | Optional rules (Xanathar's, Tasha's) | `/dmbot optionalrules` | Campaign settings: optional rules (`OPTIONAL_RULES_LIVE`) |
 | Homebrew (own spells, monsters, items) | `/dmbot homebrew` | Homebrew (read and file) |
-| Look up a rule, spell, creature | `/dmbot rule` | core built (`POST …/rule-lookup`, #5160, migration 0613); the page is the campaign page's "Look up a rule" box behind `RULE_LOOKUP_LIVE` (#5161, in review as #5335) |
+| Look up a rule, spell, creature | `/dmbot rule` | core built (`POST …/rule-lookup`, #5160, migration 0613); the page is the campaign page's "Look up a rule" box behind `RULE_LOOKUP_LIVE` (#5161, built in #5335; flips after dev1's check in GO_LIVE) |
 | Move my plan and campaigns to a new Discord account | `/dmbot migrate` | Account: email the move code (`getMoveCode`, live); the move itself is typed in Discord with that code, so that last step is Discord-only (WebDev confirmed) |
 | Give or take back consent to be recorded | `/consent give`, `/consent revoke` | Discord-only: a player's own consent; the website has its own consent screens |
 
@@ -274,7 +274,7 @@ Written by WebDev-lead on 2026-11-07, after checking each ⚠ row of Section 2 a
 | Continuity and contradictions | continuity card | half on the website: the graded clashes are on the recap report ("Things that may not fit"); the continuity checks' count is on the Questions page ("Heads-ups", #5148) and their list and answers are #5136 (core built: `/continuity`, `/continuity/ask`, `/continuity/answer`, #5130, #5135; the page is WebDev-assistant's, switched off by `CONTINUITY_LIVE`) |
 | Open plot threads | threads card | not a gap any more: the Names page's Plot threads panel with its writes, switched off (`PLOT_THREADS_LIVE`, #3696) |
 | Rule clash (a house rule against a rule being checked) | clash card | on the way: #3697 (decided pairs now; "Which wins?" at website save, after the editor #3775) |
-| Rules lookup | `/dmbot rule` | on the way: core #5160, the page #5161 (in review as #5335), `RULE_LOOKUP_LIVE` |
+| Rules lookup | `/dmbot rule` | built, switched off: core #5160 and the page #5161 (#5335), behind `RULE_LOOKUP_LIVE` |
 
 ### Switched off and waiting (counted as "on the way", already filed)
 
