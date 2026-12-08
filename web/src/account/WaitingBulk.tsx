@@ -12,7 +12,13 @@ import { waitingWords as ww } from "../content/web-waiting";
 import { ApiError, type AccountApi, type WaitingClaim } from "./api";
 import WorkProgress from "./WorkProgress";
 
-const why = (error: unknown): string => (error instanceof ApiError ? ww.errors[error.kind] : undefined) ?? ww.errors.other ?? w.fallbackReason;
+// A refused companion keep says why in the store's own words, as a single keep does (#5348, #5350); the sentence is the
+// DM's own campaign words and goes only on this page. A companion refusal with no words is the general line.
+const why = (error: unknown): string =>
+  (error instanceof ApiError && error.kind === "companion" && error.note ? ww.companionRefused(error.note) : undefined) ??
+  (error instanceof ApiError ? ww.errors[error.kind] : undefined) ??
+  ww.errors.other ??
+  w.fallbackReason;
 
 export default function WaitingBulk({
   api,
