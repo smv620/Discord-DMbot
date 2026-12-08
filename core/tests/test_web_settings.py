@@ -53,6 +53,7 @@ class FakeBot:
     def __init__(self, store: CampaignStore) -> None:
         self.store = store
         self.calls: list[tuple[str, str]] = []
+        self.channels_problem = ""  # what putting the channels in step says, "" when all is well
         self.invite_followed: list[str | None] = []  # the link the session and card were told about
 
     async def get_campaign(self, guild_id: int, campaign_id: str) -> Campaign | None:
@@ -120,6 +121,26 @@ class FakeBot:
     async def apply_ask_before_adding(self, campaign: Campaign, on: bool) -> None:
         self.calls.append(("ask_before_adding", f"{on}"))
         await self.store.set_ask_before_adding(campaign.guild_id, campaign.id, on)
+
+    async def apply_channels_visibility(self, campaign: Campaign, choice: str) -> str:
+        self.calls.append(("channels_visibility", choice))
+        await self.store.set_channels_visibility(campaign.guild_id, campaign.id, choice)
+        return self.channels_problem
+
+    async def apply_channel_person(
+        self, campaign: Campaign, user_id: int, add: bool, asker_id: int
+    ) -> str:
+        self.calls.append(("channel_person", f"{user_id}:{add}:{asker_id}"))
+        if add:
+            await self.store.add_channel_person(
+                campaign.guild_id, campaign.id, user_id, asker_id, 1
+            )
+        else:
+            await self.store.remove_channel_person(campaign.guild_id, campaign.id, user_id)
+        return self.channels_problem
+
+    async def channel_people_by_hand(self, campaign: Campaign) -> list[int]:
+        return await self.store.channel_people_by_hand(campaign.guild_id, campaign.id)
 
     async def apply_share_improve(self, campaign: Campaign, on: bool) -> None:
         self.calls.append(("share_improve", f"{on}"))
@@ -838,6 +859,8 @@ class TheDoor(Settings):
                 # (#5155: the two other on/off switches of Discord's Manage DMbot card)
                 "rules_cards": ("on", "off"),
                 "ask_before_adding": ("on", "off"),
+                # (#3894: Discord's 🔒 Who can see the channels)
+                "channels_visibility": ("people", "everyone"),
             },
         )
         async with self.web.user(self.session.user_id, session=self.session.id_hash) as conn:

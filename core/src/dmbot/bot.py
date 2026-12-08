@@ -16936,6 +16936,46 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         """ "Ask me before adding" chosen on the website (#5155): Discord's button's call."""
         await self.campaigns.set_ask_before_adding(campaign.guild_id, campaign.id, on)
 
+    async def _channels_in_step(self, campaign: Campaign) -> str:
+        """Put the campaign's channels in step with what is saved, as Discord's card does after a
+        choice (`channel_sync_ui._problem_line`): the plain cause when that could not be done, ""
+        when it was. The hourly channel sync looks again either way."""
+        guild = self.get_guild(campaign.guild_id)
+        saved = await self.campaigns.get(campaign.guild_id, campaign.id)
+        if guild is None or saved is None:
+            return ""
+        return await channel_sync.reconcile(guild, saved, self.campaigns, self.memory) or ""
+
+    async def apply_channels_visibility(self, campaign: Campaign, choice: str) -> str:
+        """Who can see the channels, chosen on the website (#3894): Discord's call, then the
+        channels follow."""
+        await self.campaigns.set_channels_visibility(campaign.guild_id, campaign.id, choice)
+        with log_context(guild_id=campaign.guild_id, campaign_id=campaign.id):
+            log.info("Who sees the channels set to %s on the website", choice)
+        return await self._channels_in_step(campaign)
+
+    async def apply_channel_person(
+        self, campaign: Campaign, user_id: int, add: bool, asker_id: int
+    ) -> str:
+        """A person added to or taken off the channels' list on the website (#3894): the store's
+        own calls, as Discord's 👥 list makes them, then the channels follow."""
+        if add:
+            await self.campaigns.add_channel_person(
+                campaign.guild_id, campaign.id, user_id, asker_id, int(time.time())
+            )
+        else:
+            await self.campaigns.remove_channel_person(campaign.guild_id, campaign.id, user_id)
+        with log_context(guild_id=campaign.guild_id, campaign_id=campaign.id):
+            log.info(
+                "A person was %s the channels' list on the website",
+                "added to" if add else "taken off",
+            )
+        return await self._channels_in_step(campaign)
+
+    async def channel_people_by_hand(self, campaign: Campaign) -> list[int]:
+        """The members a DM added by hand to those who see the campaign's channels (#3894)."""
+        return await self.campaigns.channel_people_by_hand(campaign.guild_id, campaign.id)
+
     async def apply_map_checks(self, campaign: Campaign, on: bool) -> None:
         """ "Map checks" chosen on the website (#4687): the call Discord's button makes."""
         await self.campaigns.set_map_checks(campaign.guild_id, campaign.id, on)

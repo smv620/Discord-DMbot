@@ -52,6 +52,7 @@ from dmbot.web import (
     campaign_delete,
     campaign_settings,
     campaign_visits,
+    channel_scope,
     clock_marks,
     connection_reads,
     continuity,
@@ -4480,6 +4481,31 @@ def create_app(
             raise HTTPException(status_code=404, detail="not_found")
         try:
             return await game_masters.read_candidates(db, session, ref, q)
+        except RecapError as err:
+            status, detail = setting_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/channel-scope")
+    async def me_campaign_channel_scope(ref: str, signed: Signed) -> dict[str, Any]:
+        """Who can see the campaign's channels (#3894): `{visibility: "people" | "everyone"}`, and
+        for a DM also `{max, byHand: [{userId, name}]}`. Anyone who may not read the campaign's
+        transcripts gets 404. Changes go through the settings queue."""
+        session, _token = signed
+        try:
+            return await channel_scope.read_scope(db, session, ref)
+        except RecapError as err:
+            status, detail = setting_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/channel-scope/candidates")
+    async def me_campaign_channel_scope_candidates(
+        ref: str, signed: Signed, q: str = ""
+    ) -> dict[str, Any]:
+        """Who a DM can add to the list, searched by name (#3894): `{people: [{userId, name}]}`,
+        at most 25, server members DMbot has seen. DM only, as the list."""
+        session, _token = signed
+        try:
+            return await channel_scope.read_candidates(db, session, ref, q)
         except RecapError as err:
             status, detail = setting_refusals.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None
