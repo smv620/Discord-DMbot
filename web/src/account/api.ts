@@ -440,6 +440,8 @@ export interface DiscordAccount {
 
 export interface Me {
   user: Person;
+  /** Signed in by email with no servers remembered from a Discord sign-in (#5354): the pages say to sign in with Discord. */
+  noServers?: boolean;
   plan: MyPlan | null;
   /** Missing from an API older than #804: the site can go live first. */
   access?: Access;

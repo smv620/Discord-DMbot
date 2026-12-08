@@ -7,6 +7,8 @@ export const signedInLine = {
   signingOut: "Signing you out…",
   notSignedIn: "You're not signed in.",
   signIn: "Sign in with Discord",
+  // Signed in by email with no servers remembered (#5354): every campaign page would say it can't find the campaign.
+  noServers: "You signed in with email, so we can't see your Discord servers. Sign in with Discord to open your campaigns.",
   // Said by a screen reader when the line is still asking who is signed in.
   checking: "Checking who is signed in…",
   couldNotSignOut: "Couldn't sign you out. Press Sign out to try again.",

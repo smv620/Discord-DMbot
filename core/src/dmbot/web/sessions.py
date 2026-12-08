@@ -59,6 +59,9 @@ class Session:
     guilds: tuple[DiscordGuild, ...]
     expires_at: int
     created_at: int
+    # Started by an email sign-in (#5354): with no remembered servers the page says to sign in
+    # with Discord, since an email sign-in has no Discord token to ask for a list.
+    by_email: bool = False
 
     def managed(self, guild_id: int) -> DiscordGuild | None:
         """This server, if the person could add bots to it when they signed in."""
@@ -179,7 +182,7 @@ async def sign_in_by_email(db: Database, user_id: int, *, now: int, days: int) -
         )
         await conn.execute(
             "INSERT INTO web_sessions (id_hash, user_id, created_at, expires_at, guilds,"
-            " display_name) VALUES (%s, %s, %s, %s, %s::jsonb, %s)",
+            " display_name, by_email) VALUES (%s, %s, %s, %s, %s::jsonb, %s, true)",
             (
                 hash_token(token),
                 user_id,
@@ -198,8 +201,8 @@ async def find(db: Database, token: str, *, now: int) -> Session | None:
     id_hash = hash_token(token)
     async with db.session(id_hash) as conn:
         cur = await conn.execute(
-            "SELECT user_id, display_name, guilds, expires_at, created_at FROM web_sessions"
-            " WHERE id_hash = %s",
+            "SELECT user_id, display_name, guilds, expires_at, created_at, by_email"
+            " FROM web_sessions WHERE id_hash = %s",
             (id_hash,),
         )
         row = await cur.fetchone()
@@ -216,6 +219,7 @@ async def find(db: Database, token: str, *, now: int) -> Session | None:
         guilds=guilds,
         expires_at=row["expires_at"],
         created_at=row["created_at"],
+        by_email=bool(row["by_email"]),
     )
 
 
