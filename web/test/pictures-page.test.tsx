@@ -311,6 +311,26 @@ describe("the recheck after a waiting answer (#3322)", () => {
     expect(within(tileFor("A map of the Brass Ford")).getByText(w.waitingStage)).toBeTruthy();
   });
 
+  it("a wait the filter hides is dropped once it has run as long as a stuck one (#3800)", async () => {
+    const api = waitingApi(1000);
+    const all = api.pictures.getMockImplementation() as unknown as () => Promise<{ pictures: PictureItem[] }>;
+    api.pictures.mockImplementation(async (_ref: string, filter?: { session?: number }) => {
+      const got = await all();
+      return filter?.session !== undefined ? { ...got, pictures: [] } : got;
+    });
+    render(<Pictures api={api} path={PATH} />);
+    await screen.findByAltText("A map of the Brass Ford");
+    vi.useFakeTimers();
+    fireEvent.click(within(tileFor("A map of the Brass Ford")).getByRole("button", { name: w.makePrivate }));
+    await passTime(0);
+    fireEvent.change(screen.getByLabelText(w.sessionLabel), { target: { value: "2" } });
+    await passTime(0);
+    await passTime(130_000); // (the rhythm keeps reading while the wait is kept, then lets it go)
+    const atEnd = api.pictures.mock.calls.length;
+    await passTime(3 * WAITING_RECHECK_MS);
+    expect(api.pictures.mock.calls.length).toBe(atEnd);
+  });
+
   it("a different campaign does not inherit the waiting tiles of the one before (#3800)", async () => {
     const api = waitingApi(1000);
     const { rerender } = render(<Pictures api={api} path={PATH} />);

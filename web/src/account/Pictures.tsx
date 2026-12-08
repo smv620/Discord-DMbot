@@ -83,6 +83,8 @@ export default function Pictures({ api, path }: { api: AccountApi; path: string 
   const rhythm = useRef<ReturnType<typeof setInterval> | null>(null);
   // False once the page is left: an action still in flight then must not schedule anything (#3322).
   const mounted = useRef(true);
+  // Bumped when the campaign changes: an action still in flight for the old one adds nothing to the new (#3800).
+  const campaignNo = useRef(0);
   function setWaitingState(next: Record<string, PictureAction>): void {
     waitingNow.current = next;
     // A tile that was already waiting keeps its start time; a new one starts now.
@@ -190,8 +192,12 @@ export default function Pictures({ api, path }: { api: AccountApi; path: string 
       setPosters(got.posters);
       // A waiting action is done once the list shows it (or its picture is gone); until then it stays on its tile.
       const next: Record<string, PictureAction> = {};
-      for (const [code, action] of Object.entries(waitingNow.current))
-        if (!shows(got.pictures, code, action, Object.keys(f).length > 0)) next[code] = action;
+      const now = Math.floor(Date.now() / 1000);
+      for (const [code, action] of Object.entries(waitingNow.current)) {
+        // A hidden tile's wait is kept only as long as a shown one's would be called stuck: after that nothing on the page would show it (#3800).
+        const hiddenTooLong = now - (waitingSince.current[code] ?? now) >= STUCK_SECONDS;
+        if (!shows(got.pictures, code, action, Object.keys(f).length > 0 && !hiddenTooLong)) next[code] = action;
+      }
       setWaitingState(next);
       setLoad("ok");
     } catch {
@@ -228,6 +234,7 @@ export default function Pictures({ api, path }: { api: AccountApi; path: string 
   useEffect(() => {
     return () => {
       stopRhythm();
+      campaignNo.current += 1;
       actionIds.current = {};
       waitingNow.current = {};
       waitingSince.current = {};
@@ -287,12 +294,13 @@ export default function Pictures({ api, path }: { api: AccountApi; path: string 
     // A ref, not the render's `busy`: two quick presses before the next render must not start two actions.
     if (!ref || !api.pictureAction || busyRef.current) return;
     busyRef.current = true;
+    const campaign = campaignNo.current;
     setBusy(tile.code);
     setProblem(tile.code, null);
     setConfirming(null);
     try {
       const result = await api.pictureAction(ref, tile.code, action);
-      if (!mounted.current) return; // the page was left while the action was on its way
+      if (!mounted.current || campaign !== campaignNo.current) return; // the page or the campaign changed while the action was on its way
       if (result.state === "waiting") {
         // An older server sends no id: an id left from an earlier action on this tile must not end this wait.
         if (result.id !== undefined) actionIds.current[tile.code] = result.id;
