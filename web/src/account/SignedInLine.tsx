@@ -8,7 +8,7 @@ import { useEffect, useState } from "preact/hooks";
 import { signedInLine as words } from "../content/signed-in-words";
 import { SIGNED_OUT_EVENT, type AccountApi } from "./api";
 
-type Who = { kind: "asking" } | { kind: "in"; name: string } | { kind: "out" } | { kind: "unknown" };
+type Who = { kind: "asking" } | { kind: "in"; name: string; noServers?: boolean } | { kind: "out" } | { kind: "unknown" };
 
 export default function SignedInLine({ api }: { api: AccountApi }) {
   const [who, setWho] = useState<Who>({ kind: "asking" });
@@ -18,7 +18,7 @@ export default function SignedInLine({ api }: { api: AccountApi }) {
   useEffect(() => {
     let current = true;
     api.me().then(
-      (me) => current && setWho(me ? { kind: "in", name: me.user.name } : { kind: "out" }),
+      (me) => current && setWho(me ? { kind: "in", name: me.user.name, ...(me.noServers ? { noServers: true } : {}) } : { kind: "out" }),
       // The page below says what went wrong; this line stays quiet rather than guess.
       () => current && setWho({ kind: "unknown" }),
     );
@@ -57,6 +57,14 @@ export default function SignedInLine({ api }: { api: AccountApi }) {
           <button type="button" class="link" disabled={leaving} onClick={() => void signOut()}>
             {leaving ? words.signingOut : words.signOut}
           </button>
+        </p>
+      )}
+      {who.kind === "in" && who.noServers && (
+        <p role="status">
+          {words.noServers}{" "}
+          <a class="button" href={api.signInUrl()}>
+            {words.signIn}
+          </a>
         </p>
       )}
       {who.kind === "out" && (

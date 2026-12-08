@@ -409,6 +409,9 @@ async def build_me(
         # A move code is for an active paid plan only (not Try It, a grant or the free list).
         **({"dmbotId": account_number} if account_number else {}),
         "experiencePoints": experience,
+        # An email sign-in with no servers remembered (#5354): every campaign page would say it
+        # can't find the campaign, so the page says to sign in with Discord. Left out otherwise.
+        **({"noServers": True} if session.by_email and not session.guilds else {}),
         "canMove": can_move(plan, now),
         # The Support form is for every account with a plan row, Try It too (#1435), and for free
         # access without one (#2190); someone with no account yet sees the public Q&A link (#1340).

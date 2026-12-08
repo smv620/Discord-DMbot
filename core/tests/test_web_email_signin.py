@@ -8,7 +8,7 @@ import asyncio
 import re
 import unittest
 from email.message import EmailMessage
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import httpx
 
@@ -721,6 +721,36 @@ class EmailSignIn(DatabaseTest):
         found = await sessions.find(self.web, token, now=later)
         assert found is not None
         self.assertEqual(found.guilds, ())
+
+    async def me_of(self, token: str) -> dict[str, Any]:
+        from dmbot.web import sessions
+        from dmbot.web.me import build_me
+
+        found = await sessions.find(self.web, token, now=self.now)
+        assert found is not None
+        return await build_me(self.web, found, now=self.now)
+
+    async def test_an_email_session_with_no_servers_says_so_in_me(self) -> None:
+        """#5354: the page tells them to sign in with Discord; nothing is widened."""
+        from dmbot.web import sessions
+
+        await self.account(ALICE)
+        async with self.db.user(ALICE.id) as conn:
+            await conn.execute(
+                "UPDATE web_users SET last_guilds = '[]'::jsonb WHERE user_id = %s", (ALICE.id,)
+            )
+        token = await sessions.sign_in_by_email(self.web, ALICE.id, now=self.now, days=30)
+        self.assertTrue((await self.me_of(token))["noServers"])
+
+    async def test_an_email_session_with_a_list_and_a_discord_session_are_unchanged(self) -> None:
+        from dmbot.web import sessions
+
+        await self.account(ALICE)  # THURSDAY in its list
+        token = await sessions.sign_in_by_email(self.web, ALICE.id, now=self.now, days=30)
+        self.assertNotIn("noServers", await self.me_of(token))
+        # a Discord sign-in that really has no servers is not told to sign in with Discord again
+        discord = await sessions.sign_in(self.web, ALICE, [], now=self.now, days=30)
+        self.assertNotIn("noServers", await self.me_of(discord))
 
     async def test_an_email_session_ends_when_the_discord_session_would_have(self) -> None:
         from dmbot.web import sessions
