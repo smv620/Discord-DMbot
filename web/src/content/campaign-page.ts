@@ -27,7 +27,7 @@ export const campaignPage = {
   names: "📇 Names",
   namesNote: "Every name DMbot remembers here, to search and fix.",
   transcripts: "🗂️ Transcripts",
-  transcriptsNote: "Read and download what was said. Everyone in the server can read these.",
+  transcriptsNote: "Read and download what was said. Only this campaign's people can, unless the DM opened it to the whole server.",
   importSessions: "📥 Import a past session",
   importNote: "Add a session you played before using DMbot.",
   // The recap list, showing one campaign's recaps (and a way to all of them).
@@ -52,8 +52,10 @@ export const campaignPage = {
   pagesLabel: "Pages in this part",
   pages: {
     recaps: "Recaps",
+    sharedRules: "Shared rules",
     timeline: "Story timeline",
     pictures: "Pictures",
+    maps: "Maps",
     graph: "Story Graph",
     names: "Names and NPCs",
     transcripts: "Transcripts",
@@ -67,9 +69,10 @@ export const campaignPage = {
     recaps: "Read, edit and post session recaps.",
     timeline: "Every session in order, with its recap and the names that came out.",
     pictures: "The pictures people posted in the table's chat, and their links.",
+    maps: "Maps of your story. Say yes to the ones DMbot may use, and choose which the table sees.",
     graph: "How the names in this campaign are connected.",
     names: "Every name DMbot remembers. Search them and fix any that are wrong.",
-    transcripts: "Read and download what was said. Everyone in the server can read these.",
+    transcripts: "Read and download what was said. Only this campaign's people can, unless the DM opened it to the whole server.",
     lore: "Give DMbot a backstory or notes about your world.",
     recapStyle: "Show DMbot how your recaps should sound.",
     import: "Add a session you played before using DMbot.",
@@ -88,6 +91,16 @@ export const campaignPage = {
     gameMasters: "Game masters",
     handOver: "Hand over",
     pause: "Pause",
+  },
+  // The campaign's chosen world, shown only (#5238, as Discord's settings card shows it); changing it is done in Discord for now.
+  world: {
+    label: "World",
+    chosen: (name: string): string => name,
+    none: "Not chosen yet",
+    guessed: (name: string): string => `DMbot guessed ${name}`,
+    // Where to do what this page can't (Discord's own button names on the ⚙️ settings card).
+    chooseInDiscord: "Choose a world in Discord: 🌍 Choose a world on the ⚙️ settings card.",
+    keepInDiscord: "Keep it, or choose another, in Discord on the ⚙️ settings card.",
   },
   visibility: {
     // Discord's own button names (dm_screen/messages.py VISIBILITY_BUTTONS).

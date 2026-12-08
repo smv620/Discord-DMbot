@@ -7,11 +7,16 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { campaignPage as words } from "../content/campaign-page";
+import { CHANNEL_SCOPE_LIVE } from "../content/channel-scope-switch";
 import { CO_DMS_LIVE } from "../content/game-masters-switch";
 import { OPTIONAL_RULES_LIVE } from "../content/optional-rules-switch";
 import { PAUSE_LIVE } from "../content/pause-switch";
 import { stageWords } from "../content/work-progress";
 import { AUTO_ADD_LIVE } from "../content/auto-add-switch";
+import { MAP_CHECKS_LIVE } from "../content/map-checks-switch";
+import { RULES_CARDS_LIVE } from "../content/rules-cards-switch";
+import { CALENDAR_LIVE } from "../content/calendar-switch";
+import { MARKS_LIVE } from "../content/marks-switch";
 import { SHARE_STORY_LIVE } from "../content/share-story-switch";
 import { FEATURES_LIST_LIVE } from "../content/features-list-switch";
 import { INVITE_LIVE } from "../content/invite-switch";
@@ -285,6 +290,17 @@ export default function CampaignSettings({
             <span class="small muted block">{words.doThisInDiscord(words.paths.pause)}</span>
           )}
         </li>
+        {s && s.world !== undefined && (
+          <li>
+            <span class="campaign-name">{words.world.label}</span>
+            <span class="block">
+              {s.world === null ? words.world.none : s.world.guessed ? words.world.guessed(s.world.name) : words.world.chosen(s.world.name)}
+            </span>
+            {(s.world === null || s.world.guessed) && (
+              <span class="small muted block">{s.world === null ? words.world.chooseInDiscord : words.world.keepInDiscord}</span>
+            )}
+          </li>
+        )}
         {discordOnly.map((key) => (
           <li key={key}>
             <span class="campaign-name">{words.settingsLabels[key]}</span>
@@ -295,6 +311,20 @@ export default function CampaignSettings({
       </ul>
       {PAUSE_LIVE && owner && s && api.setCampaignSetting && (
         <LazyPanel load={() => import("./PausePanel")} what="pause" props={{ api, campaignRef, paused: pausedNow ?? s.paused, onChanged: setPausedNow }} />
+      )}
+      {MAP_CHECKS_LIVE && s && s.mapChecks !== undefined && api.setCampaignSetting && (
+        <LazyPanel load={() => import("./MapChecksPanel")} what="map checks" props={{ api, campaignRef, on: s.mapChecks }} />
+      )}
+      {RULES_CARDS_LIVE && s && s.rulesCards !== undefined && api.setCampaignSetting && (
+        <LazyPanel load={() => import("./RulesCardsPanel")} what="rules cards" props={{ api, campaignRef, on: s.rulesCards }} />
+      )}
+      {/* A game master's own panel (#5364 slice 3): the calendar reads its own door, which answers a player with not found, so it shows nothing for one. */}
+      {CALENDAR_LIVE && s && s.mapChecks !== undefined && api.calendar !== undefined && (
+        <LazyPanel key={campaignRef} load={() => import("./CalendarPanel")} what="the game calendar" props={{ api, campaignRef }} />
+      )}
+      {/* The DM's marks of the day (#5420): its own door answers a player with nothing, so it shows nothing for one. */}
+      {MARKS_LIVE && s && s.mapChecks !== undefined && api.clockMarks !== undefined && (
+        <LazyPanel key={`marks-${campaignRef}`} load={() => import("./MarksPanel")} what="the marks of the day" props={{ api, campaignRef }} />
       )}
       {SHARE_STORY_LIVE && s && s.shareImprove !== undefined && api.setCampaignSetting && (
         <LazyPanel load={() => import("./ShareStoryPanel")} what="sharing the story" props={{ api, campaignRef, on: s.shareImprove }} />
@@ -313,6 +343,10 @@ export default function CampaignSettings({
       )}
       {CO_DMS_LIVE && api.campaignGameMasters && (
         <LazyPanel load={() => import("./GameMasters")} what="the game masters" props={{ api, campaignRef }} />
+      )}
+      {/* Who can see the campaign's channels (#3894): any of the campaign's people reads the choice; only a game master gets the list and the buttons. */}
+      {CHANNEL_SCOPE_LIVE && api.channelScope && api.setCampaignSetting && (
+        <LazyPanel key={`scope-${campaignRef}`} load={() => import("./ChannelScopePanel")} what="who can see the channels" props={{ api, campaignRef }} />
       )}
       {KIND_OFFERS_LIVE && api.campaignKindOffers && (
         <LazyPanel load={() => import("./KindOffersPanel")} what="the words DMbot stopped asking about" props={{ api, campaignRef }} />

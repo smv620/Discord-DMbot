@@ -13,6 +13,15 @@ import discord
 
 from dmbot.memory import gate
 from dmbot.memory import map_facts as mf
+from dmbot.memory.layer_words import (  # (one wording: the card, World notes, the recap)
+    LAND,
+    RULED,
+    WARMTH,
+    climate_words,
+    culture_words,
+    land_words,
+    people_words,
+)
 from dmbot.memory.models import DM, MemoryRuleError
 from dmbot.ui.dmbot_commands import _answer_first, _Button, _Menu, _replace, _Select, _tell
 from dmbot.ui.names import GONE, _campaign_for, _md, _memory, changed, sees_secrets
@@ -28,27 +37,16 @@ HIDE_BUTTON = "🙈 Hide from players"
 SHOW_BUTTON = "👁️ Show to players"
 TYPE_BUTTON = "✏️ Type a group"
 KEEP_BUTTON = "✅ Keep what DMbot read"
-NOTHING_TO_SHOW = "Nothing to show yet. Set the land, climate or ruler first."
+NOTHING_TO_SHOW = "Nothing to show yet. Set something first."
 BACK_BUTTON = "↩ Back"
 READ_MARK = " (DMbot read this)"
+# A place's culture and who lives there (#4257; the ux-critic's words, never "people", which is an
+# entry kind, nor "species" or "lineage"): their own screen, `ui/place_peoples`.
+PEOPLES_BUTTON = "🏛️ Culture, who lives here"
 GROUPS_SHOWN = 23  # (Discord's 25 a menu, less "Not sure" and room for the current ruler)
 
 # The land menu (the SRD's Travel Terrain underneath, in plain words; the D&D word is in the
 # description so a DM still finds it).
-LAND: dict[str, tuple[str, str]] = {
-    "arctic": ("Ice and snow", "Arctic, glaciers, tundra"),
-    "coastal": ("Coast", "Shore, beach, sea cliffs"),
-    "desert": ("Desert", "Sand or bare rock"),
-    "forest": ("Forest", "Woods or jungle"),
-    "grassland": ("Grassland", "Plains, farms, meadows"),
-    "hill": ("Hills", "Rolling hills, moors"),
-    "mountain": ("Mountains", "Peaks and passes"),
-    "swamp": ("Swamp", "Marsh, bog, wetland"),
-    "underdark": ("Underdark", "Deep caves below the world"),
-    "urban": ("Town or city", "Streets and buildings"),
-    "waterborne": ("Open water", "Travel by boat or ship"),
-}
-WARMTH = {"arctic": "Freezing", "cold": "Cold", "temperate": "Mild", "warm": "Warm", "hot": "Hot"}
 CLIMATE_HINTS = {
     ("arctic", ""): "Arctic",
     ("temperate", ""): "Temperate",
@@ -56,22 +54,10 @@ CLIMATE_HINTS = {
     ("hot", "wet"): "Like a jungle",
     ("cold", "wet"): "Like a rainy coast",
 }
-RULED = {"rules": "Ruled by", "claims": "Claimed by", "occupies": "Taken over by",
-         "protects": "Protected by"}  # fmt: skip
 HOW_BUTTONS = {"rules": "👑 Rules it", "claims": "🚩 Claims it", "occupies": "⚔️ Took it over",
                "protects": "🛡️ Protects it"}  # fmt: skip
 NOTED_HOW = {"rules": "rules", "claims": "claims", "occupies": "has taken over",
              "protects": "protects"}  # fmt: skip
-
-
-def land_words(f: mf.Fact) -> str:
-    word = f.words if f.value == mf.OTHER else LAND.get(f.value, (f.value,))[0].lower()
-    return f"partly {word}" if f.how == "partly" else word
-
-
-def climate_words(f: mf.Fact) -> str:
-    word = f.words if f.value == mf.OTHER else WARMTH.get(f.value, f.value).lower()
-    return f"{word} and {f.how}" if f.how in ("dry", "wet") else word
 
 
 def card_lines(
@@ -109,9 +95,27 @@ def card_lines(
                 f"\n👑 **{RULED.get(how, 'Ruled by')}:** {' and '.join(groups)}"
                 f"{where(rule)}{mark(rule)}"
             )
-    # (the hint only for this place's own: a bigger place's is checked on its own card)
-    if dm and any(f.status == mf.READ for h in held.values() if h.from_id is None for f in h.facts):
-        lines.append(f"\nTap {BUTTON} to check.")
+    # a culture and who lives there: the place's own only, never read up (#4257)
+    if (culture := held.get(mf.CULTURE)) is not None:
+        words = ", ".join(dict.fromkeys(culture_words(f) for f in culture.facts))
+        lines.append(f"\n🏛️ **Culture:** {_md(words)}{mark(culture)}")
+    if (people := held.get(mf.POPULATION)) is not None:
+        words = ", ".join(dict.fromkeys(people_words(f) for f in people.facts))
+        lines.append(f"\n🏘️ **Who lives here:** {_md(words)}{mark(people)}")
+
+    def to_check(layers: frozenset[str]) -> bool:
+        # (only this place's own: a bigger place's is checked on its own card)
+        return dm and any(
+            f.status == mf.READ
+            for layer, h in held.items()
+            if layer in layers and h.from_id is None
+            for f in h.facts
+        )
+
+    if to_check(mf.UP_TREE):
+        lines.append(f"\nTap **{BUTTON}** to check.")
+    if to_check(frozenset({mf.CULTURE, mf.POPULATION})):
+        lines.append(f"\nTap **{PEOPLES_BUTTON}** to check.")
     return "".join(lines)
 
 
@@ -341,6 +345,8 @@ class WorldMenu(_Menu):
             for how, label in HOW_BUTTONS.items():
                 style = discord.ButtonStyle.success if how == now else discord.ButtonStyle.secondary
                 self.add_item(_Button(self._how(how), label=label, style=style, row=3))
+        # its culture and who lives there (#4257): row 3 never holds more than the 4 above
+        self.add_item(_Button(self._peoples, label=PEOPLES_BUTTON, row=3))
         lands = _own(held, mf.TERRAIN)
         self.land_value = lands[0].value if len(lands) == 1 else None
         if self.land_value is not None:
@@ -348,9 +354,10 @@ class WorldMenu(_Menu):
             self.add_item(_Button(self._part, label=ALL_BUTTON if partly else PART_BUTTON, row=4))
             self.partly = partly
         self.hidden = hidden
-        self.has_own = any(_own(held, layer) for layer in mf.LAYERS)
+        # (this screen's own layers: a route's condition has its own screen, #4258)
+        self.has_own = any(_own(held, layer) for layer in mf.LAYERS if layer != mf.CONDITION)
         self.add_item(_Button(self._shown, label=SHOW_BUTTON if hidden else HIDE_BUTTON, row=4))
-        if any(f.status == mf.READ for layer in mf.LAYERS for f in _own(held, layer)):
+        if any(f.status == mf.READ for layer in mf.UP_TREE for f in _own(held, layer)):
             # (picking what a menu already shows may send nothing: this keeps DMbot's read)
             self.add_item(
                 _Button(self._keep, label=KEEP_BUTTON, style=discord.ButtonStyle.success, row=4)
@@ -462,9 +469,10 @@ class WorldMenu(_Menu):
         self.stop()
         name = f"**{_md(self.name)}**"
         note = (
-            f"👁️ Noted: players who can see {name} see its land, climate and ruler."
+            # (one 🙈 / 👁️ for every layer of the place: its culture and who lives there too)
+            f"👁️ Noted: players who can see {name} see what you set for it."
             if show
-            else f"🙈 Noted: players can't see {name}'s land, climate or ruler."
+            else f"🙈 Noted: players can't see what you set for {name}."
         )
         await show_world(interaction, self.campaign_id, self.entity_id, note)
 
@@ -477,8 +485,10 @@ class WorldMenu(_Menu):
         if not sees_secrets(campaign, interaction.user.id):  # asked again on every press
             await _tell(interaction, ONLY_DM)
             return
-        try:  # every one DMbot read becomes the DM's word, in one change (one Undo)
-            await memory.keep_map_facts(campaign.guild_id, campaign.id, self.entity_id, source=DM)
+        try:  # every one DMbot read here becomes the DM's word, in one change (one Undo)
+            await memory.keep_map_facts(
+                campaign.guild_id, campaign.id, self.entity_id, source=DM, layers=mf.UP_TREE
+            )
         except MemoryRuleError as exc:
             await _tell(interaction, f"Couldn't change it. {exc} Tap {BACK_BUTTON} to see it.")
             return
@@ -491,6 +501,12 @@ class WorldMenu(_Menu):
         await interaction.response.send_modal(
             TypeGroupForm(self.campaign_id, self.entity_id, self.name)
         )
+
+    async def _peoples(self, interaction: discord.Interaction) -> None:
+        from dmbot.ui.place_peoples import show_peoples
+
+        self.stop()
+        await show_peoples(interaction, self.campaign_id, self.entity_id)
 
     async def _back(self, interaction: discord.Interaction) -> None:
         from dmbot.ui.name_card import show_card

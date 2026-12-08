@@ -19,6 +19,7 @@ from dmbot.memory.models import CONFIRMED, REJECTED, MemoryRuleError, NewName, n
 from dmbot.memory.ontology import PredicateTerm
 from dmbot.ui import name_background as ui_bg
 from dmbot.ui import names as names_ui
+from dmbot.ui.name_background import HIDE_PLAYERS
 from dmbot.ui.name_lists import Upload, _ai_busy, _ai_reads
 from tests import lore_fake
 from tests.test_memory_names import DM, GUILD, MANAGER, NamesTest
@@ -535,7 +536,7 @@ class ThePath(NamesTest):
             for it in pressed
             for c in it.followup.send.await_args_list
         ]
-        self.assertTrue(any("Keep this?" in text for text in said), said)
+        self.assertTrue(any("🙋❓ **PROPOSED:**" in text for text in said), said)
 
     async def test_the_end_of_check_new_names_offers_them(self) -> None:
         await self.read()
@@ -545,7 +546,7 @@ class ThePath(NamesTest):
         offered = it.followup.send.await_args
         self.assertIsNotNone(offered)
         self.assertIn(
-            "Keep this?",
+            "🙋❓ **PROPOSED:**",
             offered.args[0] if offered.args else offered.kwargs.get("content", ""),
         )
 
@@ -586,7 +587,7 @@ class ThePath(NamesTest):
         _, view = await self.offer()
         self.assertIn("From your text:", view.text())
         self.assertIn("Connection 1 of 3", view.text())
-        await self.button(view, "✅ Keep").callback(self.it())
+        await self.button(view, "✅ Add it").callback(self.it())
         (rel,) = await self.relations()
         self.assertEqual((rel.status, rel.secret), (CONFIRMED, False))
         self.assertEqual(len(await self.waiting()), 2)
@@ -618,16 +619,59 @@ class ThePath(NamesTest):
                 ),
                 self.assertLogs("dmbot.ui.name_background", level="INFO") as logged,
             ):
-                await self.button(view, "✅ Keep").callback(press)
+                await self.button(view, "✅ Add it").callback(press)
             line = next(m for m in logged.output if "was refused" in m)
             self.assertIn(logged_as, line)
             self.assertNotIn(card.subject, line)  # (the log never has the names)
             self.assertNotIn(card.object, line)
             said = press.followup.send.await_args.args[0]
-            self.assertIn("couldn't keep that one", said)
-            self.assertNotIn("companion", said)  # (the card says what to do, not the rule's words)
+            if raised == COMPANION_TARGET:  # (#5164: a companion refusal says why, and what to do)
+                self.assertIn(f"can't keep that one. {COMPANION_TARGET}", said)
+            else:  # (any other: what to do, never a message built from a value)
+                self.assertIn("couldn't keep that one", said)
+                self.assertNotIn(card.subject, said)
         self.assertEqual(await self.relations(), [])  # (nothing was kept)
         self.assertEqual(len(await self.waiting()), 3)  # (and it stays waiting)
+
+    async def test_keep_all_logs_why_each_refused_one_was_refused_and_never_the_names(self) -> None:
+        """#4161: Keep all counted a refusal and said nothing of why; the log now has the rule's
+        sentence (when it is one of the fixed ones) and the connection's kind, no names."""
+        from unittest.mock import patch
+
+        from dmbot.memory.models import MemoryRuleError
+        from dmbot.memory.store import COMPANION_TARGET
+
+        await self.read()
+        await self.confirm_all()
+        _, view = await self.offer()
+        names = [view.current.subject, view.current.object]
+        with (
+            patch.object(
+                type(self.memory), "add_relation", side_effect=MemoryRuleError(COMPANION_TARGET)
+            ),
+            self.assertLogs("dmbot.memory.backstory_keep", level="INFO") as logged,
+        ):
+            await view.all_button.callback(self.it())
+        lines = [m for m in logged.output if "was refused (Keep all)" in m]
+        self.assertTrue(lines)
+        self.assertIn(COMPANION_TARGET, lines[0])
+        for line in lines:
+            for name in names:
+                self.assertNotIn(name, line)
+        self.assertEqual(await self.relations(), [])  # (nothing kept: they stay waiting)
+        # a sentence that is not on the fixed list is never logged, only its class: the guarantee
+        # that no campaign's words reach the log
+        words = f"{names[0]} is not welcome at {names[1]}'s table."
+        _, view = await self.offer()  # (the first press ended that card; they are still waiting)
+        with (
+            patch.object(type(self.memory), "add_relation", side_effect=MemoryRuleError(words)),
+            self.assertLogs("dmbot.memory.backstory_keep", level="INFO") as unlisted,
+        ):
+            await view.all_button.callback(self.it())
+        said = [m for m in unlisted.output if "was refused (Keep all)" in m]
+        self.assertTrue(said)
+        self.assertIn("unlisted rule (MemoryRuleError)", said[0])
+        self.assertTrue(all(words not in m and names[0] not in m for m in said))
 
     async def test_a_real_refusal_of_a_travels_with_between_two_non_players_is_loggable(
         self,
@@ -651,7 +695,7 @@ class ThePath(NamesTest):
 
     async def test_keep_leaves_a_public_twin_alone_and_the_dms_secret_press_does_not(self) -> None:
         # (#3025) what each button hands the store: only the DM's own 🤫 may hide an old fact
-        for label, flags in (("✅ Keep", True), ("🤫 Keep as secret", False)):
+        for label, flags in (("✅ Add it", True), (HIDE_PLAYERS, False)):
             with self.subTest(label):
                 await self.asyncTearDown()
                 await self.asyncSetUp()
@@ -668,7 +712,9 @@ class ThePath(NamesTest):
                     return await _real(*args, **kw)
 
                 with patch.object(self.memory, "add_relation", spy):
-                    await self.button(view, label).callback(self.it())
+                    if label != "✅ Add it":  # hide first, then save
+                        await self.button(view, label).callback(self.it())
+                    await self.button(view, "✅ Add it").callback(self.it())
                 self.assertEqual(seen, [flags])
 
     async def test_a_truth_upload_pins_what_is_kept_and_an_asserted_one_does_not(self) -> None:
@@ -687,7 +733,7 @@ class ThePath(NamesTest):
             await offer._read(self.it())
             await self.confirm_all()
             _, view = await self.offer()
-            await self.button(view, "✅ Keep").callback(self.it())
+            await self.button(view, "✅ Add it").callback(self.it())
             (rel,) = await self.relations()
             pinned = await self.memory.pinned_connections(GUILD, self.campaign.id)
             self.assertEqual(pinned, {rel.id} if truth else set())
@@ -720,16 +766,112 @@ class ThePath(NamesTest):
         await self.read()
         await self.confirm_all()
         _, view = await self.offer()
-        await self.button(view, "🤫 Keep as secret").callback(self.it())
+        await self.button(view, HIDE_PLAYERS).callback(self.it())
+        self.assertIn("🤫 Hidden from players.", view.text())
+        await self.button(view, "✅ Add it").callback(self.it())
         (rel,) = await self.relations()
         self.assertTrue(rel.secret)
         self.assertEqual(await self.memory.relations(GUILD, self.campaign.id), [])  # not public
+
+    async def pc(self, name: str) -> str:
+        made = await self.memory.add_entity(
+            GUILD, self.campaign.id, type="character", name=name, source="dm",
+            status="confirmed", role="player_character", played_by=9000 + len(name),
+        )  # fmt: skip
+        return made.value.id
+
+    async def backstory(self) -> list[Any]:
+        return [r for r in await self.relations() if r.predicate != "plays"]  # (who plays whom)
+
+    async def test_some_know_keeps_it_held_back_with_exactly_the_ticked_characters(self) -> None:
+        # (#4534) one change; the DM's own choice; the others hear it when it is said
+        cerric = await self.pc("Cerric")
+        await self.pc("Belleros")
+        await self.read()
+        await self.confirm_all()
+        _, view = await self.offer()
+        some = self.button(view, "👥 Some know")
+        self.assertFalse(some.disabled)
+        picker_it = self.it()
+        await some.callback(picker_it)
+        picker = picker_it.edit_original_response.await_args.kwargs["view"]
+        self.assertIsInstance(picker, ui_bg.SomeKnowPicker)
+        self.assertEqual(await self.backstory(), [])  # (nothing is written before Save)
+        picker.select._values = [cerric]
+        await picker._ticked(self.it())
+        await picker._save(self.it())
+        rels = [r for r in await self.backstory() if r.unrevealed]
+        self.assertEqual(len(rels), 1)
+        (rel,) = rels
+        self.assertFalse(rel.secret)
+        knowing = await self.memory.connection_knowers(GUILD, self.campaign.id, [rel.id])
+        self.assertEqual(knowing.get(rel.id), [cerric])
+
+    async def test_back_writes_nothing_and_a_non_dm_is_refused_on_every_picker_button(self) -> None:
+        cerric = await self.pc("Cerric")
+        await self.read()
+        await self.confirm_all()
+        _, view = await self.offer()
+        picker_it = self.it()
+        await self.button(view, "👥 Some know").callback(picker_it)
+        picker = picker_it.edit_original_response.await_args.kwargs["view"]
+        picker.chosen = [cerric]
+        for press in (picker._ticked, picker._save, picker._back):
+            await press(self.it(MANAGER))
+        self.assertEqual(await self.backstory(), [])
+        await picker._back(self.it())
+        self.assertEqual(await self.backstory(), [])
+
+    async def test_known_to_is_said_once_after_a_save_with_the_icon_for_how_many(self) -> None:
+        # (#4682; §7 since #4537 slice 3a) 👤 for one of the party, ✅ for all; names, never ids
+        cerric = await self.pc("Cerric")
+        belleros = await self.pc("Belleros")
+        await self.read()
+        await self.confirm_all()
+        for ticked, line in (
+            ([cerric], "👤 Known to: Cerric"),
+            ([cerric, belleros], "✅ The whole party knows"),
+        ):
+            _, view = await self.offer()
+            picker_it = self.it()
+            await self.button(view, "👥 Some know").callback(picker_it)
+            picker = picker_it.edit_original_response.await_args.kwargs["view"]
+            picker.chosen = ticked
+            save = self.it()
+            await picker._save(save)
+            said = save.edit_original_response.await_args.kwargs["content"]
+            self.assertTrue(said.startswith(line), said)
+            self.assertNotIn(cerric, said)  # (an id, never)
+            self.assertNotIn("Known to", view.text())  # (once: the next render is the card again)
+
+    async def test_an_empty_save_writes_nothing_and_a_plain_add_after_it_is_everyones(self) -> None:
+        await self.pc("Cerric")
+        await self.read()
+        await self.confirm_all()
+        _, view = await self.offer()
+        picker_it = self.it()
+        await self.button(view, "👥 Some know").callback(picker_it)
+        picker = picker_it.edit_original_response.await_args.kwargs["view"]
+        picker.chosen = []
+        await picker._save(self.it())
+        self.assertEqual(await self.backstory(), [])
+        # (the ticks are an argument of the one answer, never state the next ✅ could inherit)
+        await self.button(view, "✅ Add it").callback(self.it())
+        (rel,) = await self.backstory()
+        knowing = await self.memory.connection_knowers(GUILD, self.campaign.id, [rel.id])
+        self.assertEqual(knowing.get(rel.id, []), [])
+
+    async def test_some_know_is_off_with_no_player_characters(self) -> None:
+        await self.read()
+        await self.confirm_all()
+        _, view = await self.offer()
+        self.assertTrue(self.button(view, "👥 Some know").disabled)
 
     async def test_they_survive_a_rebuilt_view_and_a_closed_message(self) -> None:
         await self.read()
         await self.confirm_all()
         _, first = await self.offer()
-        await self.button(first, "❌ No").callback(self.it())
+        await self.button(first, "❌ Leave it out").callback(self.it())
         _, again = await self.offer()  # as after a restart: a new view reads the store
         self.assertIn("Connection 1 of 2", again.text())
 
@@ -737,7 +879,7 @@ class ThePath(NamesTest):
         await self.read()
         await self.confirm_all()
         _, view = await self.offer()
-        await self.button(view, "❌ No").callback(self.it())
+        await self.button(view, "❌ Leave it out").callback(self.it())
         await self.button(view, "⏭️ Skip the rest").callback(self.it())
         self.assertEqual(view.text(), "📜 Done. Kept 0 connections. Left out 3.")
         self.assertEqual(await self.waiting(), [])
@@ -747,7 +889,7 @@ class ThePath(NamesTest):
         await self.read()
         await self.confirm_all()
         _, view = await self.offer()
-        for label in ("✅ Keep", "🤫 Keep as secret", "❌ No", "⏭️ Skip the rest"):
+        for label in ("✅ Add it", HIDE_PLAYERS, "❌ Leave it out", "⏭️ Skip the rest"):
             await self.button(view, label).callback(self.it(MANAGER))
         self.assertEqual(len(await self.waiting()), 3)
         self.assertEqual(await self.relations(), [])
@@ -810,10 +952,28 @@ class ThePath(NamesTest):
         _, view = await self.offer()
         it = self.it()
         with patch.object(self.memory, "add_relation", side_effect=MemoryRuleError("raw words")):
-            await self.button(view, "✅ Keep").callback(it)
+            await self.button(view, "✅ Add it").callback(it)
         said = it.followup.send.await_args.args[0]
         self.assertNotIn("raw words", said)
-        self.assertIn("❌ No", said)
+        self.assertIn("the ❌ button", said)
+        self.assertEqual(len(await self.waiting()), 3)
+
+    async def test_a_companion_refusal_says_why_and_what_to_do(self) -> None:
+        # (#5164: "couldn't keep that one" alone left the DM guessing)
+        from dmbot.memory.store import COMPANION_NOT_NPC
+
+        await self.read()
+        await self.confirm_all()
+        _, view = await self.offer()
+        it = self.it()
+        refused = MemoryRuleError(COMPANION_NOT_NPC)
+        with patch.object(self.memory, "add_relation", side_effect=refused):
+            await self.button(view, "✅ Add it").callback(it)
+        said = it.followup.send.await_args.args[0]
+        self.assertEqual(
+            said,
+            f"DMbot can't keep that one. {COMPANION_NOT_NPC} Press ❌ Leave it out to move on.",
+        )
         self.assertEqual(len(await self.waiting()), 3)
 
     # ---- a lasting way back, and what the wiring must keep ------------------------------------
@@ -825,7 +985,7 @@ class ThePath(NamesTest):
         await names_ui.start_review(it, self.campaign.id)
         asked = it.followup.send.await_args
         self.assertIsNotNone(asked)
-        self.assertIn("Keep this?", asked.args[0])
+        self.assertIn("🙋❓ **PROPOSED:**", asked.args[0])
 
     async def test_the_names_card_carries_a_lasting_button_while_any_wait(self) -> None:
         from dmbot.memory.lookup import LookupCache
@@ -842,7 +1002,7 @@ class ThePath(NamesTest):
         await next(
             b for b in view.children if getattr(b, "label", "") == "📜 Check the connections (3)"
         ).callback(pressed)
-        self.assertIn("Keep this?", pressed.followup.send.await_args.args[0])
+        self.assertIn("🙋❓ **PROPOSED:**", pressed.followup.send.await_args.args[0])
 
     async def test_the_names_card_has_no_such_button_when_none_wait(self) -> None:
         from dmbot.memory.lookup import LookupCache
@@ -854,6 +1014,26 @@ class ThePath(NamesTest):
         labels = [str(getattr(b, "label", "")) for b in view.children]
         self.assertFalse(any("connections" in label for label in labels))
 
+    async def test_a_world_connection_between_names_the_players_know_does_not_say_waits(
+        self,
+    ) -> None:
+        # (#4827: the card read what the players are shown only for a hand-over, so a world
+        # connection said "waits" while ✅ saved it as the players' own)
+        it = self.it()
+        await ui_bg.offer(it, self.campaign.id, Upload(TEXT, "your background"))
+        first = it.response.sent[0][1]["view"]
+        first.knows = "world"  # "Everyone knows it"
+        await first._read(self.it())
+        await self.confirm_all()
+        for entry_id in (await self.ids()).values():  # (the names are shown to the players)
+            await self.memory.set_hidden_from_players(
+                GUILD, self.campaign.id, entry_id, False, source="dm", dm_chose_secret=True
+            )
+        _, view = await self.offer()
+        self.assertTrue(view.current.world)
+        self.assertEqual(view._players(view.current).line, "👁️ Players will see it.")  # not "waits"
+        self.assertTrue(view.shown_ids)
+
     async def test_a_card_whose_name_is_hidden_before_the_press_is_kept_unrevealed(self) -> None:
         await self.read()
         await self.confirm_all()
@@ -862,9 +1042,9 @@ class ThePath(NamesTest):
         ids = await self.ids()
         for name in (shown.subject, shown.object):  # one end becomes a name the players don't know
             await self.memory.set_hidden_from_players(
-                GUILD, self.campaign.id, ids[name], True, source="dm"
+                GUILD, self.campaign.id, ids[name], True, source="dm", dm_chose_secret=True
             )
-        await self.button(view, "✅ Keep").callback(self.it())
+        await self.button(view, "✅ Add it").callback(self.it())
         (rel,) = await self.relations()
         # not secret (the names are only not shown yet), but never shown to players before both are
         self.assertEqual((rel.secret, rel.unrevealed), (False, True))
@@ -1266,8 +1446,8 @@ class ThePath(NamesTest):
     async def test_plain_keep_is_off_for_a_connection_that_uses_a_secret_name(self) -> None:
         view = ui_bg.ConnectionOffer(self.campaign.id)
         view._set([Waiting("a", "knows", "b", "q", True, "Belleros", "Waterdeep", True)])
-        self.assertTrue(view.keep.disabled)
-        self.assertIn("Only 🤫 Keep as secret works", view.text())
+        self.assertTrue(view.toggle.disabled)
+        self.assertIn("🤫 Hidden from players: it uses a secret name.", view.text())
 
     # ---- the reading --------------------------------------------------------------------------
 
@@ -1308,7 +1488,7 @@ class ThePath(NamesTest):
         self.assertEqual((queued.predicate, queued.detail), ("associated_with", "pays"))
         _, view = await self.offer()
         self.assertIn("pays", view.text())
-        await self.button(view, "✅ Keep").callback(self.it())
+        await self.button(view, "✅ Add it").callback(self.it())
         (rel,) = await self.relations()
         self.assertEqual((rel.predicate, rel.detail), ("associated_with", "pays"))
 
@@ -1331,7 +1511,7 @@ class ThePath(NamesTest):
         self.assertEqual((queued.predicate, queued.detail), ("kin_of", "parent"))
         _, view = await self.offer()
         self.assertIn("is the parent of", view.text())  # not "is family of"
-        await self.button(view, "✅ Keep").callback(self.it())
+        await self.button(view, "✅ Add it").callback(self.it())
         (rel,) = await self.relations()
         self.assertEqual((rel.predicate, rel.detail, rel.directional), ("kin_of", "parent", True))
         ids = await self.ids()
@@ -1436,7 +1616,7 @@ class TheStore(NamesTest):
         # A name the players don't know yet is not a secret one (#2404): the kept connection is
         # unrevealed instead, and waits for both names.
         await self.memory.set_hidden_from_players(
-            GUILD, self.campaign.id, self.oakmere, True, source="dm"
+            GUILD, self.campaign.id, self.oakmere, True, source="dm", dm_chose_secret=True
         )
         (unseen,) = await self.store.waiting(GUILD, self.campaign.id)
         self.assertFalse(unseen.secret)

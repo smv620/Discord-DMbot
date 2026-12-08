@@ -112,8 +112,8 @@ class Review(ConfirmedMemoryTest):
         self.assertIn("2. **", text)  # the others kept their numbers
         rows = [b for b in view.children if "All" not in str(getattr(b, "label", ""))]
         self.assertEqual(
-            [getattr(b, "disabled", None) for b in rows][:3], [True] * 3
-        )  # 1 is done: its yes, its secret yes and its no
+            [getattr(b, "disabled", None) for b in rows][:3], [False, True, True]
+        )  # 1 is done: its ✅ slot is now its ↩️ (open), its secret yes and its no are grey
         self.assertEqual([getattr(b, "disabled", None) for b in rows][3:9], [False] * 6)
         self.assertIn("✅ All true", text)
 
@@ -352,8 +352,8 @@ class Review(ConfirmedMemoryTest):
         self.assertEqual(self.labelled(view, "❌ 1").style, discord.ButtonStyle.secondary)
         rows = {b.label: b.row for b in view.children}
         self.assertEqual(
-            [rows[k] for k in ("✅ All true", "✅ 1", "🤫 1", "❌ 1")], [0, 1, 2, 3]
-        )  # the whole-page buttons share the top row, above the rows
+            [rows[k] for k in ("✅ All true", "✅ 1", "🤫 1", "❌ 1")], [0, 1, 3, 4]
+        )  # the whole-page buttons share the top row; 👥 has row 2 when there is a party (#4534)
 
     async def test_the_press_answers_discord_first_before_any_write(self) -> None:
         it, view = await self.page(said("Bram", "carries", "Heartseeker"))
@@ -407,6 +407,25 @@ class Review(ConfirmedMemoryTest):
         it.client.consent.consenting = AsyncMock(return_value=set())  # nothing can be kept now
         await view._answer_all(secret=False)(it)
         self.assertEqual(view.last_bulk, [("x", 1)])
+
+    async def test_a_companion_refusal_says_why_and_what_to_press(self) -> None:
+        # (#5164: the question stays, and the DM is told why and which button leaves it out)
+        from dmbot.memory.store import COMPANION_TARGET
+
+        await self.ask(said("Bram", "carries", "Heartseeker"))
+        it = self.interaction()
+        view = claims_review.ClaimsReview(self.c, GUILD_A)
+        await view.current_text(it)
+
+        async def refuse(self_: Any, *a: Any, **k: Any) -> Any:
+            raise MemoryRuleError(COMPANION_TARGET)
+
+        with patch.object(ClaimStore, "confirm", refuse):
+            await view._decide(it, view.page[0].id, True)
+        self.assertEqual(
+            it.sent[-1],
+            f"{COMPANION_TARGET} Press {claims_review.NO} with its number to leave it out.",
+        )
 
     async def test_a_long_reason_is_cut_in_the_summary(self) -> None:
         it, view = await self.page(said("Bram", "carries", "Heartseeker"))

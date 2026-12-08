@@ -21,12 +21,40 @@ FORGET_PERSON = import_module("dmbot.migrations.0431_forget_person")
 FORGET_AUTHORSHIP = import_module("dmbot.migrations.0432_forget_authorship")
 FORGET_REQUESTS = import_module("dmbot.migrations.0440_forget_requests")
 FORGET_DECISIONS = import_module("dmbot.migrations.0455_forget_decisions")
+FORGET_DECISIONS_2 = import_module("dmbot.migrations.0493_forget_decisions_2")
+FORGET_OWN = import_module("dmbot.migrations.0494_forget_own_records")
+FORGET_RECAP = import_module("dmbot.migrations.0495_forget_recap_approval")
+FORGET_MEMBERSHIP = import_module("dmbot.migrations.0497_forget_membership")
 FORGET_LOOKUPS = import_module("dmbot.migrations.0447_member_lookups")
+FORGET_CONNECTIONS = import_module("dmbot.migrations.0633_forget_connection_reads")
+FORGET_ADVENTURE_REMOVALS = import_module("dmbot.migrations.0640_forget_adventure_removals")
+FORGET_ADVENTURE_GIVES = import_module("dmbot.migrations.0642_forget_adventure_gives")
+FORGET_ADVENTURE_READS = import_module("dmbot.migrations.0644_forget_adventure_reads")
+FORGET_ADVENTURE_GUIDES = import_module("dmbot.migrations.0646_forget_adventure_guides")
+FORGET_ADVENTURE_MATCHES = import_module("dmbot.migrations.0648_forget_adventure_matches")
+FORGET_CALENDAR_SAVES = import_module("dmbot.migrations.0655_forget_calendar_saves")
 DELETED: tuple[tuple[str, str], ...] = (
-    FORGET_PERSON.DELETED + FORGET_REQUESTS.DELETED + FORGET_LOOKUPS.DELETED
+    FORGET_PERSON.DELETED
+    + FORGET_REQUESTS.DELETED
+    + FORGET_LOOKUPS.DELETED
+    + FORGET_OWN.DELETED
+    + FORGET_MEMBERSHIP.DELETED
+    + FORGET_CONNECTIONS.DELETED
+    + FORGET_ADVENTURE_REMOVALS.DELETED
+    + FORGET_ADVENTURE_GIVES.DELETED
+    + FORGET_ADVENTURE_READS.DELETED
+    + FORGET_ADVENTURE_GUIDES.DELETED
+    + FORGET_ADVENTURE_MATCHES.DELETED
+    + FORGET_CALENDAR_SAVES.DELETED
 )
 ZEROED: tuple[tuple[str, str], ...] = (
-    FORGET_PERSON.ZEROED + FORGET_AUTHORSHIP.ZEROED + FORGET_DECISIONS.ZEROED
+    FORGET_PERSON.ZEROED
+    + FORGET_AUTHORSHIP.ZEROED
+    + FORGET_DECISIONS.ZEROED
+    + FORGET_DECISIONS_2.ZEROED
+    + FORGET_OWN.ZEROED
+    + FORGET_RECAP.ZEROED
+    + FORGET_MEMBERSHIP.ZEROED
 )
 
 # Written out on purpose: if a column is dropped from a forget function, this test fails too, so
@@ -50,7 +78,14 @@ EXPECTED_DELETED: frozenset[tuple[str, str]] = frozenset(
         ("setting_actions", "user_id"),
         ("trait_answers", "user_id"),
         ("upload_undos", "user_id"),
+        ("web_adventure_gives", "user_id"),
+        ("web_adventure_guides", "user_id"),
+        ("web_adventure_matches", "user_id"),
+        ("web_adventure_reads", "user_id"),
+        ("web_adventure_removals", "user_id"),
         ("web_backups", "user_id"),
+        ("web_calendar_saves", "user_id"),
+        ("web_connection_reads", "user_id"),
         ("web_house_file_actions", "user_id"),
         ("web_line_deletions", "user_id"),
         ("web_line_fixes", "user_id"),
@@ -59,6 +94,9 @@ EXPECTED_DELETED: frozenset[tuple[str, str]] = frozenset(
         ("web_report_requests", "user_id"),
         ("web_restores", "user_id"),
         ("web_rule_actions", "user_id"),
+        ("plot_chat", "user_id"),
+        ("web_delete_notices", "by_user_id"),
+        ("campaign_dms", "user_id"),
     )
 )
 EXPECTED_ZEROED: frozenset[tuple[str, str]] = frozenset(
@@ -94,6 +132,18 @@ EXPECTED_ZEROED: frozenset[tuple[str, str]] = frozenset(
         ("speaker_removals", "requested_by"),
         ("transcript_suggestions", "decided_by"),
         ("waiting_name_questions", "decided_by"),
+        ("name_not_same", "decided_by"),
+        ("plan_same_as", "decided_by"),
+        ("plan_position", "set_by"),
+        ("pack_suggestions", "resolved_by"),
+        ("rule_set_suggestions", "resolved_by"),
+        ("plot_issues", "answered_by"),
+        ("adventure_reads", "started_by"),
+        ("active_sessions", "started_by"),
+        ("access_log", "discord_user_id"),
+        ("recap_jobs", "approved_by"),
+        ("campaign_handover_offers", "from_user_id"),
+        ("campaign_handover_offers", "to_user_id"),
     )
 )
 
@@ -107,6 +157,24 @@ ALREADY_COVERED = frozenset(
         "rule_sets",
         "rule_set_versions",
         "rule_set_follows",
+        # 0493 (#4148): their parents and keys (an entry pair, a plan, a rule set, one row for a
+        # server) clash when two people share a campaign, so each person gets a campaign in a
+        # server of their own in test_forget_decisions_2.py.
+        "name_not_same",
+        "plan_same_as",
+        "plan_position",
+        "pack_suggestions",
+        "rule_set_suggestions",
+        "plot_issues",
+        "adventure_reads",
+        "active_sessions",
+        # 0494 (#4148): written only by the grant writer, so it has its own test beside the moved
+        # marker's (test_forget_own_records.py).
+        "access_log",
+        # 0497 (#4148): a DM list and hand-over offers between two people, with the readers of an
+        # empty list, in test_forget_membership.py.
+        "campaign_dms",
+        "campaign_handover_offers",
     }
 )
 
@@ -141,6 +209,39 @@ ROWS: dict[str, str] = {
     "web_line_deletions": (
         "INSERT INTO web_line_deletions (guild_id, id, user_id, created_at, updated_at)"
         " VALUES (%(g)s, %(k)s, %(u)s, 1, 1)"
+    ),
+    "web_adventure_gives": (
+        "INSERT INTO web_adventure_gives (guild_id, campaign_id, id, user_id, object_key,"
+        " file_name, size_bytes, state, stage, error, created_at, updated_at)"
+        " VALUES (%(g)s, %(c)s, %(k)s, %(u)s, '', 'Book.pdf', 1, 'failed', 'failed', 'x', 1, 1)"
+    ),
+    "web_adventure_guides": (
+        "INSERT INTO web_adventure_guides (guild_id, campaign_id, id, user_id, job, document_id,"
+        " state, error, created_at, updated_at) VALUES (%(g)s, %(c)s, %(k)s, %(u)s, 'read',"
+        " %(k)s, 'failed', 'x', 1, 1)"
+    ),
+    "web_adventure_matches": (
+        "INSERT INTO web_adventure_matches (guild_id, campaign_id, id, user_id, job, state,"
+        " error, created_at, updated_at) VALUES (%(g)s, %(c)s, %(k)s, %(u)s, 'suggest',"
+        " 'failed', 'x', 1, 1)"
+    ),
+    "web_adventure_reads": (
+        "INSERT INTO web_adventure_reads (guild_id, campaign_id, id, user_id, document_id,"
+        " state, error, created_at, updated_at) VALUES (%(g)s, %(c)s, %(k)s, %(u)s, %(k)s,"
+        " 'failed', 'x', 1, 1)"
+    ),
+    "web_adventure_removals": (
+        "INSERT INTO web_adventure_removals (guild_id, campaign_id, id, user_id, document_id,"
+        " created_at, updated_at) VALUES (%(g)s, %(c)s, %(k)s, %(u)s, %(k)s, 1, 1)"
+    ),
+    "web_calendar_saves": (
+        "INSERT INTO web_calendar_saves (guild_id, campaign_id, id, user_id, body, state,"
+        " created_at, updated_at) VALUES (%(g)s, %(c)s, %(k)s, %(u)s, '{}'::jsonb, 'done', 1, 1)"
+    ),
+    "web_connection_reads": (
+        "INSERT INTO web_connection_reads (guild_id, campaign_id, id, user_id, first_id,"
+        " second_id, created_at, updated_at) VALUES (%(g)s, %(c)s, %(k)s, %(u)s, %(k)s, %(k)s,"
+        " 1, 1)"
     ),
     "web_line_fixes": (
         "INSERT INTO web_line_fixes (guild_id, campaign_id, id, user_id, session_id,"
@@ -182,6 +283,14 @@ ROWS: dict[str, str] = {
         "INSERT INTO lore_uploads (guild_id, campaign_id, id, user_id, source, choice,"
         " rights_by, rights_at, created_at, updated_at, state) VALUES (%(g)s, %(c)s, %(k)s, %(u)s,"
         " 'paste', 'world', %(u)s, 1, 1, 1, 'done')"
+    ),
+    "plot_chat": (
+        "INSERT INTO plot_chat (guild_id, campaign_id, id, issue_id, session_at, user_id, role,"
+        " created_at) VALUES (%(g)s, %(c)s, %(k)s, %(k)s, 1, %(u)s, 'dm', 1)"
+    ),
+    "web_delete_notices": (
+        "INSERT INTO web_delete_notices (guild_id, id, gone_id, campaign_name, by_user_id,"
+        " created_at) VALUES (%(g)s, %(k)s, %(k)s, 'x', %(u)s, 1)"
     ),
     "web_backups": (
         "INSERT INTO web_backups (guild_id, campaign_id, id, user_id, created_at, updated_at)"
@@ -275,7 +384,7 @@ ROWS: dict[str, str] = {
     ),
     "recap_jobs": (
         "INSERT INTO recap_jobs (guild_id, campaign_id, session_at, dm_user_id, uploaded_by,"
-        " created_at) VALUES (%(g)s, %(c)s, %(u)s, %(u)s, %(u)s, 1)"
+        " approved_by, created_at) VALUES (%(g)s, %(c)s, %(u)s, %(u)s, %(u)s, %(u)s, 1)"
     ),
     "house_rule_wins": (
         "INSERT INTO house_rule_wins (guild_id, campaign_id, a_number, b_number, winner,"

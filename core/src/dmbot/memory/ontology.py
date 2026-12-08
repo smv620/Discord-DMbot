@@ -423,6 +423,41 @@ CORE_PREDICATES: tuple[PredicateTerm, ...] = (
         synonyms=("sparked", "set_off"),
     ),
     PredicateTerm(
+        "branch_of",
+        "is a branch of",
+        "A story thread is a branch of a bigger one, as the DM says: a side quest, or a mystery "
+        "inside a quest, with its own people, clues or ending (quests design §6a). One bigger "
+        "thread at most, and never a loop. The DM's word, never guessed.",
+        ("thread",),
+        ("thread",),
+        covers=("who killed Wit, a mystery inside Cerric's search for his master",),
+        not_this=(
+            ("one thing that sent the party on to another", "led_to"),
+            ("who is in a thread and in what part", "in_thread"),
+        ),
+        examples=("Who killed Wit? is a branch of Cerric's search.",),
+        inverse_label="has the branch",
+        synonyms=("side_quest_of", "sub_quest_of"),
+    ),
+    PredicateTerm(
+        "clue_to",
+        "is a clue to",
+        "A clue bears on a story thread, as the DM says: a piece of the answer to a mystery, or a "
+        'lead in a quest (quests design §3, §7). Its word is "points to it" or "false lead". '
+        "The DM's alone: never guessed, and never shown to the players, who see only the clues "
+        "their own characters know.",
+        ("clue",),
+        ("thread",),
+        covers=("the warning in the azure tome, a clue to what happened to Master Sparkwalker",),
+        not_this=(
+            ("one thing that sent the party on to another", "led_to"),
+            ("who knows the clue", "knows"),
+        ),
+        examples=("The bloody glove is a clue to Who killed the Speaker?",),
+        inverse_label="has the clue",
+        synonyms=("evidence_for",),  # (never "lead_to": a misspelt "led_to" must not become one)
+    ),
+    PredicateTerm(
         "of_people",
         "is one of",
         "Belongs to a whole people or kind, as the DM says: a tabaxi, an elf, an outsider. "

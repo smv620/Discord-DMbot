@@ -19,6 +19,7 @@ from dmbot.db import Database, drop_schema
 from dmbot.dm_screen import clock as ui
 from dmbot.schema import MIGRATIONS
 from dmbot.timebot import clock as game
+from dmbot.timebot.calendar import Calendar
 from dmbot.timebot.clock import Clock
 from dmbot.timebot.store import ClockSection, ClockStore
 from tests.pg import TEST_URL, DatabaseTest
@@ -31,7 +32,7 @@ NOON4 = game.from_day_and_time(4, 12)
 
 def stored_at(clock: Clock) -> Any:
     """Just what the players' view reads of a stored clock."""
-    return SimpleNamespace(clock=clock, split=False, groups=())
+    return SimpleNamespace(clock=clock, split=False, groups=(), calendar=Calendar())
 
 
 class DayPart(unittest.TestCase):
@@ -382,7 +383,15 @@ class Buttons(unittest.TestCase):
         view = ui.panel_view(self.CID)
         self.assertEqual(
             self.labels(view),
-            ["Short rest", "Long rest", "Skip to dawn", "Type the time…", "Split the party"],
+            [
+                "Short rest",
+                "Long rest",
+                "Skip to dawn",
+                "Type the time…",
+                "Game calendar",
+                "Mark today",  # the DM's mark of the day (#5416)
+                "Split the party",
+            ],
         )
         rows = [_button(item).row for item in view.children]
         self.assertTrue(all(isinstance(r, int) for r in rows))
@@ -435,7 +444,16 @@ class SetTimePanel(PlayersClock):
         self.assertFalse(sent.args[0].startswith("🕰️"))  # never taken for the clock message
         labels = [_button(i).label for i in sent.kwargs["view"].children]
         self.assertEqual(
-            labels, ["Short rest", "Long rest", "Skip to dawn", "Type the time…", "Split the party"]
+            labels,
+            [
+                "Short rest",
+                "Long rest",
+                "Skip to dawn",
+                "Type the time…",
+                "Game calendar",
+                "Mark today",  # the DM's mark of the day (#5416)
+                "Split the party",
+            ],
         )
 
     async def test_typing_a_time_and_the_first_time_open_the_form(self) -> None:
@@ -564,7 +582,7 @@ class NoSecondClock(PlayersClock):
 
     async def test_the_form_answers_discord_before_it_reads_the_clock(self) -> None:
         order: list[str] = []
-        stored = SimpleNamespace(clock=Clock(NOON4, NOON4))
+        stored = SimpleNamespace(clock=Clock(NOON4, NOON4), calendar=Calendar())
 
         async def read(*_a: Any) -> Any:
             order.append("read")

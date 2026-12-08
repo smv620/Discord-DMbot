@@ -38,11 +38,14 @@ from dmbot.campaigns import Campaign
 from dmbot.campaigns.models import CampaignError
 from dmbot.mentions import NO_PINGS
 from dmbot.rules import optional
+from dmbot.timebot import calendar as calendar_mod
 from dmbot.timebot import clock as game
 from dmbot.timebot import durations, effects, split, where_are_we
+from dmbot.timebot.calendar import Calendar
 from dmbot.timebot.clock import Clock
 from dmbot.timebot.store import GONE as GROUP_GONE
 from dmbot.timebot.store import MOVED_ON, ClockStore, Rejoined, Stored
+from dmbot.ui import time_limit_alerts
 
 log = logging.getLogger(__name__)
 
@@ -92,6 +95,10 @@ ACTIONS: dict[str, tuple[str, str, discord.ButtonStyle, int]] = {
     "split": ("Split the party", "✂️", discord.ButtonStyle.secondary, 1),
     "rejoin": ("Rejoin the party", "🤝", discord.ButtonStyle.primary, 1),
     "who": ("Who is where", "🧭", discord.ButtonStyle.secondary, 1),
+    # The campaign's calendar (#5364), in the private Rests & time… panel: a DM's setting.
+    "calendar": ("Game calendar", "📅", discord.ButtonStyle.secondary, 1),
+    # The DM's mark (#5416): "today is the 10th day of summer", in the same panel.
+    "mark": ("Mark today", "📌", discord.ButtonStyle.secondary, 1),
     # Combat (#1127): the DM's correction for what DMbot heard (or missed).
     "cstart": ("Start combat", "⚔️", discord.ButtonStyle.success, 1),
     "cnext": ("Next round", "⏭️", discord.ButtonStyle.primary, 1),
@@ -99,7 +106,7 @@ ACTIONS: dict[str, tuple[str, str, discord.ButtonStyle, int]] = {
 }
 # On the pinned DM-screen message: no rests, which are in the private Rests & time… panel.
 PINNED = ("m10", "h1", "set", "timer")
-PANEL = ("short", "long", "dawn", "typed")
+PANEL = ("short", "long", "dawn", "typed", "calendar", "mark")
 COMBAT_ACTIONS = ("cstart", "cnext", "cend", "cround")  # "cround": a named round, said
 # The actions that move game time: they say dawn, noon and dusk as they pass, and the 24-hour
 # line (#1173: one list instead of two that could drift apart).
@@ -127,10 +134,14 @@ def clock_text(
     act on."""
     if stored is not None and stored.split and stored.picked_group is not None:
         head = (
-            f"🕰️ **{split.dm_line(stored.groups)}**\nButtons act on **{stored.picked_group.name}**."
+            f"🕰️ **{split.dm_line(stored.groups, stored.calendar)}**\n"
+            f"Buttons act on **{stored.picked_group.name}**."
         )
     else:
-        head = f"🕰️ **{game.label(clock.minute)}**"
+        # (the date in the campaign's calendar, with the weekday where it has them, #5364)
+        head = (
+            f"🕰️ **{calendar_mod.label(clock.minute, None if stored is None else stored.calendar)}**"
+        )
     fight = game.combat_label(clock)
     # (#1771) how FightBot heard the table run initiative: the DM's line only, in a fight only
     heard = [style_line] if fight and style_line else []
@@ -174,7 +185,12 @@ async def render(
         if stored is not None and stored.split
         else None
     )
-    return clock_text(clock, effects.lines(running, clock.minute, groups), stored, style_line)
+    return clock_text(
+        clock,
+        effects.lines(running, clock.minute, groups, None if stored is None else stored.calendar),
+        stored,
+        style_line,
+    )
 
 
 @dataclass(slots=True)
@@ -255,6 +271,7 @@ async def press(
     store: ClockStore = client.clocks
     tired_on = action in TIME_MOVING and await _tired_rule_on(client, guild_id, campaign_id)
     result = Result(None, None)
+    calendar = await store.calendar(guild_id, campaign_id) if tired_on else None
 
     def change(current: Clock | None) -> Clock | None:
         new = _apply(action, current, set_to, minutes)
@@ -262,7 +279,7 @@ async def press(
             return None
         if tired_on and game.tired_due(new):
             new = game.told_tired(new)
-            result.lines.append(tired_line(new))
+            result.lines.append(tired_line(new, calendar))
         return new
 
     before, after, group = await store.change_named(
@@ -270,6 +287,8 @@ async def press(
     )
     result.before, result.after, result.group = before, after, group
     result.changed = after is not None and after != before
+    if result.changed:  # (every clock move checks the quests' time limits: slice 4b, §8.4)
+        await time_limit_alerts.after_clock(client, guild_id, campaign_id)
     if (
         action in ENDS_COMBAT
         and before is not None
@@ -301,13 +320,14 @@ async def press(
     return result
 
 
-def tired_line(clock: Clock) -> str:
+def tired_line(clock: Clock, calendar: Calendar | None = None) -> str:
     """The 24-hours-without-a-rest line, with its source: an optional rule, so a DM decides
     whether it applies."""
     rule = optional.rule(NO_REST_RULE)
     source = rule.source if rule else "an optional rule"
     return (
-        f"😴 Check: 24 hours since the last long rest ({game.short_label(clock.last_long_rest)}). "
+        "😴 Check: 24 hours since the last long rest "
+        f"({calendar_mod.short_label(clock.last_long_rest, calendar)}). "
         f"Optional rule, {source}. Your call."
     )
 
@@ -395,7 +415,12 @@ MARK = "🕰️"
 SMALL = "-# "  # Discord's small text
 SCAN = 50  # recent messages looked at for DMbot's last clock line (a busier chat may post it again)
 SPLIT_HEAD = "The party is split"
-_VIEW = re.compile(r"Day \d+, [a-z -]+")
+# One clock view: a date in the campaign's calendar ("Day 5", "Summer 5th, 1201 AR", "Midwinter,
+# 1201 AR"), a comma, and one of the fourteen words for the time of day. It starts a line or a
+# sentence ("Long rest done. Day 6, dawn."): a date has no full stop of its own.
+_VIEW = re.compile(
+    r"(?:^|(?<=\. ))[^.\n]+, (?:" + "|".join(map(re.escape, game.DAY_PART_WORDS)) + r")(?=\.|$)"
+)
 
 
 def players_view(stored: Stored) -> list[str]:
@@ -403,8 +428,8 @@ def players_view(stored: Stored) -> list[str]:
     else (no exact time, no timer, no button, no fight: those are the DM's), or while the party is
     split one line per group in the same words."""
     if not stored.split:
-        return [game.short_label(stored.clock.minute)]
-    return [SPLIT_HEAD, *split.players_lines(stored.groups)]
+        return [calendar_mod.short_label(stored.clock.minute, stored.calendar)]
+    return [SPLIT_HEAD, *split.players_lines(stored.groups, stored.calendar)]
 
 
 def small(lines: list[str]) -> str:
@@ -498,13 +523,15 @@ async def show_players(client: Any, campaign: Campaign, stored: Stored | None = 
         log.exception("Couldn't update the players' clock")
 
 
-def players_line(action: str, before: Clock | None, after: Clock) -> str | None:
+def players_line(
+    action: str, before: Clock | None, after: Clock, calendar: Calendar | None = None
+) -> str | None:
     """The one short line the players get: a rest finishing, or a new day beginning. Only
     for time moving forward by the DM's buttons or words; setting the time is a correction
     and says nothing."""
     if before is None or after.minute <= before.minute or action == "set":
         return None
-    when = game.short_label(after.minute)
+    when = calendar_mod.short_label(after.minute, calendar)
     if action in ("short", "long"):
         return f"{'Short' if action == 'short' else 'Long'} rest done. {when}."
     if game.day_of(after.minute) > game.day_of(before.minute):
@@ -524,14 +551,20 @@ async def update_players(
             return
         fresh = await client.campaigns.get(campaign.guild_id, campaign.id) or campaign
         after = result.after or stored.clock
-        line = players_line(action, result.before, after) if announce else None
+        line = players_line(action, result.before, after, stored.calendar) if announce else None
         if line is None:
             await show_players(client, fresh, stored)
             return
         if result.group is not None:
             line = f"{result.group.name}: {line}"  # (#1607) which part of the party
         async with _players_locks.setdefault(campaign.id, asyncio.Lock()):
-            await put_line(client, fresh, [line], game.short_label(after.minute), plain=False)
+            await put_line(
+                client,
+                fresh,
+                [line],
+                calendar_mod.short_label(after.minute, stored.calendar),
+                plain=False,
+            )
     except Exception:
         log.exception("Couldn't tell the players about the clock")
 
@@ -552,13 +585,20 @@ async def say(
     undo: str | None = None,
     combat_undo: str | None = None,
     split_undo: tuple[str, str] | None = None,
+    mark_undo: str | None = None,
 ) -> None:
     """The short lines (dawn, noon, dusk, tired, combat) on the DM screen, nowhere else.
-    `split_undo` is (kind, token): the Undo under a split or a rejoin (#1607)."""
+    `split_undo` is (kind, token): the Undo under a split or a rejoin (#1607); `mark_undo` is the
+    token of the Undo under a mark of the day (#5416)."""
     if campaign.dm_screen_channel_id is None or not lines:
         return
     view = None
-    if split_undo:
+    if mark_undo:
+        from dmbot.dm_screen import clock_marks
+
+        view = discord.ui.View(timeout=None)
+        view.add_item(clock_marks.ClockMarkUndoButton(campaign.id, mark_undo))
+    elif split_undo:
         view = discord.ui.View(timeout=None)
         view.add_item(SplitUndoButton(campaign.id, *split_undo))
     elif undo:
@@ -786,7 +826,10 @@ async def _run_press(
         # The form saved: the DM's own screen shows nothing else, so say where the clock is.
         await _reply(
             interaction,
-            SET_DONE.format(label=game.short_label(result.after.minute), where=message.jump_url)
+            SET_DONE.format(
+                label=calendar_mod.short_label(result.after.minute, stored.calendar),
+                where=message.jump_url,
+            )
             + players_see(campaign),
         )
     # The players hear a finished rest or a new day in the chat channel (#2877); a fight's rounds
@@ -796,7 +839,7 @@ async def _run_press(
         await say(  # one line with Undo, like what is heard at the table (#1127)
             client,
             campaign,
-            [combat_note(action, result.before, result.after), *result.lines],
+            [combat_note(action, result.before, result.after, stored.calendar), *result.lines],
             combat_undo=combat_undo_id(result.before, result.after, result.group),
         )
     else:
@@ -806,7 +849,7 @@ async def _run_press(
     await timers.announce_due(client, campaign, result.after.minute)
     if result.before is not None and action in ("short", "long", "dawn"):
         # The DM who pressed sees the clock change; the note with Undo is for them alone.
-        note = rest_note(action, result.after)
+        note = rest_note(action, result.after, calendar=stored.calendar)
         view = discord.ui.View(timeout=None)
         view.add_item(
             ClockUndoButton(campaign.id, undo_id(result.before, result.after, result.group))
@@ -824,9 +867,13 @@ NO_COMBAT_CHANGE = {
 }
 
 
-def combat_note(action: str, before: Clock, after: Clock) -> str:
+def combat_note(action: str, before: Clock, after: Clock, calendar: Calendar | None = None) -> str:
     """The one DM-screen line for a combat change (#1127)."""
-    moved = f" Now {game.short_label(after.minute)}." if after.minute != before.minute else ""
+    moved = (
+        f" Now {calendar_mod.short_label(after.minute, calendar)}."
+        if after.minute != before.minute
+        else ""
+    )
     if action == "cstart":
         return "⚔️ Combat starts. Round 1."
     if action == "cend":
@@ -835,18 +882,21 @@ def combat_note(action: str, before: Clock, after: Clock) -> str:
     return f"⚔️ Round {after.combat_round}.{moved}"
 
 
-def rest_note(action: str, clock: Clock, minutes: int | None = None) -> str:
+def rest_note(
+    action: str, clock: Clock, minutes: int | None = None, calendar: Calendar | None = None
+) -> str:
+    now = calendar_mod.short_label(clock.minute, calendar)
     if action == "dawn":
-        return f"🌅 Skipped to dawn. Now {game.short_label(clock.minute)}."
+        return f"🌅 Skipped to dawn. Now {now}."
     if action in DAY_SKIPS and minutes is not None:
         counted = "counted as rested" if action == "days" else "no rest counted"
         later = durations.words(minutes)
-        return f"⏩ {later} later ({counted}). Now {game.short_label(clock.minute)}."
+        return f"⏩ {later} later ({counted}). Now {now}."
     if action == "advance" and minutes is not None:
         later = durations.words(minutes).capitalize()
-        return f"⏩ {later} later. Now {game.short_label(clock.minute)}."
+        return f"⏩ {later} later. Now {now}."
     kind, emoji = ("Short", "🛌") if action == "short" else ("Long", "🌙")
-    return f"{emoji} {kind} rest. Now {game.short_label(clock.minute)}."
+    return f"{emoji} {kind} rest. Now {now}."
 
 
 async def _show_here(
@@ -891,7 +941,8 @@ class ClockButton(
     discord.ui.DynamicItem[discord.ui.Button[discord.ui.View]],
     template=(
         rf"dmbot:clock:{_ID}:"
-        r"(?P<action>m10|h1|short|long|dawn|set|typed|timer|open|cstart|cnext|cend|split|rejoin|who)"
+        r"(?P<action>m10|h1|short|long|dawn|set|typed|timer|open|cstart|cnext|cend|split|rejoin|who"
+        r"|calendar|mark)"
     ),
 ):
     """One of the clock's buttons (`open` is the ⚙️ Manage DMbot button that starts or shows it)."""
@@ -944,6 +995,18 @@ class ClockButton(
                 return
             if self.action == "who":
                 await self._who(interaction, client, guild.id)
+                return
+            if self.action == "calendar":
+                from dmbot.dm_screen import calendar_setup
+
+                async with asyncio.timeout(2):  # (a form must open in Discord's 3 seconds)
+                    await calendar_setup.open_panel(interaction, self.campaign_id)
+                return
+            if self.action == "mark":
+                from dmbot.dm_screen import clock_marks
+
+                async with asyncio.timeout(2):  # (a form must open in Discord's 3 seconds)
+                    await clock_marks.open_form(interaction, self.campaign_id)
                 return
             if self.action in ("set", "typed", "open"):
                 await self._form_or_show(interaction, client, guild.id)
@@ -1013,7 +1076,8 @@ class ClockButton(
             await _reply(interaction, split.NOT_SPLIT)
         else:
             times = [
-                f"{g.name}: {split.exact_label(g.clock.minute)}" + (" (latest)" if i == 0 else "")
+                f"{g.name}: {split.exact_label(g.clock.minute, stored.calendar)}"
+                + (" (latest)" if i == 0 else "")
                 for i, g in enumerate(split.latest_first(stored.groups))
             ]
             await interaction.response.send_message(
@@ -1317,9 +1381,17 @@ class _RejoinChoice(discord.ui.Button["RejoinView"]):
             done = None
             await _reply(interaction, FAILED)
         if done is not None:
+            client: Any = interaction.client
+            guild = interaction.guild
+            calendar = (
+                await client.clocks.calendar(guild.id, self.campaign_id)
+                if guild is not None
+                else None
+            )
             with contextlib.suppress(discord.HTTPException):
                 await interaction.edit_original_response(
-                    content=f"🤝 Together again at {split.exact_label(done.clock.minute)}."
+                    content="🤝 Together again at "
+                    f"{split.exact_label(done.clock.minute, calendar)}."
                 )
 
 
@@ -1342,6 +1414,7 @@ async def run_rejoin(
         except CampaignError as exc:
             await _reply(interaction, str(exc))
             return None
+        await time_limit_alerts.after_clock(client, campaign.guild_id, campaign.id)
         stored = await client.clocks.get(campaign.guild_id, campaign.id)
         if stored is None:
             await _reply(interaction, FAILED)
@@ -1355,7 +1428,9 @@ async def run_rejoin(
             client,
             campaign,
             [
-                REJOINED.format(when=split.exact_label(done.clock.minute), name=done.kept.name)
+                REJOINED.format(
+                    when=split.exact_label(done.clock.minute, stored.calendar), name=done.kept.name
+                )
                 + (
                     f" {_names_in_words(done.dropped_fights)}: a fight there was dropped."
                     if done.dropped_fights
@@ -1482,6 +1557,8 @@ class SplitUndoButton(
                 if not done:
                     await _reply(interaction, MOVED_ON if self.kind == "split" else SPLIT_GONE)
                     return
+                # (an Undo of a rejoin brings back groups that may be further ahead: slice 4b)
+                await time_limit_alerts.after_clock(client, guild.id, campaign.id)
                 stored = await client.clocks.get(guild.id, campaign.id)
                 if stored is not None:
                     await show(client, campaign, stored)
@@ -1685,6 +1762,7 @@ class CombatUndoButton(
                 "**End combat** instead.",
             )
             return
+        await time_limit_alerts.after_clock(client, guild_id, campaign.id)
         stored = await client.clocks.get(guild_id, campaign.id)
         if stored is not None:
             await show(client, campaign, stored)
@@ -1803,13 +1881,25 @@ class ClockUndoButton(
                 "Use **Rests & time…** to fix it.",
             )
             return
+        await time_limit_alerts.after_clock(client, guild.id, campaign.id)
         stored = await client.clocks.get(guild.id, campaign.id)
         if stored is not None:
             await show(client, campaign, stored)
             fresh = await client.campaigns.get(guild.id, campaign.id) or campaign
             who = f"{acted.name} is" if acted is not None else "it is"
-            await correct_players(client, fresh, f"{who} back to {game.short_label(after.minute)}.")
+            await correct_players(
+                client,
+                fresh,
+                f"{who} back to {calendar_mod.short_label(after.minute, stored.calendar)}.",
+            )
         with contextlib.suppress(discord.HTTPException):
             await interaction.edit_original_response(
-                content=f"↩️ Undone. Back to {game.short_label(self.before)}.", view=None
+                content=(
+                    "↩️ Undone. Back to "
+                    + calendar_mod.short_label(
+                        self.before, None if stored is None else stored.calendar
+                    )
+                    + "."
+                ),
+                view=None,
             )

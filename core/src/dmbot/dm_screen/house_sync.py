@@ -41,6 +41,13 @@ from dmbot.rules.house_file_sync import Applied, Item
 
 log = logging.getLogger(__name__)
 
+# What the DM Bot channel is told when the linked house-rules file differs (#3874): a count of
+# nothing but the fact. The differences themselves are house-rule text, sent privately.
+HOUSE_FILE_POINTER = (
+    "📄 The linked house-rules file differs from your campaign's house rules. The details are in "
+    "your private message."
+)
+
 MAX_PENDING = 20
 TEXT_MAX = MESSAGE_MAX - 100  # margin kept from before: room for the words a sender adds around it
 READ_MAX_BYTES = 4 * house_file.MAX_FILE_CHARS  # as bytes: UTF-8 is up to 4 per character
@@ -378,15 +385,31 @@ async def _finish(interaction: discord.Interaction, key: str, pending: Pending) 
     bot: Any = interaction.client
     bot.house_syncs.drop(key)
     result = house_file_sync.result_text(pending.applied)
+    # A rule held back for a clash gets a button that opens the question (#3841).
+    view: Any = None
+    try:  # the result is shown even if this read fails: the rules are already applied
+        campaign = await bot.campaigns.get(pending.guild_id, pending.campaign_id)
+    except Exception:
+        log.exception("Couldn't read the campaign to finish a house-rules offer")
+        campaign = None
+    if pending.applied.held and campaign is not None:
+        from dmbot.ui import house_held  # (that module leads back here through the menus)
+
+        source, name = _origin(pending)
+        view = house_held.HeldView(
+            bot, campaign, pending.applied.held, source=source, source_name=name
+        )
+        result += "\nPress a button to answer which rule applies for one that was held back."
     text = fit_message(f"📄 {pending.summary}\n{_md(result)}", limit=TEXT_MAX)
-    await _show(interaction, text, None)
+    await _show(interaction, text, view)
+    if view is not None:
+        view.origin = interaction
     if pending.applied.done:
         # Other offers for this campaign are out of date now.
         bot.house_syncs.drop_campaign(pending.guild_id, pending.campaign_id)
         # The file as it is now, privately (#969, part 1).
         from dmbot.ui import house_file as file_ui
 
-        campaign = await bot.campaigns.get(pending.guild_id, pending.campaign_id)
         if campaign is not None:
             await file_ui.send_after_change(
                 interaction,
@@ -400,7 +423,10 @@ async def press(
 ) -> None:
     """What a button does. The offer, the campaign and the person are checked every time."""
     bot: Any = interaction.client
-    pending: Pending | None = bot.house_syncs.get(key) if interaction.guild_id == guild_id else None
+    # From the DM's private chat (where the offer goes first, #3874) a press has no server; the
+    # offer, its campaign and the DM check below still decide.
+    in_place = interaction.guild_id in (None, guild_id)
+    pending: Pending | None = bot.house_syncs.get(key) if in_place else None
     if pending is None or pending.guild_id != guild_id:
         await interaction.response.send_message(CLOSED, ephemeral=True)
         return
@@ -461,6 +487,7 @@ async def press(
             )
             pending.applied.done += done.done
             pending.applied.skipped += done.skipped
+            pending.applied.held += done.held
             await _finish(interaction, key, pending)
         else:  # "accept" or "skip": the item under review
             if action == "accept":
@@ -478,6 +505,7 @@ async def press(
                 )
                 pending.applied.done += done.done
                 pending.applied.skipped += done.skipped
+                pending.applied.held += done.held
             pending.index += 1
             if pending.index >= len(pending.items):
                 await _finish(interaction, key, pending)

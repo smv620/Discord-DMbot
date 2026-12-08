@@ -77,6 +77,21 @@ def _iso_time(seconds: int | None) -> str | None:
     return datetime.fromtimestamp(seconds, UTC).isoformat().replace("+00:00", "Z")
 
 
+def _last_accessed(visit: int | None, played: str | None, started: str | None) -> str | None:
+    """When a campaign was last used by this person, for the account page's order (#5037): the
+    latest of their own last visit on the website, the campaign's last session (`played`) and when
+    it was made (`started`), so a brand-new campaign is on top until something newer happens. ISO,
+    or None when nothing is known (an older campaign the facts door did not describe)."""
+    times = [datetime.fromtimestamp(visit, UTC)] if visit else []
+    for text in (played, started):
+        try:  # (a time that does not read is left out: /me is the page everyone lands on)
+            if text:
+                times.append(datetime.fromisoformat(text.replace("Z", "+00:00")))
+        except ValueError:
+            continue
+    return _iso_time(int(max(times).timestamp())) if times else None
+
+
 def _plan_state(plan: entitlements.Entitlement, now: int) -> dict[str, Any]:
     """The plan line's state and its dates (#2165). Dates are ISO days; the page words them."""
     expired = plan.status == "lapsed" or (plan.status == "active" and not plan.usable(now))
@@ -118,6 +133,7 @@ async def build_me(
     incoming: list[dict[str, Any]] = []
     recording: list[dict[str, Any]] = []
     outgoing: list[dict[str, Any]] = []
+    closed: list[dict[str, Any]] = []  # offers closed by an account change, for a week (#4467)
     emailed: dict[str, dict[str, Any]] = {}  # campaign ref -> its open offer by email (#2532)
     names = {g.id: g.name for g in session.guilds}  # for the installs list below
     plan_works = plan is not None and plan.usable(now) and plan.status != "lapsed"
@@ -142,13 +158,18 @@ async def build_me(
                 )
                 # Hand-over offers this person sent or was sent here (#614). Only open
                 # ones under 7 days old: an older one is marked expired by the store the
-                # next time anyone touches it, but has already ended.
+                # next time anyone touches it, but has already ended. An offer the bot closed
+                # because the Discord accounts on either side changed (#4467) is listed for the
+                # same seven days after it closed, so the person can see why it went.
                 offered = await conn.execute(
                     "SELECT o.id, o.campaign_id, c.name, o.to_user_id, o.from_name,"
-                    " o.to_name, o.created_at, o.via_email FROM campaign_handover_offers o"
+                    " o.to_name, o.created_at, o.via_email, o.status"
+                    " FROM campaign_handover_offers o"
                     " JOIN campaigns c ON c.id = o.campaign_id AND c.guild_id = o.guild_id"
-                    " WHERE o.guild_id = %(g)s AND o.status = 'open'"
-                    "   AND o.created_at + %(days)s > %(now)s"
+                    " WHERE o.guild_id = %(g)s AND ("
+                    "   (o.status = 'open' AND o.created_at + %(days)s > %(now)s)"
+                    "   OR (o.status = 'closed' AND NOT o.via_email"
+                    "       AND o.decided_at + %(days)s > %(now)s))"
                     "   AND %(me)s IN (o.from_user_id, o.to_user_id)"
                     " ORDER BY o.created_at",
                     {"g": guild.id, "days": HANDOVER_SECONDS, "now": now, "me": session.user_id},
@@ -232,6 +253,16 @@ async def build_me(
                     }
                 )
             for row in await offered.fetchall():
+                if row["status"] == "closed":
+                    # Names no account and says nothing about either side's other logins.
+                    closed.append(
+                        {
+                            "id": offer_ref(guild.id, row["id"]),
+                            "campaignName": row["name"],
+                            "serverName": guild.name,
+                        }
+                    )
+                    continue
                 to_me = row["to_user_id"] == session.user_id
                 if row["via_email"]:
                     # Never the address (it is not stored), and never in the offer lists: it has no
@@ -290,6 +321,11 @@ async def build_me(
         # the server gone, DMbot out of it): a card each, so they can still be seen and deleted
         # (#2554). A door keyed by the account; the policy that limits the website to the
         # session's servers is not widened.
+        # When this person last opened each campaign on the website (#5037), kept on their own row.
+        cur = await conn.execute(
+            "SELECT campaign_visits FROM web_users WHERE user_id = %s", (session.user_id,)
+        )
+        visits = ((await cur.fetchone()) or {}).get("campaign_visits") or {}
         cur = await conn.execute("SELECT dmbot_web_owned_campaigns() AS found")
         owned_row = await cur.fetchone()
         shown = {c["ref"] for c in campaigns}
@@ -310,6 +346,13 @@ async def build_me(
                     "serverReachable": False,
                     "canDelete": True,
                 }
+            )
+        for campaign in campaigns:
+            visit = visits.get(campaign["ref"])
+            campaign["lastAccessedAt"] = _last_accessed(
+                int(visit) if isinstance(visit, int) and not isinstance(visit, bool) else None,
+                campaign.get("lastPlayedAt"),
+                campaign.get("startedAt"),
             )
 
         # "Experience points": every minute DMbot has run for this account, all time, through the
@@ -366,6 +409,9 @@ async def build_me(
         # A move code is for an active paid plan only (not Try It, a grant or the free list).
         **({"dmbotId": account_number} if account_number else {}),
         "experiencePoints": experience,
+        # An email sign-in with no servers remembered (#5354): every campaign page would say it
+        # can't find the campaign, so the page says to sign in with Discord. Left out otherwise.
+        **({"noServers": True} if session.by_email and not session.guilds else {}),
         "canMove": can_move(plan, now),
         # The Support form is for every account with a plan row, Try It too (#1435), and for free
         # access without one (#2190); someone with no account yet sees the public Q&A link (#1340).
@@ -436,5 +482,5 @@ async def build_me(
         "campaigns": campaigns,
         "servers": servers,
         "installs": installs,
-        "offers": {"incoming": incoming, "outgoing": outgoing},
+        "offers": {"incoming": incoming, "outgoing": outgoing, "closed": closed},
     }

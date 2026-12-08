@@ -7,6 +7,8 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+from dmbot.campaigns.store import decode_backup, encode_backup
+from dmbot.memory.entity_text import _connection
 from dmbot.memory.gate import CONNECTION
 from dmbot.memory.link_words import (
     PAIR_WORDS,
@@ -15,9 +17,10 @@ from dmbot.memory.link_words import (
     reads_both_ways,
 )
 from dmbot.memory.models import MemoryRuleError, Relation
+from dmbot.memory.ontology import PredicateTerm
 from dmbot.memory.store import DIRECTION_DM_ONLY, ROLE_ONE_WAY
 from dmbot.web import relationships
-from tests.test_memory_store import GUILD_A, MemoryTest
+from tests.test_memory_store import DM, GUILD_A, GUILD_B, MemoryTest
 from tests.test_web_link_actions import Editing
 
 
@@ -78,7 +81,7 @@ class TheWords(unittest.TestCase):
                 self.assertNotIn("enemy", back)
 
 
-class TheStore(MemoryTest):
+class _StoreBase(MemoryTest):  # (no tests of its own: both classes below share it)
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         self.cerric = await self.add("Cerric", type="character")
@@ -108,6 +111,8 @@ class TheStore(MemoryTest):
             await self.memory.set_direction(GUILD_A, self.c, rid, first, **{"source": "dm", **kw})
         return str(caught.exception)
 
+
+class TheStore(_StoreBase):
     async def test_both_ways_on_a_one_way_kind_and_its_undo(self) -> None:
         r = await self.tie("sworn_to", self.cerric, self.wit)
         done = await self.turn(r.id, None)
@@ -131,7 +136,7 @@ class TheStore(MemoryTest):
         r = await self.tie("sworn_to", self.cerric, self.wit, secret=True)
         await self.memory.pin(GUILD_A, self.c, r.id, True, source="dm")
         await self.memory.set_statement_knowers(
-            GUILD_A, self.c, CONNECTION, r.id, [hero], source="dm"
+            GUILD_A, self.c, CONNECTION, r.id, [hero], source="dm", dm_chose_secret=True
         )
         done = await self.turn(r.id, self.wit)
         new = done.value
@@ -340,3 +345,102 @@ class TheDirectionsUndo(Editing):
         stored = await self.memory.relation(self.g, self.one.id, rid)
         assert stored is not None
         self.assertEqual((stored.status, stored.both_ways), ("confirmed", None))
+
+
+class ACampaignsOwnKind(_StoreBase):
+    """A campaign's own kind (#4354): its default lives in its table (`is_symmetric`), which the
+    card's words never read, so the row carries the DM's choice and every reader agrees."""
+
+    async def own(self, symmetric: bool) -> str:
+        key = "oath_kin_of" if symmetric else "patron_of"
+        term = PredicateTerm(
+            key, "is oath-bound to", "Two sworn to each other.", ("character",), ("character",),
+            symmetric=symmetric, core=False,
+        )  # fmt: skip
+        await self.memory.add_predicate(
+            GUILD_A, self.c, term, examples=["Cerric is oath-bound to Wit."],
+            reason="the table uses it", source="dm",
+        )  # fmt: skip
+        return key
+
+    def text_of_other_end(self, r: Relation, symmetric: bool) -> str | None:
+        return _connection(
+            {"predicate": r.predicate, "label": "is oath-bound to", "other": "Cerric",
+             "outgoing": False, "symmetric": symmetric, "both_ways": r.both_ways}
+        )  # fmt: skip
+
+    async def test_a_two_way_own_kind_made_one_way_reads_one_way_everywhere(self) -> None:
+        key = await self.own(symmetric=True)
+        r = await self.tie(key, self.cerric, self.wit)
+        one = (await self.turn(r.id, r.subject_id)).value
+        self.assertIs(one.both_ways, False)
+        self.assertFalse(reads_both_ways(one.predicate, one.detail, False, one.both_ways))  # card
+        self.assertIsNone(self.text_of_other_end(one, symmetric=True))  # search text
+        back = (await self.turn(r.id, None)).value
+        self.assertIs(back.both_ways, True)
+        self.assertTrue(reads_both_ways(back.predicate, back.detail, False, back.both_ways))
+        self.assertIsNotNone(self.text_of_other_end(back, symmetric=True))
+
+    async def test_a_one_way_own_kind_made_two_way_and_back(self) -> None:
+        key = await self.own(symmetric=False)
+        r = await self.tie(key, self.cerric, self.wit)
+        same = await self.turn(r.id, r.subject_id)  # (the way it already reads: nothing written)
+        self.assertIsNone(same.batch)
+        both = (await self.turn(r.id, None)).value
+        self.assertIs(both.both_ways, True)
+        one = (await self.turn(r.id, r.subject_id)).value
+        self.assertIsNone(one.both_ways)  # (its kind's own default again: one way everywhere)
+        self.assertFalse(reads_both_ways(one.predicate, one.detail, False, one.both_ways))
+        self.assertIsNone(self.text_of_other_end(one, symmetric=False))
+
+    async def test_a_two_way_own_kind_turned_round(self) -> None:
+        key = await self.own(symmetric=True)
+        r = await self.tie(key, self.cerric, self.wit)
+        done = await self.turn(r.id, r.object_id)
+        new = done.value
+        self.assertEqual(
+            (new.subject_id, new.object_id, new.both_ways), (r.object_id, r.subject_id, False)
+        )
+        self.assertEqual((await self.stored(r.id)).status, "rejected")
+        self.assertEqual([x.id for x in await self.live(key)], [new.id])
+        await self.memory.undo(GUILD_A, self.c, done.batch)
+        (back,) = await self.live(key)
+        self.assertEqual((back.id, back.both_ways), (r.id, True))  # (its own mark, #4388)
+
+    async def test_a_new_two_way_own_kind_reads_two_way_everywhere(self) -> None:
+        # (#4388: the row says so, so the card and the search text agree from the start)
+        r = await self.tie(await self.own(symmetric=True), self.cerric, self.wit)
+        self.assertIs(r.both_ways, True)
+        row = {
+            "id": r.id, "a": r.subject_id, "b": r.object_id, "predicate": r.predicate,
+            "detail": "", "secret": False, "at": 1, "both_ways": r.both_ways,
+        }  # fmt: skip
+        (edge,) = relationships.edges_from([row], can_edit=True, is_dm=True)
+        self.assertEqual(edge["links"][0]["direction"], "both")  # (the website, as the card)
+        self.assertIsNotNone(self.text_of_other_end(r, symmetric=True))
+
+    async def test_a_turned_own_kind_said_again_stays_one_and_turned(self) -> None:
+        # (#4388, as `test_a_turned_rivalry_said_again_stays_one_and_turned` for a core kind)
+        key = await self.own(symmetric=True)
+        r = await self.tie(key, self.cerric, self.wit)
+        _low, high = sorted((self.cerric, self.wit))
+        turned = (await self.turn(r.id, high)).value
+        self.assertEqual((turned.subject_id, turned.both_ways), (high, False))
+        await self.relate(self.cerric, key, self.wit, status="confirmed")
+        (only,) = await self.live(key)
+        self.assertEqual((only.id, only.subject_id), (turned.id, high))
+
+    async def test_a_backup_from_before_gives_the_mark(self) -> None:
+        # (#4388: a file made before has no mark on such a row; the restore gives it)
+        key = await self.own(symmetric=True)
+        await self.tie(key, self.cerric, self.wit)
+        data = decode_backup(encode_backup(await self.campaigns.export(GUILD_A, self.c)))
+        assert isinstance(data, dict)
+        for row in data["sections"]["memory"]:
+            if row["table"] == "relation":
+                row["both_ways"] = None
+        restored = await self.campaigns.import_backup(GUILD_B, data, DM)
+        (row,) = [
+            r for r in await self.memory.relations(GUILD_B, restored.id) if r.predicate == key
+        ]
+        self.assertIs(row.both_ways, True)

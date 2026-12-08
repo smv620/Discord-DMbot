@@ -227,7 +227,36 @@ class Journeys(unittest.TestCase):
             self.arrive("You reach Bryn Shander.", "Bryn Shander"),
             chains={MAIN: ["dale", "targos"]},
         )
-        self.assertEqual(got.legs, [Leg("targos", "bryn", "river")])
+        self.assertEqual(got.legs, [Leg("targos", "bryn", "river")])  # (no end named: no length)
+
+    def test_the_dms_words_on_the_way_give_its_length(self) -> None:
+        # (#4255 slice 1b: by `route_length`'s set phrases, the arrival's own name included)
+        got = run(
+            dm("Three days on the river to Bryn Shander.", moves=[Move(1, TRAVEL, "")]),
+            self.arrive("You reach Bryn Shander.", "Bryn Shander"),
+            chains={MAIN: ["dale", "targos"]},
+        )
+        self.assertEqual(got.legs[0].length, "Three days on the river")
+        named = run(
+            self.arrive("It's only 1 hour to Bryn Shander, and you arrive.", "Bryn Shander"),
+            chains={MAIN: ["dale", "targos"]},
+        )
+        self.assertEqual(named.legs[0].length, "1 hour")
+
+    def test_a_length_said_of_another_place_is_not_the_journeys(self) -> None:
+        # (the reviewer's case: narration on the way speaks of other places)
+        other = run(
+            dm("Kelvin's Cairn is twenty miles from here.", moves=[Move(1, TRAVEL, "")]),
+            self.arrive("You set off and reach Bryn Shander.", "Bryn Shander"),
+            chains={MAIN: ["dale", "targos"]},
+        )
+        self.assertEqual(other.legs[0].length, "")
+        both = run(
+            dm("Kelvin's Cairn is twenty miles from here.", moves=[Move(1, TRAVEL, "")]),
+            self.arrive("It's only 1 hour to Bryn Shander, and you arrive.", "Bryn Shander"),
+            chains={MAIN: ["dale", "targos"]},
+        )
+        self.assertEqual(both.legs[0].length, "1 hour")  # (the other place's never cancels it)
 
     def test_a_town_named_in_passing_is_no_journey(self) -> None:
         got = run(
@@ -275,6 +304,22 @@ class Journeys(unittest.TestCase):
             set(), last_town="targos",
         )  # fmt: skip
         self.assertEqual((got.legs, got.town), ([Leg("targos", "bryn", "")], "bryn"))
+
+    def test_a_kept_town_no_longer_a_town_starts_no_journey(self) -> None:
+        # (#4338: the town from the session before is checked again; "dale" is a region now)
+        got = walk(
+            [self.arrive("You reach Bryn Shander.", "Bryn Shander")], PLACES, {MAIN: []},
+            set(), last_town="dale",
+        )  # fmt: skip
+        self.assertEqual((got.legs, got.town), ([], "bryn"))
+
+    def test_the_partys_own_town_wins_over_a_kept_one(self) -> None:
+        # (#4338: the kept town is used only when the party's chain holds none)
+        got = walk(
+            [self.arrive("You reach Bryn Shander.", "Bryn Shander")], PLACES,
+            {MAIN: ["dale", "targos"]}, set(), last_town="bryn",
+        )  # fmt: skip
+        self.assertEqual(got.legs, [Leg("targos", "bryn", "")])
 
     def test_a_players_words_and_a_building_make_no_journey(self) -> None:
         got = run(

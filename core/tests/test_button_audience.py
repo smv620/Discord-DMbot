@@ -97,6 +97,17 @@ AUDIENCE: dict[str, str] = {
             # gets "not yours" before anything is shown (#1957).
             "ui.looked_at.LookedButton",
             "ui.looked_at.OpenCard",
+            # Only the person who posted the map; read from the database on every press (#4344).
+            "ui.map_question.NoButton",
+            "ui.map_question.PosterUndoButton",  # their own change only, read from the log
+            "ui.map_question.TakeBackButton",
+            "ui.map_question.YesButton",
+            # A map the person sent themselves (#4372): only the person it is held for, by its
+            # token, read from the bot's memory on every press.
+            "ui.map_send.MenuSelect",
+            "ui.map_send.NoButton",
+            "ui.map_send.PickButton",
+            "ui.map_send.YesButton",
         ],
         SELF,
     ),
@@ -124,6 +135,8 @@ AUDIENCE: dict[str, str] = {
             "ui.transcripts.DownloadButton",
             # A name card: `show_card` leaves secret names out unless the presser is a DM.
             "ui.sheets.OpenCardButton",
+            # The quest's card from a time-limit message (#4448): `show_card`, as above.
+            "ui.time_limit_alerts.OpenThread",
         ],
         ANYONE,
     ),
@@ -143,6 +156,11 @@ AUDIENCE: dict[str, str] = {
             "dm_screen.adventure_card.SeeButton",
             "dm_screen.backstory_button.BackstoryButton",
             "dm_screen.links_ready.ReadyButton",
+            "ui.map_show.ActButton",  # _dm_campaign re-checked on every press (#4414)
+            "ui.map_show.BackButton",  # the same
+            "ui.map_show.CampaignSelect",  # the same
+            "ui.map_show.MapSelect",  # the same
+            "ui.map_show.UndoButton",  # the same
             "ui.theatre_button.ScriptButton",  # press() checks dm_user_ids (#3244)
             "ui.theatre_button.OldScriptButton",  # the same checks, then the new question (#3478)
             "ui.kind_offer.OpenButton",  # _is_dm on every press (#3033)
@@ -162,6 +180,7 @@ AUDIENCE: dict[str, str] = {
             "dm_screen.clock.ClockPicker",
             "dm_screen.clock.ClockUndoButton",
             "dm_screen.clock.CombatUndoButton",
+            "dm_screen.clock_marks.ClockMarkUndoButton",
             "dm_screen.clock.SplitUndoButton",
             "dm_screen.clock.SuggestionButton",
             "dm_screen.effects.EffectButton",
@@ -196,6 +215,12 @@ AUDIENCE: dict[str, str] = {
             "dm_screen.settings.LevelButton",
             "dm_screen.settings.RulesCardsButton",
             "dm_screen.settings.AskBeforeAddingButton",
+            "dm_screen.settings.MapChecksButton",  # (map checks on or off, #4670 4c-2)
+            "ui.map_checks.StopMapChecksButton",  # (the live note's one button, #4670 4c-2)
+            "ui.map_layers_note.UndoMapLayersButton",  # (a map read's private note, #4259 8a)
+            "dm_screen.setting_field.KeepSettingButton",  # (the setting's guess, #4291)
+            "dm_screen.setting_field.PickButton",
+            "dm_screen.setting_field.WorldMenu",
             "dm_screen.channel_sync_ui.ChannelsMenuButton",
             "dm_screen.channel_sync_ui.ChannelsChoiceButton",
             "dm_screen.channel_sync_ui.PeopleButton",
@@ -220,6 +245,10 @@ AUDIENCE: dict[str, str] = {
             "ui.check_everything.WalkButton",  # `begin` asks `_campaign_for` first (#4192)
             "ui.family_ties.FamilyTiesButton",  # `_campaign_for` before anything is shown
             "ui.trait_questions.TraitQuestionsButton",  # the same DM check (`_dm_campaign`)
+            "ui.more_names.MoreNamesButton",  # `_dm_campaign` first (#5055 B)
+            "ui.world_notes.WorldNotesButton",  # the screen asks `sees_secrets` first (#4285)
+            "ui.thread_questions.ThreadQuestionsButton",  # `_dm_campaign` first (#4453)
+            "ui.secret_questions.SecretQuestionsButton",  # `_dm_campaign` first (#4524)
             "questions.board.LookAlikesButton",  # the screen it opens asks `sees_secrets`
             "questions.board.QuestionsButton",  # checks `dm_user_ids` before sending the list
             "ui.continuity.ContinuityButton",
@@ -232,6 +261,12 @@ AUDIENCE: dict[str, str] = {
             "ui.kept_pictures.DeleteButton",
             "ui.kept_pictures.DeleteYesButton",
             "ui.kept_pictures.PrivateButton",
+            # Only the person who posted the picture; read from the database on every press, so a
+            # forwarded card or a made-up number finds nothing (#4344).
+            # A DM of the campaign, read from the database on every press (`_dm_campaign`) (#4344).
+            "ui.map_answer.ActButton",
+            "ui.map_answer.OpenButton",
+            "ui.map_answer.UndoButton",
             "ui.line_fix.FixLineButton",
             "ui.line_fix.LineFixButton",
             "ui.name_card.UndoButton",
@@ -257,6 +292,7 @@ AUDIENCE: dict[str, str] = {
             "ui.recap_audio.MakeAudioAgainButton",
             "ui.name_pass_undo.UndoNamePassButton",
             "ui.recap_lines.RecapLinesUndoButton",  # `dm_user_ids` on every press (#3298)
+            "ui.recap_lines.RecapLinesShowButton",  # the same check, then the lines (#5232)
             "ui.recap_dm.RecapButton",
             "ui.recap_hold.WriteNowButton",
             "ui.recap_share.ShareButton",
@@ -269,6 +305,28 @@ AUDIENCE: dict[str, str] = {
             "ui.story_watch.WordsButton",
             "ui.threads.ThreadListButton",
             "ui.threads.ThreadsButton",
+            # 🚪 Has left the party: why, ↩️ Back and ↩️ Undo (#4537 slice 2a)
+            "ui.party_card.WhyButton",
+            "ui.party_card.BackButton",
+            "ui.party_card.LeaveUndoButton",
+            "ui.party_tell.TellUndoButton",
+            "ui.party_card.ReturnUndoButton",
+            # A character joining the party: the join question, since when, 🧭 (#4537 slice 2b)
+            "ui.party_join.EveryoneButton",
+            "ui.party_join.PartyButton",
+            "ui.party_join.JoinUndoButton",
+            "ui.party_join.ChooseButton",
+            "ui.party_choose.PickSelect",
+            "ui.party_choose.ChooseUndoButton",
+            "ui.party_join.SinceButton",
+            "ui.party_join.FirstUndoButton",
+            "ui.party_join.JoinsOpenButton",
+            # A character who died or left: "Still in the party?" (#4537 slice 6a)
+            "ui.party_leave.LeftButton",
+            "ui.party_leave.StaysButton",
+            "ui.party_leave.LaterButton",
+            "ui.party_leave.StayingUndoButton",
+            "ui.party_leave.LeavesOpenButton",
         ],
         DM,
     ),
@@ -286,6 +344,7 @@ CHECKED_ELSEWHERE: dict[str, list[str]] = {
     "ui.check_everything.WalkButton": ["dmbot.ui.names:_campaign_for"],  # (via `begin`, #4192)
     "dm_screen.clock.ClockUndoButton": ["dmbot.timebot.store:ClockStore.change_named"],
     "dm_screen.clock.CombatUndoButton": ["dmbot.timebot.store:ClockStore.change_named"],
+    "dm_screen.clock_marks.ClockMarkUndoButton": ["dmbot.timebot.store:ClockStore.undo_marks"],
     "dm_screen.clock.SplitUndoButton": [
         "dmbot.timebot.store:ClockStore.undo_split",
         "dmbot.timebot.store:ClockStore.undo_rejoin",
@@ -306,6 +365,7 @@ CHECKED_ELSEWHERE: dict[str, list[str]] = {
     "dm_screen.handover.TakeOnButton": ["dmbot.campaigns.store:CampaignStore.take_ownership"],
     "dm_screen.rules_cards.RulesCardButton": ["dmbot.dm_screen.rules_cards:press"],
     "ui.sheets.OpenCardButton": ["dmbot.ui.name_card:show_card"],
+    "ui.time_limit_alerts.OpenThread": ["dmbot.ui.name_card:show_card"],
     # The names home asks `logic.can_run` (the campaign's DMs and server managers) when it opens.
     "dm_screen.names_button.NamesButton": ["dmbot.ui.names:_campaign_for"],
     # The menu it opens asks for the campaign's DMs on every open and on every press inside it.

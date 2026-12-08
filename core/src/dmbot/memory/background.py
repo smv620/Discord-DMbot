@@ -22,10 +22,20 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from dmbot.memory import kin, next_words, place_words, quote_kind, route_words, unique_item
+from dmbot.memory import (
+    kin,
+    next_words,
+    place_words,
+    quote_kind,
+    route_words,
+    trace_note,
+    unique_item,
+    when_said,
+)
 from dmbot.memory import reputation_words as feeling_words
 from dmbot.memory.backstory_links import QUOTE_MAX
 from dmbot.memory.end_match import FILLER, SHORTEST, Ends
+from dmbot.memory.hand_over import SALES
 from dmbot.memory.list_names import split_list
 from dmbot.memory.models import name_key
 from dmbot.memory.ontology import DISGUISED_AS, FALLBACK_PREDICATE, SYNONYMS
@@ -35,6 +45,10 @@ from dmbot.names import not_names
 from dmbot.word_end import at_word_end
 
 MAX_NAMES = 200  # suggestions from one document
+# The `dropped` word for names past `MAX_NAMES` (#5055 A, #5056 point 2): counted, never silent.
+NAMES_OVER_CAP = "names_over_cap"
+# The `dropped` word for the names of a shaping slice that failed or stayed cut (#5056 point 3).
+NAMES_UNREAD = "names_unread"
 NAME_WORDS = 8
 NAME_CHARS = 80
 QUOTE_WORDS = 20
@@ -147,8 +161,8 @@ INFERRED_CHARS = 80  # why DMbot inferred a connection (#2959 item 5): one short
 
 # How an item changed hands (#4115; Supervisor's ruling, 2026-11-10): the `change` a connection
 # may carry, with `from` the one who had it before. A sale, a gift or a trade moves the owning
-# (and the holding); a theft or a loss moves only the holding, so its owner still owns it.
-SALES = ("sold", "gave", "traded")
+# (and the holding); a theft or a loss moves only the holding, so its owner still owns it. The
+# sales are `hand_over.SALES` (one list, #4170).
 TAKEN = ("stolen", "lost")
 HAND_OVERS = (*SALES, *TAKEN)
 
@@ -203,11 +217,26 @@ def schema(own: Mapping[str, str] | None = None) -> dict[str, Any]:
                         "b": {"type": "string"},
                         "quote": {"type": "string"},
                         "inferred": {"type": "string"},
+                        # (the reader is sure of a worked-out `in` from a list, #4636 part 3)
+                        "sure": {"type": "boolean"},
                         # (who had the item before, and how it moved, #4115: "" for none)
                         "from": {"type": "string"},
                         "change": {"type": "string", "enum": ["", *HAND_OVERS]},
+                        # (a visit's time words from the text, #5398: "" for none)
+                        "when": {"type": "string"},
                     },
-                    "required": ["a", "how", "words", "b", "quote", "inferred", "from", "change"],
+                    "required": [
+                        "a",
+                        "how",
+                        "words",
+                        "b",
+                        "quote",
+                        "inferred",
+                        "sure",
+                        "from",
+                        "change",
+                        "when",
+                    ],
                     "additionalProperties": False,
                 },
             },
@@ -251,10 +280,18 @@ class Connection:
     # Why DMbot inferred it (#2959 item 5): the text implies it without saying it. "" for a stated
     # connection. Never kept without the DM's own press on it.
     inferred: str = ""
+    # The reader is sure of it (#4636 part 3): only on a worked-out `in` from a place to a bigger
+    # place, from a list in the text naming the place as one of that place's ("the ten towns:
+    # Bryn Shander, Targos, …"). An upload's sure step may keep such a one; nothing else.
+    inferred_sure: bool = False
     # A hand-over (#4115): who had the item before (a name as written, then the name it stands
     # for) and how it moved, one of HAND_OVERS. "" for none. Only on an `owns` or `carries`.
     from_holder: str = ""
     change: str = ""
+    # When a visit happened, in the text's own words ("two days ago", "on Day 3", #5398), only
+    # when the quote holds them (`when_in_quote`); "" for none. A document is never watched, so
+    # there is no "seen" here.
+    when_said: str = ""
 
 
 def hand_over_of(how: str, raw_from: object, raw_change: object) -> tuple[str, str, str]:
@@ -285,6 +322,7 @@ class Pick:
     secret: bool = False
     words: str = ""
     decided: str = ""  # how the pronoun was checked (#2790), else ""
+    when_said: str = ""  # a visit's time words from the text (#5402), checked when it is queued
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,9 +362,10 @@ def estimate_cents(chars: int) -> int:
     tokens_in = chars / 4
     listed = max(600.0, tokens_in / 8)  # the plain list, at its fullest (a quote on every line)
     shaped = listed * 1.5  # the same list as JSON
-    # The text goes in three times over: a retry or a continuation sends it again with the list so
-    # far, and the second look at names with no relationship (#2757) sends it once more.
-    cost = tokens_in * 3 * careful_in + listed * careful_out + listed * fast_in + shaped * fast_out
+    # The text goes in four times over: a retry or a continuation sends it again with the list so
+    # far, the second look at names with no relationship (#2757) sends it once more, and the story
+    # threads' read (#4453) once more again.
+    cost = tokens_in * 4 * careful_in + listed * careful_out + listed * fast_in + shaped * fast_out
     cents = cost / 1_000_000 * 100 * 1.5
     return max(1, int(cents) + (1 if cents % 1 else 0))
 
@@ -508,6 +547,11 @@ def _third_name(span: str, others: Collection[str], ends: Collection[str]) -> bo
     return False
 
 
+HEADING_WORDS = 8  # a section title is a short line: a name, maybe "(Elf Hunter)"
+HEADING_REACH_WORDS = 120  # the most words between a title and a quote: the section's opening
+# A possessive opening the sentence is the one that means the section's character ("His elder
+# brother, Kell, ..."); "he" or "she", or a "his" mid-sentence, may mean someone the text named.
+_TITLE_PRONOUN = re.compile(r"\s*[\"'“‘(]?(?:his|her|their)\b", re.I)
 MIN_BORROWED_WORDS = 3  # the paragraph before must end in at least this many words to lend
 LONG_QUOTE_WORDS = 2 * QUOTE_WORDS  # a widened quote's most, when 20 cannot hold both ends
 
@@ -588,6 +632,8 @@ def _widen(
                         lost["quote_prev_paragraph"] += 1  # (the window really reaches into it)
                 return window
         if others is None or borrowed:
+            if titled := _titled(piece, paragraph, start, end, a, b, holds, lost, others, ends):
+                return titled
             continue
         for back in range(2, REACH_SENTENCES + 1):
             if len(starts) < back + 1:
@@ -603,7 +649,101 @@ def _widen(
                 if lost is not None:
                     lost["quote_reach"] += 1
                 return tokens
+        if titled := _titled(piece, paragraph, start, end, a, b, holds, lost, others, ends):
+            return titled
     return None
+
+
+def _titled(
+    piece: str,
+    paragraph: int,
+    start: int,
+    end: int,
+    a: str,
+    b: str,
+    holds: Callable[[str, str], bool],
+    lost: Dropped | None,
+    others: Collection[str] | None,
+    ends: Collection[str],
+) -> list[str] | None:
+    """`_heading_window`, counted as `quote_heading` when it gives a window (one place for both of
+    `_widen`'s paths to it)."""
+    window = _heading_window(piece, paragraph, start, end, a, b, holds, others, ends)
+    if window is not None and lost is not None:
+        lost["quote_heading"] += 1
+    return window
+
+
+_TITLE_MARKS = "#*-•_ \t"  # a title's own marks (markdown "## ", "**", a bullet): never quoted
+_TITLE_CLOSE = "\"'”’)]"  # closing marks that may follow a sentence's stop
+
+
+def _section_title(piece: str, paragraph: int) -> tuple[int, int] | None:
+    """Where the nearest section title above `paragraph` stands (start, end of the line), or None.
+    A title is a short line (`HEADING_WORDS`) that does not end like a sentence (even behind a
+    closing quote or bracket) and is no table row ("Tavin (the rogue) | NPC"): "Tor Vane (Elf
+    Hunter)", "## Tor Vane". Lines of the story on the way up are passed over, and blank lines
+    (of any white space) are skipped; the walk stops once `HEADING_REACH_WORDS` of the section lie
+    behind it, so a long document is never read back to its start."""
+    upto, behind = paragraph, 0
+    while upto > 0:
+        line_start = max(piece.rfind(c, 0, upto - 1) for c in "\n\r\u2028\u2029\x85") + 1
+        line = piece[line_start:upto].strip()
+        upto = line_start
+        if not line:
+            continue
+        words = line.strip(_TITLE_MARKS).split()
+        stop = line.rstrip(_TITLE_CLOSE)
+        if words and len(words) <= HEADING_WORDS and "|" not in line and stop[-1:] not in ".!?:;,":
+            return line_start, line_start + len(piece[line_start:].split("\n", 1)[0].rstrip())
+        behind += len(words)
+        if behind > HEADING_REACH_WORDS:
+            return None
+    return None
+
+
+def _heading_window(
+    piece: str,
+    paragraph: int,
+    start: int,
+    end: int,
+    a: str,
+    b: str,
+    holds: Callable[[str, str], bool],
+    others: Collection[str] | None = None,
+    ends: Collection[str] = (),
+) -> list[str] | None:
+    """The owner's case 1 on #2790: a section titled "Tor Vane (Elf Hunter)" then says "His elder
+    brother, Kell, vanished ... His younger sister, Mira, ..."; "his" means the section's
+    character. When the sentence the quote starts in opens with "his", "her" or "their", the
+    nearest section title above holds one of the two ends, the quote is still in the section's
+    opening (`HEADING_REACH_WORDS`), and no other name stands between the title and the quote's
+    end (`others`: then the pronoun may mean that one, and the who-is-it check decides, as for a
+    reach, #2757), the quote becomes the title, "…", and the quote's own words: both names are
+    then in the quoted words, and the DM confirms the line as every other. The "…" marks the one
+    kind of kept quote that is not a single run of the text. None when any of that is missing.
+    The lore prompt asks the AI for the same reading; this keeps what it writes."""
+    sentence_start = max(
+        [0, *(m.end() for m in _SENTENCE_END.finditer(piece, 0, start + 1))]
+        + [m.end() for m in _BREAK.finditer(piece, 0, start)]
+    )
+    if not _TITLE_PRONOUN.match(piece, sentence_start):
+        return None
+    found = _section_title(piece, paragraph)
+    if found is None:
+        return None
+    if len(piece[found[1] : start].split()) > HEADING_REACH_WORDS:
+        return None
+    if others is not None and _third_name(piece[found[1] : end], others, ends):
+        return None  # (the pronoun may mean that name: the who-is-it check decides)
+    title = piece[found[0] : found[1]].strip().strip(_TITLE_MARKS)
+    if not (holds(_squash(title), a) or holds(_squash(title), b)):
+        return None  # (the title must name one of the two: the quote alone names the other)
+    window = [*title.split(), "…", *piece[start:end].split()]
+    said = _squash(" ".join(window))
+    if not (holds(said, a) and holds(said, b)) or len(" ".join(window)) > REACH_CHARS:
+        return None  # (both names, and short enough that the stored quote keeps them both)
+    return window
 
 
 def _spellings(
@@ -627,7 +767,16 @@ def _spellings(
         ):
             skip.add(key)
             out.append(other)
+        elif other and key not in skip and key != name_key(name):
+            # (the trace, #5106: a name given only as this one's spelling, and not kept)
+            trace_note.note(other, trace_note.SPELLING_NOT_KEPT, name)
     return out
+
+
+def has_name_list(reply: str) -> bool:
+    """Whether a shaping answer holds a list of names at all (an unreadable one does not)."""
+    data = _json(reply)
+    return isinstance(data, dict) and isinstance(data.get("names"), list)
 
 
 def read_answer(reply: str, piece: str) -> list[Found]:
@@ -646,18 +795,26 @@ def read_answer(reply: str, piece: str) -> list[Found]:
         name = item.get("name")
         kind = KINDS.get(str(item.get("kind", "")).strip().lower())
         if not isinstance(name, str) or kind is None:
+            if isinstance(name, str):
+                trace_note.note(" ".join(name.split()), trace_note.UNKNOWN_KIND)
             continue
         # A name is never shortened (#2607): over the limits it is a sentence, not a name.
         name = " ".join(name.split())
-        if (
-            not name
-            or len(name) > NAME_CHARS
-            or len(name.split()) > NAME_WORDS
-            or "|" in name
-            or not _in_text(haystack, name, piece)
-            or not not_names.allowed(name, cued)
-            or not_names.shape_of(name) is not None  # a number, time or address: no name (#3394)
-        ):
+        if not name:
+            continue
+        refused = (
+            trace_note.TOO_LONG
+            if len(name) > NAME_CHARS or len(name.split()) > NAME_WORDS or "|" in name
+            else trace_note.NOT_IN_TEXT
+            if not _in_text(haystack, name, piece)
+            else trace_note.ORDINARY
+            if not not_names.allowed(name, cued)
+            else trace_note.SHAPE  # a number, time or address: no name (#3394)
+            if not_names.shape_of(name) is not None
+            else ""
+        )
+        if refused:
+            trace_note.note(name, refused)  # (the per-name trace, #5106: off unless collecting)
             continue
         # A disguise is read first, so the same spelling is never also a public one.
         seen: set[str] = set()
@@ -673,6 +830,8 @@ def read_answer(reply: str, piece: str) -> list[Found]:
         about = " ".join(about.split()) if isinstance(about, str) else ""
         if not about.isprintable():  # (as the website's own box refuses one, all_names.py)
             about = ""
+        for other in (*also[MAX_ALSO:], *secret[MAX_ALSO:]):  # (past the spellings' limit)
+            trace_note.note(other, trace_note.SPELLING_NOT_KEPT, name)
         out.append(Found(name, kind, tuple(also[:MAX_ALSO]), tuple(secret[:MAX_ALSO]), kept, about))
     return out
 
@@ -717,7 +876,9 @@ def _split_lists(answers: Iterable[list[Found]], held: Collection[str]) -> list[
             parts = split_list(item.name, known=held, offered=alone - {name_key(item.name)})
             if len(parts) == 1:
                 kept.append(item)
-            elif _led_by_a_group(item, parts, named) is not None:
+                continue
+            trace_note.note(item.name, trace_note.SPLIT)  # (its parts are traced on their own)
+            if _led_by_a_group(item, parts, named) is not None:
                 kept.extend(Found(p, "npc", (), (), item.quote) for p in parts[1:])
             else:
                 kept.extend(Found(p, item.kind, (), (), item.quote) for p in parts)
@@ -744,6 +905,34 @@ def group_connections(
     return out
 
 
+def passes(
+    item: Found,
+    skip_keys: Collection[str] = (),
+    *,
+    rules: tuple[str, str] | None = None,
+    dropped: Counter[str] | None = None,
+) -> bool:
+    """`merge`'s filters for one name taken as it is, never split as a list or folded (#5056 point
+    4, the held picture names): not a name DMbot already has, an ordinary word or a game term; not a
+    kind of creature or spell the rules hold; and, for an item, one particular thing (the unique
+    item judge; a generic one is counted in `dropped` as `item_not_unique`, as `merge` does)."""
+    key = name_key(item.name)
+    if not key or key in {name_key(k) for k in skip_keys} | COMMON | GAME_TERMS:
+        if key:  # (an empty key, "The", is no name to trace)
+            common = key in COMMON | GAME_TERMS
+            trace_note.note(item.name, trace_note.COMMON if common else trace_note.KNOWN)
+        return False
+    if rules is not None and in_the_rules(item.name, item.kind, *rules):
+        trace_note.note(item.name, trace_note.RULES)
+        return False
+    if item.kind == "item" and not unique_item.keeps(item.name, item.quote):
+        if dropped is not None:
+            dropped["item_not_unique"] += 1  # (a count of names, never the names)
+        trace_note.note(item.name, trace_note.ITEM)
+        return False
+    return True
+
+
 def merge(
     answers: Iterable[list[Found]],
     skip_keys: Collection[str] = (),
@@ -758,24 +947,28 @@ def merge(
     entry's secret spellings. `rules`
     (target, fallback ruleset): names the rules hold as a monster or spell are left out too. An
     item that is not one particular thing (a dagger, arrows) is left out and counted in `dropped`
-    as `item_not_unique` (#3373)."""
+    as `item_not_unique` (#3373), and the names past `cap` as `NAMES_OVER_CAP` (#5055 A)."""
     skip = {name_key(k) for k in skip_keys} | COMMON | GAME_TERMS
     answers = _split_lists(answers, skip_keys)
     order: list[str] = []
     merged: dict[str, Found] = {}
-    generic: set[str] = set()
+    generic: dict[str, str] = {}  # key -> the name, for the trace
     for found in answers:
         for item in found:
             key = name_key(item.name)
             if not key or key in skip:
+                if key:  # (an empty key, "The", is no name to trace)
+                    common = key in COMMON | GAME_TERMS
+                    trace_note.note(item.name, trace_note.COMMON if common else trace_note.KNOWN)
                 continue
             if rules is not None and in_the_rules(item.name, item.kind, *rules):
+                trace_note.note(item.name, trace_note.RULES)
                 continue
             if item.kind == "item" and not any(
                 unique_item.keeps(spelling, item.quote)
                 for spelling in (item.name, *item.also, *item.secret)
             ):
-                generic.add(key)  # (not one particular thing under any of its spellings)
+                generic.setdefault(key, item.name)  # (not one particular thing, any spelling)
                 continue
             item = Found(  # a spelling DMbot already holds (a secret one too) is not offered again
                 item.name,
@@ -801,8 +994,11 @@ def merge(
                 old.quote or item.quote,
                 old.about or item.about,
             )
-    if dropped is not None and (left_out := generic - merged.keys()):
+    left_out = generic.keys() - merged.keys()
+    if dropped is not None and left_out:
         dropped["item_not_unique"] += len(left_out)  # (a count of names, never the names)
+    for key in sorted(left_out):
+        trace_note.note(generic[key], trace_note.ITEM)
     out = [merged[k] for k in order]
     # A disguise is a secret spelling of the real one. When the AI also lists the disguise as a
     # name of its own (as it is told to), that entry folds into the real one's secret spelling:
@@ -842,7 +1038,15 @@ def merge(
     # The cap counts the kept entries only: a folded disguise takes no slot, so it can never
     # cost its holder one. A holder that is cut takes its folded disguise's spellings with it.
     folded = [f for f in out if not kept_keys[name_key(f.name)]]
-    out = [f for f in out if kept_keys[name_key(f.name)]][:cap]
+    kept = [f for f in out if kept_keys[name_key(f.name)]]
+    if dropped is not None and len(kept) > cap:
+        dropped[NAMES_OVER_CAP] += len(kept) - cap  # (a count of names, never the names)
+    by_key = {name_key(f.name): f.name for f in out}
+    for f in folded:
+        trace_note.note(f.name, trace_note.FOLDED, by_key.get(holder.get(name_key(f.name), ""), ""))
+    for f in kept[cap:]:
+        trace_note.note(f.name, trace_note.OVER_CAP)
+    out = kept[:cap]
     # A folded entry's other spellings (its secret ones too) name the same disguise, so they join
     # its holder as secret spellings, never public ones and never another entry's own name:
     # "Brother Aldric also [Aldric]" folded into Vecnor leaves Vecnor holding "Aldric" in secret.
@@ -1142,12 +1346,16 @@ def read_connections(
             variant_a=seen[0] if seen[0] != a else "",
             variant_b=seen[1] if seen[1] != b else "",
             inferred=inferred,
+            inferred_sure=bool(inferred) and how == "located_in" and item.get("sure") is True,
             # (checked once the quote is settled: `_handed`)
             from_holder=" ".join(str(item.get("from") or "").split())
             if how in ("owns", "carries")
             else "",
             change=str(item.get("change") or "").strip().lower() if how in ("owns", "carries")
             else "",
+            # (a place tie's time words, held to the quote once it is settled below, #5398)
+            when_said=" ".join(str(item.get("when") or "").split()) if how == "located_in"
+            and isinstance(item.get("when"), str) else "",
         )  # fmt: skip
         if not (
             _in_text(haystack, seen[0], piece)
@@ -1226,6 +1434,12 @@ def _own_ends(seen: Sequence[str], forms: Callable[[str], list[str]]) -> set[str
     return keys | {w for k in keys for w in k.split() if len(w) >= SHORTEST}
 
 
+def when_in_quote(words: str, quote: str) -> bool:
+    """Whether a lore line's time words are in its quote (#5398, `when_said.holds`): DMbot never
+    keeps a time the text did not say. The quote is itself checked against the text."""
+    return when_said.holds(quote, words)
+
+
 def _via(
     made: Connection, said: str, seen: list[str], forms: Callable[[str], list[str]]
 ) -> Connection:
@@ -1292,6 +1506,7 @@ def keep_connections(
     speaker: str | None = None,
     picks: list[Pick] | None = None,
     secret_keys: Collection[str] = (),
+    whole_only: Collection[str] = (),
 ) -> list[Connection]:
     """The pieces' connections as one list, each once, whose two ends are names DMbot will have:
     one of this reading's names (or its other spelling, public or secret) or `known` (a name key
@@ -1309,7 +1524,8 @@ def keep_connections(
 
     `speaker`: the character whose backstory this is, as the DM said (#2650). "I", "my" and "me"
     are that character, and so are a bare "his" or "her"; with no speaker, a connection that
-    needs "I" is left out as `whose` (counted, never guessed)."""
+    needs "I" is left out as `whose` (counted, never guessed). `whole_only` (#4923): names of
+    `known` matched only whole, in the end and in the quote."""
     lost = dropped if dropped is not None else Counter()
     names = list(names)
     ends: dict[str, str] = dict(known)
@@ -1333,7 +1549,12 @@ def keep_connections(
     spellings = {
         sp: f.name for f in names for sp in f.also if len(claimed.get(name_key(sp), ())) == 1
     }
-    reader = Ends(ends, {*ends.values()}, spellings)
+    # `whole_only` (#4923): a kept item's or place's name in small letters ("wolf figurine") is an
+    # end only by its whole name, never by one of its words ("wolf", "the mill"): a lower-case word
+    # is not a name as a capitalised one is (#3431), so it stays out of the by-its-words matching
+    # and its quote must hold it whole (below)
+    whole = {name_key(n) for n in whole_only}
+    reader = Ends(ends, {n for n in ends.values() if name_key(n) not in whole}, spellings)
     seen: set[tuple[str, str, str, tuple[str, bool] | None]] = set()
     # kin_of, by unordered pair: (its place in `out` or None, its role or "", the order it was said)
     kin_held: dict[tuple[str, str], tuple[int | None, str, tuple[str, str]]] = {}
@@ -1359,7 +1580,8 @@ def keep_connections(
             if no_a or no_b:
                 lost["whose"] += 1
                 continue
-            first, second = reader.match(end_a), reader.match(end_b)
+            first = reader.match(end_a, small_whole_only=True)
+            second = reader.match(end_b, small_whole_only=True)
             if (c.variant_a or c.variant_b) and (first.ambiguous or second.ambiguous):
                 lost["spelling_clash"] += 1  # (a spelling is never a question: it is a guess)
                 continue
@@ -1393,7 +1615,7 @@ def keep_connections(
                 seen_picks.add(again)
                 made_pick = Pick(
                     fixed.name or "", bool(second.ambiguous), word, other.ambiguous or (),
-                    c.how, c.quote, secret, c.words,
+                    c.how, c.quote, secret, c.words, when_said=c.when_said,
                 )  # fmt: skip
                 if c.how == "kin_of" and kin.directional(c.words):
                     # The same contradiction check as for a plain connection: a role said both
@@ -1432,6 +1654,11 @@ def keep_connections(
             if a is None or b is None or name_key(a) == name_key(b):
                 lost["name_not_found"] += 1
                 continue
+            if whole and any(
+                name_key(n) in whole and not _has(_squash(c.quote), n) for n in (a, b)
+            ):
+                lost["name_not_found"] += 1  # (a word of it in the quote is not the name, #4923)
+                continue
             # A spelling the text used for an end the AI wrote another way must not be another
             # name of the campaign (#2757): then it was that name, and the link is not this one's.
             if _clashes(reader, c.variant_a, a) or _clashes(reader, c.variant_b, b):
@@ -1459,10 +1686,12 @@ def keep_connections(
                 c.words,
                 decided=c.decided,
                 inferred=c.inferred,
+                inferred_sure=c.inferred_sure,  # (a region's listed town, #4636 part 3)
+                when_said=c.when_said,  # (a visit's time words, #5398)
             )
             if c.change:  # (who it came from is a name DMbot has, and no end, or no hand-over)
                 prev_end, no_prev = speaker_end(c.from_holder, speaker)
-                prev = reader.match(prev_end)
+                prev = reader.match(prev_end, small_whole_only=True)
                 # (checked again here, whichever way the line came: one a pronoun check settled
                 # never went through `_handed`, so the kind and the quote are held to it now)
                 said_how, _, said_change = hand_over_of(c.how, c.from_holder, c.change)
@@ -1534,7 +1763,7 @@ def keep_connections(
                     held_words = out[held_at].words
                     if out[held_at].inferred and not c.inferred:
                         # (the text states what DMbot had only inferred: it is stated now)
-                        out[held_at] = replace(out[held_at], inferred="")
+                        out[held_at] = replace(out[held_at], inferred="", inferred_sure=False)
                         lost["inferred_stated"] += 1
                     if c.inferred:  # (an inferred feeling is never added to a stated line)
                         lost["same_pair"] += 1
@@ -1567,7 +1796,7 @@ def keep_connections(
                     at = inferred_at.pop(once, None)
                     if at is not None and not c.inferred:
                         # (the text states what DMbot had only inferred: it is stated now)
-                        out[at] = replace(out[at], inferred="")
+                        out[at] = replace(out[at], inferred="", inferred_sure=False)
                         lost["inferred_stated"] += 1
                     lost["same_pair"] += 1
                     continue
@@ -1592,7 +1821,9 @@ def keep_connections(
                         role = ""
                         kin_held[pair] = (None, "", (ka, kb))
                         break
-            if skip is not None and skip(Connection(a, c.how, b, c.quote, words=c.words)):
+            # (the kept connection with the text's own words: whether it was inferred or found
+            # through a secret spelling rides along, for a World read's reveal, #4524 slice 1b)
+            if skip is not None and skip(replace(made, words=c.words)):
                 lost["already_have"] += 1
                 continue  # the campaign has it already, or an end is no name it has
             if len(out) >= cap:

@@ -10,10 +10,20 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
-from dmbot.memory import place_levels
+from dmbot.memory import place_levels, place_peoples, route_condition
 
 TERRAIN, CLIMATE, CONTROL = "terrain", "climate", "control"
-LAYERS = (TERRAIN, CLIMATE, CONTROL)
+CULTURE, POPULATION = place_peoples.CULTURE, place_peoples.POPULATION  # (#4257, slice 3a)
+CONDITION = route_condition.CONDITION  # a road's, pass's or bridge's (#4258, slice 4a)
+LAYERS = (TERRAIN, CLIMATE, CONTROL, CULTURE, POPULATION, CONDITION)
+# Read up the place tree (§6): a town takes its region's land, climate and ruler. Culture and who
+# lives there are never read up: a dwarven kingdom's human town is not dwarven.
+UP_TREE = frozenset({TERRAIN, CLIMATE, CONTROL})
+# Layers whose change in the story closes the old row as history at the story's time, instead of
+# rejecting it (§6, Supervisor's point 2 on #4258). The code is the same for every layer; climate,
+# control, culture and who lives there are history in §6 too, but each joins this set only in its
+# own later slice, with its own test. Until then they behave as before.
+HISTORY = frozenset({CONDITION})
 OTHER = "other"  # a value off the list, kept with the text's own words
 WORDS_MAX = 60  # the text's own words for "other", and a part ("the northern half")
 READ, CONFIRMED, REJECTED = "read", "confirmed", "rejected"
@@ -27,23 +37,42 @@ VALUES: dict[str, tuple[str, ...]] = {
               "underdark", "urban", "waterborne"),
     CLIMATE: ("arctic", "cold", "temperate", "warm", "hot"),
     CONTROL: (),  # a faction entry, never a word
+    CULTURE: tuple(place_peoples.LINEAGES),  # a lineage, shown as its adjective ("dwarven")
+    POPULATION: tuple(place_peoples.LINEAGES),  # a lineage, shown as its plural ("halflings")
+    CONDITION: route_condition.VALUES,
 }  # fmt: skip
 # The value's shade (`how`): '' is none. Climate's dry or wet lives here (Supervisor, point 1).
 HOWS: dict[str, tuple[str, ...]] = {
     TERRAIN: ("mostly", "partly"),
     CLIMATE: ("dry", "wet"),
     CONTROL: ("rules", "claims", "occupies", "protects"),
+    CULTURE: place_peoples.CULTURE_HOWS,
+    POPULATION: place_peoples.POPULATION_HOWS,
+    CONDITION: (),  # (no shade: the four words say it)
 }
+# A culture always says how strong (the migration's check); every other layer may say nothing.
+HOW_NEEDED = frozenset({CULTURE})
 # A different value means (§6): terrain was wrong; climate and control can change in the story.
 CORRECTED = frozenset({TERRAIN})
 
 
+_AN_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def is_named(layer: str, value: str) -> bool:
+    """Is this culture value one of the campaign's named cultures (#4257 slice 3b)? Its value is
+    the culture's id, as control's is the group's; its `words` are the culture's name."""
+    return layer == CULTURE and _AN_ID.fullmatch(value) is not None
+
+
 def valid(layer: str, value: str, how: str = "") -> bool:
     """Is this a value (or "other") and a shade the layer allows? Control's value is a faction, so
-    only its `how` is checked."""
+    only its `how` is checked; a culture's may be a named culture's id (checked by the store)."""
     if layer not in LAYERS or (how and how not in HOWS[layer]):
         return False
-    return layer == CONTROL or value == OTHER or value in VALUES[layer]
+    if layer in HOW_NEEDED and not how:
+        return False
+    return layer == CONTROL or value == OTHER or value in VALUES[layer] or is_named(layer, value)
 
 
 def allowed_on(layer: str, *, form: str | None, level: str | None) -> bool:
@@ -54,7 +83,9 @@ def allowed_on(layer: str, *, form: str | None, level: str | None) -> bool:
         return form is None
     if layer == CLIMATE:
         return level is None or place_levels.RANK[level] <= place_levels.RANK["region"]
-    return layer == CONTROL
+    if layer == CONDITION:  # (a road, a pass, a bridge: a place whose form is a route, #4258)
+        return form == place_levels.ROUTE
+    return layer in (CONTROL, CULTURE, POPULATION)  # (any place: a quarter, a town, a realm)
 
 
 # ---- The set phrases the text readers know (§7.2; Supervisor's point 3: short on purpose, and each
@@ -81,12 +112,14 @@ _ARTICLES = ("the", "a", "an")
 
 
 class Found(NamedTuple):
-    """One fact a reader found beside a name: its layer, value (the faction's name for control) and
-    shade."""
+    """One fact a reader found beside a name: its layer, value (the faction's name for control),
+    shade and part ("the dwarven quarter", a culture's only)."""
 
     layer: str
     value: str
     how: str = ""
+    part: str = ""
+    culture: str = ""  # a named culture's name, the value then '' (#4257 slice 3b)
 
 
 def _bare(word: str) -> str:
@@ -106,7 +139,9 @@ def _sentence_of(name: str, text: str) -> tuple[str, str] | None:
     return before, after
 
 
-def read_facts(name: str, text: str, factions: Iterable[str]) -> list[Found]:
+def read_facts(
+    name: str, text: str, factions: Iterable[str], known: Collection[str] = ()
+) -> list[Found]:
     """What the words right beside a place's name say, in three set shapes only:
     - "Bryn Shander, ruled by the Council of Speakers" or "Luskan … held by the Arcane
       Brotherhood": control, when what follows the phrase is one of `factions` (names, matched
@@ -115,7 +150,7 @@ def read_facts(name: str, text: str, factions: Iterable[str]) -> list[Found]:
       `WORD_FACTS` in the words just before "of";
     - "Icewind Dale, a frozen land": the same word right after the comma and its article.
     Anything else says nothing, a phrase further on in the sentence included. One fact per layer,
-    the first found."""
+    the first found. `known`: the campaign's entry names, never read as a named culture."""
     around = _sentence_of(name, text)
     if around is None:
         return []
@@ -147,6 +182,9 @@ def read_facts(name: str, text: str, factions: Iterable[str]) -> list[Found]:
         if len(ahead) >= 2 and ahead[0] in _ARTICLES and ahead[1] in WORD_FACTS:
             layer, value = WORD_FACTS[ahead[1]]
             out.setdefault(layer, Found(layer, value))
+    # a culture and who lives there: their own set phrases (#4257, `place_peoples`)
+    for p in place_peoples.read(name, text, known):
+        out.setdefault(p.layer, Found(p.layer, p.value, p.how, p.part, p.culture))
     return [out[k] for k in LAYERS if k in out]
 
 
@@ -166,6 +204,7 @@ class Fact(NamedTuple):
     status: str
     source: str
     table_knows: bool
+    relation_id: str = ""  # a condition on a known `route_to` (#4258); `place_id` is then ''
 
 
 class Held(NamedTuple):
@@ -188,8 +227,8 @@ def read_up(
     a demiplane's weather is not the Material Plane's). A loop in the data can't hang it. None:
     nothing on the way up."""
     mine = tuple(f for f in own.get(place_id, ()) if f.layer == layer)
-    if mine:
-        return Held(mine)
+    if mine or layer not in UP_TREE:  # (culture and who lives there: the place's own only)
+        return Held(mine) if mine else None
     seen = {place_id}
     step = [place_id]
     while step:
@@ -227,7 +266,7 @@ def meet(layer: str, old_source: str, old_status: str, new_source: str, changed:
         return NOTE  # (the DM's own row stands against everything but the DM)
     if layer in CORRECTED:
         return CORRECT if RANK[new_source] > RANK[old_source] or new_source == FROM_DM else NOTE
-    if changed:  # (no reader says words of change yet: slice 2's phrases never do)
+    if changed:  # (words of change: the store passes them only for a layer in HISTORY, #4258)
         return CLOSE
     return CORRECT if RANK[new_source] > RANK[old_source] or new_source == FROM_DM else NOTE
 
@@ -237,12 +276,13 @@ def for_players(facts: Iterable[Fact], known: Collection[str]) -> list[Fact]:
     `map_fact_store.facts_for` and the website's player view (#4287) can never disagree): a row is
     shown only when the DM has confirmed it and marked it as known to the table, the place is an
     entry this viewer knows, and for a ruler, so is the group (`known`: the entries the gate shows
-    this viewer). A value DMbot read from the DM's notes is the DM's until the DM confirms it."""
+    this viewer; for a route's condition on a connection, the connections it shows, #4258). A value
+    DMbot read from the DM's notes is the DM's until the DM confirms it."""
     return [
         f
         for f in facts
         if f.table_knows
         and f.status == CONFIRMED
-        and f.place_id in known
+        and (f.relation_id in known if f.relation_id else f.place_id in known)
         and (f.layer != CONTROL or f.value in known)
     ]

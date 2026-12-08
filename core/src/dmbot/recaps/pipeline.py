@@ -282,6 +282,18 @@ Load = Callable[[int, str, Job], Awaitable["Inputs | None"]]
 Consenting = Callable[[], Awaitable[Collection[int]]]
 # (server, campaign, job, names in the beats) -> the confirmed story memory around them (#2254)
 Story = Callable[[int, str, Job, Sequence[str]], Awaitable[Sequence[sg.Memory]]]
+# The lines of background about the places a session visited, as the table knows them (#4721,
+# `DMBOT_RECAP_COLOUR`): given the place names the beats say, one line each, or none.
+Colour = Callable[[int, str, Job, Sequence[str]], Awaitable[Sequence[str]]]
+# Each colour line is marked, in the same block as the people lines the writer explains names with,
+# so it reads as background and never as an event or as something said at the table.
+COLOUR_MARK = "Background about the place, not an event and never said by anyone: "
+# This session's partial reveals as sentences ("Okthandom learned something about Vane."), who
+# learned something and never what (#4737, `DMBOT_RECAP_REVEALS`), or none.
+Reveals = Callable[[int, str, Job], Awaitable[Sequence[str]]]
+# Each one is marked in the sheet: the one kind of line there the writer must cite, once, in these
+# words, and the checks read it back (`rd.reveal_problems`).
+REVEAL_MARK = rd.REVEAL_MARK
 Notify = Callable[[int, str, Job], Awaitable[None]]  # (server, campaign, job): ready or failed
 
 
@@ -369,12 +381,22 @@ class RecapWorker:
         structured_split: bool = False,
         structured_beats: bool = False,
         final_read: bool = False,
+        cache_front: bool = False,
         stored_split: Callable[[int, str, int], Awaitable[sp.Split | None]] | None = None,
+        on_split: Callable[[int, str, int, sp.Split], Awaitable[None]] | None = None,
+        colour: Colour | None = None,
+        reveals: Reveals | None = None,
     ) -> None:
         # Two models write the prose (#2074): `creative` writes it as plain text, `formatting`
         # cuts it into the schema's sections without changing a word. With either missing, the one
         # structured call of before writes and shapes it at once (tests and small tools).
         self._story = story
+        # What the table knows of the places visited, as background (#4721). None when the switch
+        # is off: the writer's input is then exactly what it was.
+        self._colour = colour
+        # This session's partial reveals, cited as non-specific sentences (#4737). None when the
+        # switch is off: the writer's input is then exactly what it was.
+        self._reveals = reveals
         # What the writer reads (#2590): the beat sheet, or the cleaned transcript with PlotBot's
         # guide. A recap that is too long for the writer's model falls back to the beats, once,
         # remembered here for the job until it ends.
@@ -384,9 +406,14 @@ class RecapWorker:
         # The split kept once for the session (#3298, `recaps.session_split`): when the story
         # reader has made it, the recap uses it and the AI is not asked again.
         self._stored_split = stored_split
+        # Told when a session's split is made, so the counts of names said can leave out the
+        # lines read aloud as last time's recap (#3172 item d). Its own failure never reaches the
+        # recap.
+        self._on_split = on_split
         self._structured_beats = structured_beats
         # The final read (#2952): off for a tool or test that does not pass it; the bot turns it on.
         self._final_read_on = final_read
+        self._cache_front = cache_front  # the writer's message front is remembered (#4054)
         self._beats_instead: set[tuple[int, str, int]] = set()
         self._heard: dict[tuple[int, str, int], str] = {}  # the transcript the writer was shown
         # the sheet, threads and earlier recaps the writer was shown (#2954): the checks read them
@@ -617,6 +644,7 @@ class RecapWorker:
         stage: str = "",
         soft: bool = False,
         free: bool = False,
+        front: str = "",
     ) -> Reply | None:
         """One AI call, counted before it is made. None if it failed (the job is then waiting or
         failed already: the caller returns). `soft`: a call of the critics loop (#2255), whose
@@ -632,10 +660,15 @@ class RecapWorker:
         calls, spent = now.calls + (0 if free else 1), now.spent + 1
         await self._store.update(gid, cid, job.session_at, calls=calls, spent=spent)
         try:
+            # `front` (#4054): the part of the message that is the same on every call of the writer,
+            # sent as a cached leading block; `text` is what follows it. Passed only when used.
+            extra: dict[str, Any] = {"cache_prefix": front} if front else {}
             if schema is None:
-                reply = await client.complete(system, text, max_tokens=max_tokens)
+                reply = await client.complete(system, text, max_tokens=max_tokens, **extra)
             else:  # structured outputs (#2039): the answer is JSON of this shape
-                reply = await client.complete(system, text, max_tokens=max_tokens, schema=schema)
+                reply = await client.complete(
+                    system, text, max_tokens=max_tokens, schema=schema, **extra
+                )
         except AIOutOfFunds:
             await self._fail(gid, cid, job, FUNDS)
             return None
@@ -834,6 +867,7 @@ class RecapWorker:
                     gid, cid, job.session_at, split=kept.to_json(), errors=0, next_at=0,
                     last_error="",
                 )  # fmt: skip
+                await self._split_made(gid, cid, job.session_at, kept)
                 return await self._store.get(gid, cid, job.session_at)
         earlier = inputs.earlier
         # (no earlier session: only a spoken recap the rule finds is marked, the same answer the
@@ -910,7 +944,17 @@ class RecapWorker:
         await self._store.update(
             gid, cid, job.session_at, split=split.to_json(), errors=0, next_at=0, last_error=""
         )
+        await self._split_made(gid, cid, job.session_at, split)
         return await self._store.get(gid, cid, job.session_at)
+
+    async def _split_made(self, gid: int, cid: str, session_at: int, split: sp.Split) -> None:
+        """Tell the one who asked (`on_split`), never letting its failure touch the recap."""
+        if self._on_split is None:
+            return
+        try:
+            await self._on_split(gid, cid, session_at, split)
+        except Exception as exc:  # the type only
+            log.warning("Recap: the split's follow-up failed (%s)", type(exc).__name__)
 
     async def _check_beats(
         self, gid: int, cid: str, job: Job, inputs: Inputs, consenting: Consenting
@@ -1194,6 +1238,50 @@ class RecapWorker:
     async def _read_sheet(
         self, gid: int, cid: str, job: Job, inputs: Inputs, shown: Sequence[bt.Beat]
     ) -> tuple[str, ...]:
+        """The who-and-what lines, then (with the switch on) one line of background for each place
+        the beats visited (#4721). The colour is only what the players know, and given as
+        background to explain a place with, never as something that happened; a failure costs the
+        colour, never the recap."""
+        sheet = await self._read_people_sheet(gid, cid, job, inputs, shown)
+        # The reveal sentences keep their room: the people's lines give way, and the reveals sit
+        # before the colour so a later cut never takes one (a recap must cite each, #4737).
+        cited = await self._reveal_lines(gid, cid, job)
+        colour: list[str] = []
+        places = sorted({b.where for b in shown if b.where})
+        if self._colour is not None and places:
+            try:
+                colour = [COLOUR_MARK + str(x) for x in await self._colour(gid, cid, job, places)]
+            except Exception as exc:  # optional context: the type, never the text
+                # (read once for the job, so a failure here is no colour for its retries)
+                log.warning("Recap: couldn't read the places' colour (%s)", type(exc).__name__)
+        if not colour and not cited:
+            return sheet
+        # The writer is given `SHEET_LINES` at most: the reveals and the colour keep their room and
+        # the people's lines give way (counts only in the log)
+        room = max(0, rd.SHEET_LINES - len(colour) - len(cited))
+        if len(sheet) > room:
+            log.info(
+                "Recap: %d sheet lines left out to make room for %d colour and %d reveal lines",
+                len(sheet) - room,
+                len(colour),
+                len(cited),
+            )
+        return (*sheet[:room], *cited, *colour)
+
+    async def _reveal_lines(self, gid: int, cid: str, job: Job) -> list[str]:
+        """The marked reveal sentences, or none (the switch off, or a failed read: costs the
+        sentences, never the recap)."""
+        if self._reveals is None:
+            return []
+        try:
+            return [REVEAL_MARK + str(x) for x in await self._reveals(gid, cid, job)]
+        except Exception as exc:  # the type, never the text
+            log.warning("Recap: couldn't read the partial reveals (%s)", type(exc).__name__)
+            return []
+
+    async def _read_people_sheet(
+        self, gid: int, cid: str, job: Job, inputs: Inputs, shown: Sequence[bt.Beat]
+    ) -> tuple[str, ...]:
         """The players' view of story memory around the beats' names (kind, role and the
         connections the players know), with no note of the DM's, nothing secret, and nothing the
         players have not been shown. Empty when there is no story memory to read or it fails: the
@@ -1276,10 +1364,12 @@ class RecapWorker:
             self._heard[key] = heard  # the fact check reads the same lines
         else:
             self._heard.pop(key, None)
+        front, tail = message, ""  # what every writer call of this recap shares, then what differs
         if job.problems:
-            message += rd.prose_retry(
+            tail = rd.prose_retry(
                 job.problems, self._rejected_prose.get(key), length, plain=self._two
             )
+        message = front + tail
         stage = self._draft_stage
         kept = self._written.pop(key, None) if self._two else None  # the writer's text, kept
         raw: Reply | None = None
@@ -1298,10 +1388,11 @@ class RecapWorker:
                     corrections=inputs.corrections,
                     musts=inputs.musts,
                 ),
-                message,
+                tail if self._cache_front else message,
                 more_room(rd.write_room(length) if self._two else length.max_tokens, job.attempt),
                 schema=None if self._two else rd.prose_schema(),
                 stage=stage if self._two else "",
+                front=front if self._cache_front else "",
             )
             if raw is None:
                 return await self._store.get(gid, cid, job.session_at)
@@ -2236,7 +2327,9 @@ class RecapWorker:
             who_and_what=given.who_and_what,
             threads=given.threads,
             story=given.story,
-        ) + rd.prose_retry(cr.writer_notes(loop.pending), prose, length, plain=self._two)
+        )
+        tail = rd.prose_retry(cr.writer_notes(loop.pending), prose, length, plain=self._two)
+        front, message = message, message + tail  # the front is the writer's, word for word
         attempt = 1  # the careful writer's room, as for a retry
         kept = self._written.pop(key, None)  # the writer's text, if only the formatter failed
         raw = None if kept is not None else await self._call(
@@ -2246,12 +2339,13 @@ class RecapWorker:
                 inputs.setting, length, plain=self._two, style=inputs.style,
                 notes=inputs.notes, corrections=inputs.corrections, musts=inputs.musts,
             ),
-            message,
+            tail if self._cache_front else message,
             more_room(rd.write_room(length) if self._two else length.max_tokens, attempt),
             schema=None if self._two else rd.prose_schema(),
             stage="revise",
             soft=True,
             free=loop.waits > 0,  # a try of a recap that waits has its own budget (#2370)
+            front=front if self._cache_front else "",
         )  # fmt: skip
         if raw is None and kept is None:
             return await self._store.get(gid, cid, job.session_at)

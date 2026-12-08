@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import secrets
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from dmbot.pictures.bucket import BucketError
@@ -42,8 +42,14 @@ class Context:
     line_id: int | None
     message_id: int
     description: str
-    consent_version: int
-    right_granted_at: int
+    # The poster's own yes to their table using pictures from the chat. None for a picture that
+    # did not come from the chat (`message_id` 0: a map the person sent themselves, #4372): there
+    # is no such yes, and none is made up.
+    consent_version: int | None = None
+    right_granted_at: int | None = None
+    # A picture from a DM's uploaded file (#4003 slice c): for the campaign's DMs alone, and kept
+    # only when it fits without removing the table's own pictures (`make_room` False).
+    dm_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,12 +88,16 @@ class PictureKeeper:
             except BucketError as exc:
                 log.warning("Pictures: couldn't delete a file (%s)", exc)
 
-    async def discard(self, guild_id: int, campaign_id: str, picture: Picture) -> None:
+    async def discard(
+        self, guild_id: int, campaign_id: str, picture: Picture, *, unless_map: bool = False
+    ) -> bool:
         """Take back a picture just kept (its poster stopped, or deleted the message, while it was
-        being stored): the row keeps its link so the link says it was removed, the files go."""
-        gone = await self._store.delete(guild_id, campaign_id, picture.id)
+        being stored): the row keeps its link so the link says it was removed, the files go. True
+        when it went. `unless_map`: leave it when it has become a map meanwhile (#4344)."""
+        gone = await self._store.delete(guild_id, campaign_id, picture.id, unless_map=unless_map)
         if gone is not None:
             await self._delete(gone.object_key, gone.preview_key)
+        return gone is not None
 
     async def forget_message(self, guild_id: int, message_id: int) -> int:
         """The poster deleted the Discord message a picture was in: the kept picture goes too,
@@ -99,6 +109,10 @@ class PictureKeeper:
         return taken
 
     async def keep(self, ctx: Context, data: bytes) -> Result:
+        if (ctx.consent_version is None) != (ctx.right_granted_at is None):
+            raise ValueError("a picture's consent version and date go together")
+        if ctx.consent_version is None and ctx.message_id != 0:
+            raise ValueError("a picture from the chat needs the poster's yes")
         try:
             ready = await self._prepare(data)
         except Refused as exc:
@@ -106,6 +120,9 @@ class PictureKeeper:
             return Result(None, why_not="refused")
         known = await self._store.find(ctx.guild_id, ctx.campaign_id, ready.sha256)
         if known is not None:
+            if known.dm_only and not ctx.dm_only:  # (posted at the table: the table's now)
+                await self._store.share_with_table(ctx.guild_id, ctx.campaign_id, known.id)
+                known = replace(known, dm_only=False)
             return Result(known)
         key, preview_key = new_keys(ready.ext)
         try:
@@ -131,6 +148,8 @@ class PictureKeeper:
             size_bytes=len(ready.data),
             preview_bytes=len(ready.preview),
             storage_mb=self._storage_mb,
+            dm_only=ctx.dm_only,
+            make_room=not ctx.dm_only,
         )
         if added.picture is None or not added.new:
             # It did not fit, or the same file was kept at the same moment: the new files are not

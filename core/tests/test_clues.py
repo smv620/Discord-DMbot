@@ -59,6 +59,11 @@ class Clues(ConfirmedMemoryTest):
         await super().asyncSetUp()
         self.claims = ClaimStore(self.memory)
         self.store = ContinuityStore(self.memory)
+        # (the players' audience is the party's view, #4537 slice 5a: a party of one, made first,
+        # so every entry shown to the table after it is written as known to it)
+        await self.add(
+            "Pcwyn Testhand", type="character", role="player_character", played_by=900_001
+        )
         self.secret = await self.add("The baron's secret", type="clue")
         self.cerric = await self.add("Cerric", type="character")
         self.kesh = await self.add("Kesh", type="character")
@@ -69,7 +74,9 @@ class Clues(ConfirmedMemoryTest):
             await self.memory.add_knower(
                 GUILD_A, self.c, self.secret, person, source=DM_SOURCE, from_session_at=EARLIER
             )  # (dated, so the story has a session to count)
-        await self.memory.set_audience_limited(GUILD_A, self.c, self.secret, True, source=DM_SOURCE)
+        await self.memory.set_audience_limited(
+            GUILD_A, self.c, self.secret, True, source=DM_SOURCE, dm_chose_secret=True
+        )
 
     async def claim(self, *found: Extracted) -> None:
         await self.claims.propose(
@@ -95,21 +102,21 @@ class Clues(ConfirmedMemoryTest):
     async def test_the_switch_needs_a_person_first_and_only_the_dm_and_only_a_clue(self) -> None:
         with self.assertRaises(MemoryRuleError) as nobody:
             await self.memory.set_audience_limited(
-                GUILD_A, self.c, self.secret, True, source=DM_SOURCE
+                GUILD_A, self.c, self.secret, True, source=DM_SOURCE, dm_chose_secret=True
             )
         self.assertEqual(str(nobody.exception), NEEDS_SOMEONE)
         await self.memory.add_knower(GUILD_A, self.c, self.secret, self.cerric, source=DM_SOURCE)
         with self.assertRaises(MemoryRuleError):
             await self.memory.set_audience_limited(
-                GUILD_A, self.c, self.secret, True, source="extractor"
+                GUILD_A, self.c, self.secret, True, source="extractor", dm_chose_secret=True
             )
         with self.assertRaises(MemoryRuleError) as not_a_clue:
             await self.memory.set_audience_limited(
-                GUILD_A, self.c, self.sword, True, source=DM_SOURCE
+                GUILD_A, self.c, self.sword, True, source=DM_SOURCE, dm_chose_secret=True
             )
         self.assertEqual(str(not_a_clue.exception), ONLY_CLUES)
         written = await self.memory.set_audience_limited(
-            GUILD_A, self.c, self.secret, True, source=DM_SOURCE
+            GUILD_A, self.c, self.secret, True, source=DM_SOURCE, dm_chose_secret=True
         )
         self.assertTrue(written.value.audience_limited)
 
@@ -129,19 +136,19 @@ class Clues(ConfirmedMemoryTest):
         await self.limit(self.cerric, self.kesh)
         self.assertEqual(await self.audience(), ["Cerric", "Kesh"])
         first = await self.memory.remove_knower(
-            GUILD_A, self.c, self.secret, self.kesh, source=DM_SOURCE
+            GUILD_A, self.c, self.secret, self.kesh, source=DM_SOURCE, dm_chose_secret=True
         )
         self.assertEqual(first.value[1], False)
         self.assertEqual(await self.audience(), ["Cerric"])
         last = await self.memory.remove_knower(
-            GUILD_A, self.c, self.secret, self.cerric, source=DM_SOURCE
+            GUILD_A, self.c, self.secret, self.cerric, source=DM_SOURCE, dm_chose_secret=True
         )
         clue, turned_off = last.value
         self.assertEqual((clue.audience_limited, turned_off), (False, True))
         self.assertEqual(await self.audience(), [])
         with self.assertRaises(MemoryRuleError):  # not on the list any more
             await self.memory.remove_knower(
-                GUILD_A, self.c, self.secret, self.cerric, source=DM_SOURCE
+                GUILD_A, self.c, self.secret, self.cerric, source=DM_SOURCE, dm_chose_secret=True
             )
 
     async def test_a_clue_made_another_kind_loses_its_switch(self) -> None:
@@ -203,7 +210,9 @@ class Clues(ConfirmedMemoryTest):
         (fact,) = await self.memory.relations(
             GUILD_A, self.c, entity_id=self.cerric, confirmed_only=True
         )
-        await self.memory.update_relation(GUILD_A, self.c, fact.id, source=DM_SOURCE, secret=True)
+        await self.memory.update_relation(
+            GUILD_A, self.c, fact.id, source=DM_SOURCE, secret=True, dm_chose_secret=True
+        )
         await self.claim(said("Cerric", "told", "The baron's secret"))
         self.assertEqual((await self.check()).conflicts, ())
 
@@ -276,16 +285,21 @@ class Clues(ConfirmedMemoryTest):
 
         lookup = CampaignLookup.build(data)
         connections = await self.memory.relations(GUILD_A, self.c, entity_id=self.secret)
-        dm = name_card.card_text(lookup, self.secret, connections, secrets=True)
+        dm = name_card.card_text(lookup, self.secret, connections, secrets=True, table=frozenset())
         assert dm is not None
         self.assertIn("🔒 **Only some people know this:** Cerric, Kesh", dm)
         self.assertIsNone(name_card.card_text(lookup, self.secret, connections, secrets=False))
 
-    async def view(self, secrets: bool) -> Any:
+    async def view(self, secrets: bool, also: frozenset[str] = frozenset()) -> Any:
         from dmbot.memory.lookup import CampaignLookup
 
+        # (a manager who isn't a DM and plays no one holds the common knowledge, from the gate;
+        # `also`: what a player's own character knows besides, #4802)
+        seen = (
+            None if secrets else await self.memory.entries_seen_by(GUILD_A, self.c, 987_654) | also
+        )
         return CampaignLookup.build(await self.memory.lookup_data(GUILD_A, self.c)).for_viewer(
-            secrets
+            secrets, seen
         )
 
     async def test_a_manager_who_is_not_a_dm_finds_the_clue_nowhere(self) -> None:
@@ -313,8 +327,16 @@ class Clues(ConfirmedMemoryTest):
     async def test_a_knowers_card_does_not_mention_a_limited_clue_to_a_non_dm(self) -> None:
         await self.limit(self.cerric)
         connections = await self.memory.relations(GUILD_A, self.c, entity_id=self.cerric)
-        other = name_card.card_text(await self.view(False), self.cerric, connections, secrets=False)
-        dm = name_card.card_text(await self.view(True), self.cerric, connections, secrets=True)
+        other = name_card.card_text(
+            await self.view(False, frozenset({self.cerric})),  # (a player who knows Cerric)
+            self.cerric,
+            connections,
+            secrets=False,
+            seen={self.cerric},
+        )
+        dm = name_card.card_text(
+            await self.view(True), self.cerric, connections, secrets=True, table=frozenset()
+        )
         assert other is not None and dm is not None
         self.assertNotIn("baron", other)
         self.assertIn("baron", dm)
@@ -323,6 +345,7 @@ class Clues(ConfirmedMemoryTest):
             self.secret,
             await self.memory.relations(GUILD_A, self.c, entity_id=self.secret),
             secrets=True,
+            table=frozenset(),  # (a clue only some people know: the table doesn't hold it)
         )
         assert clue_card is not None
         self.assertNotIn("Secret:", clue_card)  # its own name is the title, not a second line

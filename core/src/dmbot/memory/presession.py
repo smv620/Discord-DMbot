@@ -15,9 +15,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from dmbot.memory.claims import ClaimStore
+from dmbot.memory.entity_words import in_sentence
 from dmbot.memory.models import GOING
 from dmbot.memory.recall import DM_SCREEN, FACT, RecallService
 from dmbot.memory.store import MemoryStore
@@ -37,6 +38,10 @@ QUIET_NAMES = 3  # thread names on the quiet-threads line, then "+N more"
 DUE_PREFIX = "🤝 Due soon: "
 MORE_DUE = "🤝 +"
 DUE_LINES = 2  # promises the DM marked Due soon that get a line, then "+N more" (#1680)
+# Time limits (quests slice 4, §8.4): ⏰, Supervisor's ruling (⏳ stays "gone quiet"); the nearest
+# dated ones first, then the ones in words only, as a reminder
+LIMITS_PREFIX = "⏰ Time limits: "
+LIMIT_NAMES = 3
 CONDITION_LINES = 3
 RECALL_BUDGET = 1500  # characters one recall may hold
 # What a condition reads as. Only the ones worth remembering: "alive" and "intact" are the
@@ -96,6 +101,7 @@ class Facts:
     waiting: int = 0
     quiet_threads: Sequence[str] = ()  # names of the threads gone quiet, longest quiet first
     due_soon: Sequence[Due] = ()  # promises marked Due soon, longest quiet first
+    time_limits: Sequence[str] = ()  # "<thread>: 1 day left (due Day 12)", nearest first
 
 
 def _clip(text: str, limit: int = LINE_CHARS) -> str:
@@ -121,6 +127,12 @@ def _due_line(d: Due) -> str:
     return _clip(f"{DUE_PREFIX}{core}{note}")
 
 
+def _capital(text: str) -> str:
+    """A line that starts with a described entry ("the gemstone mine is in Bryn Shander", #5179)
+    starts with a capital, as a sentence does; the rest is never re-cased."""
+    return text[:1].upper() + text[1:]
+
+
 def compose(facts: Facts) -> Note | None:
     """The note, or None when there is nothing to say. Newest first: the last recap, what is
     open about the names heard last time, what was lost or ended, then what waits to be checked.
@@ -131,11 +143,11 @@ def compose(facts: Facts) -> Note | None:
         day = f" (story day {facts.recap_day})" if facts.recap_day else ""
         lines.append(_clip(f"Last recap: *{_plain(facts.recap_title)}*{day}"))
     for sentence in list(facts.open_facts)[:FACT_LINES]:
-        lines.append(_clip(f"• {_plain(sentence)}"))
+        lines.append(_clip(f"• {_capital(_plain(sentence))}"))
     for name, condition in list(facts.conditions)[:CONDITION_LINES]:
         words = CONDITION_WORDS.get(condition)
         if words:
-            lines.append(_clip(f"• {_plain(name)} {words}"))
+            lines.append(_clip(f"• {_capital(_plain(name))} {words}"))
     if facts.waiting > 0:
         said = (
             "1 thing someone said is"
@@ -154,6 +166,11 @@ def compose(facts: Facts) -> Note | None:
     if due_lines and len(facts.due_soon) > DUE_LINES:
         due_lines.append(f"🤝 +{len(facts.due_soon) - DUE_LINES} more promises due soon")
     lines.extend(due_lines)  # in-game content: the DM screen only (#1680)
+    if facts.time_limits:  # (slice 4; in-game content: the DM screen only, as Due soon)
+        shown = [_plain(n) for n in facts.time_limits[:LIMIT_NAMES]]
+        more = len(facts.time_limits) - len(shown)
+        tail = f" (+{more} more)" if more > 0 else ""
+        lines.append(_clip(f"{LIMITS_PREFIX}{'; '.join(shown)}{tail}"))
     lines = lines[:MAX_LINES]
     if not lines:
         return None
@@ -190,11 +207,13 @@ class PreSession:
         recall: RecallService,
         claims: ClaimStore,
         recaps: RecapBridge | None = None,
+        clocks: Any = None,
     ) -> None:
         self._memory = memory
         self._recall = recall
         self._claims = claims
         self._recaps = recaps
+        self._clocks = clocks  # (a `timebot.store.ClockStore`: time limits are counted on it)
 
     async def note(
         self,
@@ -232,7 +251,7 @@ class PreSession:
             last = await cur.fetchone()
             since = int(last["at"]) if last and last["at"] is not None else 0
             cur = await scope.conn.execute(
-                "SELECT e.name, s.condition FROM memory_states s"
+                "SELECT e.name, e.described, s.condition FROM memory_states s"
                 " JOIN memory_entities e ON e.guild_id = s.guild_id"
                 "   AND e.campaign_id = s.campaign_id AND e.id = s.entity_id"
                 " WHERE s.guild_id = %s AND s.campaign_id = %s AND s.closed_at IS NULL"
@@ -240,7 +259,11 @@ class PreSession:
                 " ORDER BY s.created_at DESC, s.id LIMIT %s",
                 (*scope.ids, list(CONDITION_WORDS), since, CONDITION_LINES),
             )
-            conditions = [(str(r["name"]), str(r["condition"])) for r in await cur.fetchall()]
+            # (a thing or a place with no name reads as the story said it, #5179)
+            conditions = [
+                (in_sentence(str(r["name"]), r["described"]), str(r["condition"]))
+                for r in await cur.fetchall()
+            ]
             # A cheap look first: only a thread has one of these states, so a campaign with none
             # (most of them) skips the full threads read and costs this note a millisecond.
             cur = await scope.conn.execute(
@@ -270,6 +293,7 @@ class PreSession:
         # the line, never the note.
         quiet: list[str] = []
         due: list[Due] = []
+        limits: list[str] = []
         if has_threads:
             try:
                 every = await self._memory.threads(
@@ -298,6 +322,51 @@ class PreSession:
                     )
                     for t in soon
                 ]
+                limits = await self._time_limits(guild_id, campaign_id, every)
             except Exception:
                 log.warning("Couldn't read the threads for the pre-session note", exc_info=True)
-        return compose(Facts(title, day, sentences, conditions, waiting, quiet, due))
+        return compose(Facts(title, day, sentences, conditions, waiting, quiet, due, limits))
+
+    async def _time_limits(
+        self, guild_id: int, campaign_id: str, every: Sequence[Any]
+    ) -> list[str]:
+        """The live threads' running time limits (slice 4, §8.4): "<thread>: 1 day left (due Day
+        12)" for a dated one, nearest first, then "<thread>: <its words>" for one in words only.
+        Counted on the clock's group furthest ahead; with no clock, words only."""
+        from dmbot.memory import thread_parts as tp
+        from dmbot.memory import time_limits as tl
+        from dmbot.memory.gate import Viewer
+        from dmbot.timebot.calendar import Calendar
+
+        live = {
+            t.thread.id: t.thread.name
+            for t in every
+            if t.state and t.state.condition in LIVE_STATES
+        }
+        if not live:
+            return []
+        parts = await self._memory.parts_of_threads(
+            guild_id, campaign_id, list(live), Viewer.the_dm()
+        )
+        # (kept ones only: a read DMbot suggested is never shown as the DM's own)
+        limits = [
+            p
+            for p in parts
+            if p.kind == tp.TIME_LIMIT and p.state == "running" and p.status == "confirmed"
+        ]
+        if not limits:
+            return []
+        clock = await tl.clock_now(self._clocks, guild_id, campaign_id)
+        now, calendar = clock if clock is not None else (None, Calendar())
+        dated = sorted(
+            (p for p in limits if p.due_minute is not None and now is not None),
+            key=lambda p: (p.due_minute or 0, live[p.thread_id]),
+        )
+        worded = sorted(
+            (p for p in limits if p not in dated), key=lambda p: (live[p.thread_id], p.words)
+        )
+        out = [
+            f"{live[p.thread_id]}: {tl.left_said(p.due_minute or 0, now or 0, calendar)}"
+            for p in dated
+        ]
+        return out + [f"{live[p.thread_id]}: {p.words}" for p in worded]

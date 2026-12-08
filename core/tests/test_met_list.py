@@ -146,6 +146,21 @@ class TheList(NamesTest):
         self.assertEqual(await self.ranks(done.value.id), [(0, importance_rank.MET_IN_PLAY)])
         self.assertEqual(await self.listed(), [])
 
+    async def test_the_note_is_marked_as_said_at_the_table_by_its_speakers(self) -> None:
+        """#5333: the note's words are the table's, so the poster can hold them to consent."""
+        done = await self.name(await self.keep("barbarians", 2, (DM, PLAYER)), "The Red Axes")
+        async with self.db.guild(GUILD) as conn:
+            cur = await conn.execute(
+                "SELECT description_from, description_speakers FROM memory_entities WHERE id = %s",
+                (done.value.id,),
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        self.assertEqual(
+            (row["description_from"], row["description_speakers"]),
+            ("session", sorted((DM, PLAYER))),
+        )
+
     async def test_one_being_becomes_a_character(self) -> None:
         done = await self.name(await self.keep("a wolf", 1), "Greyfang")
         self.assertEqual((done.value.type, done.value.role), ("character", "npc"))

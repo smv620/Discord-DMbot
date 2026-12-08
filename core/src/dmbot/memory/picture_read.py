@@ -26,6 +26,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 from dmbot.memory import background as bg
+from dmbot.memory import trace_note
+from dmbot.memory.models import name_key
 from dmbot.memory.picture_names import Corrected, Known, Matched, ToCheck, check, written_in
 
 MAX_PICTURES = 200  # pictures read from one upload; past it, the first ones in page order
@@ -37,12 +39,14 @@ class PictureText:
     """One picture's words as the vision read gave them. `page`: the PDF page (1-based);
     `picture_id`: the kept picture's opaque id for the DM's link ("" when not kept; never a path or
     an address); `text`: its words, a table row by row, a map's labels one per line; `where`: "map",
-    "table", "handout", or "" when the read can't say."""
+    "table", "handout", or "" when the read can't say; `shows`: one plain sentence of what it shows,
+    for the DM's link (#4003 slice b), never read for names."""
 
     page: int
     picture_id: str
     text: str
     where: str = ""
+    shows: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,11 +100,15 @@ def sort(
         if isinstance(verdict, Matched):
             # (the name only: nothing else a picture read gave is checked)
             out.kept.append(replace(f, name=verdict.name, also=(), secret=(), quote="", about=""))
+            if name_key(verdict.name) != name_key(f.name):
+                trace_note.note(f.name, trace_note.FOLDED, verdict.name)
         elif isinstance(verdict, Corrected):
             out.corrected[verdict.how] += 1
+            trace_note.note(f.name, trace_note.PICTURE_CORRECTED, verdict.name)
         else:
             page, picture_id = _where_from(f.name, pictures)
             out.held.append(Held(f, verdict, page, picture_id))
+            trace_note.note(f.name, trace_note.PICTURE_HELD)
     return out
 
 

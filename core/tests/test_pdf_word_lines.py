@@ -93,26 +93,109 @@ WORDS = sum(len(line.split()) for lines in TOWN for line in lines)
 
 
 class WordByWord(unittest.TestCase):
-    def test_the_plain_reading_comes_apart(self) -> None:
+    def test_the_plain_reading_comes_apart_or_pypdf_has_mended_it(self) -> None:
         from pypdf import PdfReader
 
         raw = _pdf([word_by_word(TOWN)])
         plain = PdfReader(io.BytesIO(raw)).pages[0].extract_text()
-        self.assertNotIn("Bryn Shander", plain)  # (what the owner saw: why this test exists)
+        if nd.words_come_apart(plain):
+            # (what the owner saw with older pypdf, and why this reader exists: one word a line)
+            self.assertNotIn("Bryn Shander", plain)
+        else:
+            # pypdf 7.2 reads such a page in lines itself (#5344): the reader has nothing to mend
+            self.assertIn("On day 1 Bryn Shander was the biggest of the Ten Towns", plain)
 
     def test_read_as_lines_and_paragraphs(self) -> None:
         text = nd._pdf_text(_pdf([word_by_word(TOWN)]))
         self.assertIn("On day 1 Bryn Shander was the biggest of the Ten Towns", text)
         self.assertIn("Tolly Brightwater", text)
         lines = [line for line in text.split("\n") if line.strip()]
-        self.assertEqual(len(lines), 2 * 24)  # (one line of text for each line drawn)
+        self.assertEqual(len(lines), 24)  # (each paragraph's two lines joined into one, #4307)
+        self.assertIn("sat high above the frozen road", text)
         self.assertEqual(len(text.split()), WORDS)
         self.assertNotIn("   ", text)  # (no wide gaps left between words)
-        self.assertGreaterEqual(text.count("\n\n"), 12)  # (the paragraphs stay apart)
+        # (the paragraphs stay apart: each line is one paragraph, whether or not the reading puts
+        # a blank line between them: older pypdf's layout reading does, 7.2's plain one does not)
+        self.assertTrue(all(line.startswith(("On day", "Tolly")) for line in lines))
 
     def test_the_page_count_and_picture_pages_are_kept(self) -> None:
         got = nd._pdf_text(_pdf([word_by_word(TOWN), word_by_word(TOWN)]))
         self.assertEqual((got.pages, got.picture_pages), (2, 0))
+
+
+class Reflow(unittest.TestCase):
+    """#4307: a paragraph wrapped at the page's edge is one paragraph again, for the lore reader,
+    whose paragraphs are lines; headings, list items and short lines stay where they are."""
+
+    def test_wrapped_lines_join_and_the_rest_stays(self) -> None:
+        page = "\n".join([
+            "Cerric Vanya'elen (Elf Wizard)",
+            "Cerric grew up in the forests near Lonelywood, where his older",
+            "sister taught him all of the old songs of the Caer-",
+            "Konig shrine. He speaks Elvish and Common.",
+            "",
+            "- a sword of the north",
+            "Bryn Shander",
+            "Bryn Shander is the biggest of the Ten Towns and sits on a hill",
+            "above the road.",
+        ])  # fmt: skip
+        self.assertEqual(
+            nd.reflow(page).split("\n"),
+            [
+                "Cerric Vanya'elen (Elf Wizard)",
+                "Cerric grew up in the forests near Lonelywood, where his older sister taught"
+                " him all of the old songs of the Caer-Konig shrine. He speaks Elvish and Common.",
+                "",
+                "- a sword of the north",
+                "Bryn Shander",
+                "Bryn Shander is the biggest of the Ten Towns and sits on a hill above the road.",
+            ],
+        )
+
+    def test_nothing_is_added_or_lost(self) -> None:
+        page = (
+            "one two three four five six seven eight nine ten eleven Caer-\n"
+            "Konig twelve thirteen fourteen fifteen sixteen seventeen -\n"
+            "eighteen nineteen.\nthirteen"
+        )
+        got = nd.reflow(page)
+        self.assertEqual("".join(got.split()), "".join(page.split()))
+        self.assertIn("Caer-Konig", got)
+        self.assertIn("seventeen - eighteen", got)  # (a dash is not a broken word)
+
+    def test_short_lines_stay_apart(self) -> None:
+        for page in (
+            "Bryn Shander\nTolly Brightwater\nCerric Vanya\nDuvessa Shane\nSephek Kaltro",
+            "Contents\nChapter one: the Ten Towns 4\nChapter two: the Spine 12\nIndex 40",
+            "",
+        ):
+            with self.subTest(page=page):
+                self.assertEqual(nd.reflow(page), page)
+
+    def test_lists_and_page_numbers_stay_apart(self) -> None:
+        cut = "The road north from Bryn Shander runs past the lakes and the old"
+        for after in ("a) the first way out of the dale", "— the other road", "12"):
+            with self.subTest(after=after):
+                self.assertEqual(nd.reflow(f"{cut}\n{after}"), f"{cut}\n{after}")
+
+
+class PlainReadingJoined(unittest.TestCase):
+    """#4307 itself: a page the plain reading reads well, one paragraph wrapped over three lines at
+    the page's edge, comes out of the PDF reader as one line (one paragraph for the lore reader)."""
+
+    def test_wrapped_paragraph_is_one_line(self) -> None:
+        lines = [
+            "Cerric Vanya grew up near Lonelywood where his older sister",
+            "taught him the old songs of the shrine and the lake roads to",
+            "Bryn Shander. He speaks Elvish and Common.",
+            "",
+            "Duvessa Shane is the speaker of Bryn Shander and its council.",
+        ]
+        content = "BT /F1 10 Tf 40 760 Td 14 TL " + " ".join(f"({t}) Tj T*" for t in lines) + " ET"
+        got = [line for line in nd._pdf_text(_pdf([content])).split("\n") if line.strip()]
+        self.assertEqual(len(got), 2)
+        self.assertIn("sister taught him", got[0])
+        self.assertIn("lake roads to Bryn Shander.", got[0])
 
 
 class ReadAsBefore(unittest.TestCase):
@@ -140,7 +223,14 @@ class ReadAsBefore(unittest.TestCase):
         from pypdf import PdfReader
 
         plain = PdfReader(io.BytesIO(raw)).pages[0].extract_text()
-        self.assertEqual(nd._pdf_text(raw), plain)
+        got = str(nd._pdf_text(raw))
+        # (every word kept, none added, and no wide gaps: the layout reading would leave them. With
+        # older pypdf the result is the plain reading itself; 7.2's plain reading already puts a
+        # row's two columns on one line, and joining its lines is the reflow's ordinary work)
+        self.assertEqual(sorted(got.split()), sorted(plain.split()))
+        self.assertNotIn("   ", got)
+        if nd.words_come_apart(plain):
+            self.assertEqual(got, plain)
 
     def test_a_short_list_of_names_reads_as_before(self) -> None:
         names = ["Mara", "Tolly", "Bram", "Ilse"]

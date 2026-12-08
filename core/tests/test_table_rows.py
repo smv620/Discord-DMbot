@@ -59,9 +59,11 @@ class TableRows(MemoryTest):
         secret = await self.add("Rook", status=CONFIRMED, hidden_from_players=True)
         npc = await self.add("Brisa", status=CONFIRMED, hidden_from_players=True)
         await self.memory.set_statement_knowers(
-            GUILD_A, self.c, ENTRY, secret, [first], source="dm"
+            GUILD_A, self.c, ENTRY, secret, [first], source="dm", dm_chose_secret=True
         )
-        await self.memory.set_statement_knowers(GUILD_A, self.c, ENTRY, npc, [npc], source="dm")
+        await self.memory.set_statement_knowers(
+            GUILD_A, self.c, ENTRY, npc, [npc], source="dm", dm_chose_secret=True
+        )
         await self.pc("Kesh", 1003)
         async with self.memory._read(GUILD_A, self.c, snapshot=True) as scope:
             kesh_sees = (await gate.visible_to(scope, Viewer.player([second]))).entries
@@ -118,7 +120,7 @@ class TableRows(MemoryTest):
         )
         link = str(made.value[0].id)
         await self.memory.set_statement_knowers(
-            GUILD_A, self.c, "connection", link, [], source="dm"
+            GUILD_A, self.c, "connection", link, [], source="dm", dm_chose_secret=True
         )
         data = await self.memory.lookup_data(GUILD_A, self.c)
         by_name = {e.name: e for e in data.entities}
@@ -144,10 +146,48 @@ class TableRows(MemoryTest):
         # a group that holds an entry is reach the quick answer does not follow: the full gate
         # answers instead (the lookup falls back)
         await self.memory.set_statement_knowers(
-            GUILD_A, self.c, ENTRY, ids["hidden"], [ids["faction"]], source="dm"
+            GUILD_A,
+            self.c,
+            ENTRY,
+            ids["hidden"],
+            [ids["faction"]],
+            source="dm",
+            dm_chose_secret=True,
         )
         async with self.memory._read(GUILD_A, self.c, snapshot=True) as scope:
             self.assertIsNone(await gate.party_entries(scope))
+
+    async def test_a_members_own_entry_needs_every_other_member(self) -> None:
+        # (#4911: the quick answer decides in its query; its hardest case is a member's own entry,
+        # which every member but that one must hold, each step checked against the full gate)
+        a = await self.pc("Tavin", 1001)
+        b = await self.pc("Mara", 1002)
+        c = await self.pc("Kesh", 1003)
+        pub = await self.add("The Pub", status=CONFIRMED)
+
+        async def both() -> tuple[frozenset[str], set[str]]:
+            async with self.memory._read(GUILD_A, self.c, snapshot=True) as scope:
+                quick = await gate.party_entries(scope)
+                full = gate.visible(Viewer.the_party(), await gate.load(scope))
+            assert quick is not None
+            return quick, {i for (k, i) in full.sureness if k == ENTRY}
+
+        async def knows(entry: str, who: list[str]) -> None:
+            await self.memory.set_statement_knowers(
+                GUILD_A, self.c, ENTRY, entry, who, source="dm", dm_chose_secret=True
+            )
+
+        for entry, who, seen in (
+            (a, [b, c], True),  # (every other member holds Tavin's own entry)
+            (a, [b], False),  # (Kesh doesn't)
+            (pub, [a, b], False),  # (no one's own entry: every member must hold it)
+            (pub, [a, b, c], True),
+        ):
+            with self.subTest(entry=entry, who=len(who)):
+                await knows(entry, who)
+                quick, full = await both()
+                self.assertEqual(quick, full)
+                self.assertEqual(entry in quick, seen)
 
     async def test_no_player_character_means_no_quick_answer(self) -> None:
         await self.entries()

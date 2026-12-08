@@ -211,7 +211,7 @@ class DeedProposals:
         await self.purge_stopped(guild_id, campaign_id, opted_in)
         async with self._store._read(guild_id, campaign_id) as scope:
             cur = await scope.conn.execute(
-                "SELECT doer, text, viewers, effect, session_started_at, kind"
+                "SELECT doer, text, viewers, effect, session_started_at, kind, speaker_ids"
                 " FROM memory_deed_proposals"
                 " WHERE guild_id = %s AND campaign_id = %s AND id = %s AND status = 'proposed'",
                 (*scope.ids, proposal_id),
@@ -259,6 +259,8 @@ class DeedProposals:
             written = await self._store.add_deed(
                 guild_id, campaign_id, doer_id, str(row["text"]), viewer_ids, str(row["effect"]),
                 source=source, from_session_at=row["session_started_at"], kind=str(row["kind"]),
+                # (its words were read from these speakers' lines, not typed by the DM, #5333)
+                heard_from=[int(u) for u in row["speaker_ids"]],
             )  # fmt: skip
         except BaseException:
             # The store said no (or failed): it waits again, so the DM can fix it and press again.

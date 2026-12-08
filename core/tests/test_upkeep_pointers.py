@@ -13,7 +13,13 @@ from unittest.mock import AsyncMock
 
 from dmbot.bot import DMBot
 from dmbot.dm_screen.adventure_card import finished_text
-from dmbot.dm_screen.upkeep_pointers import names_fixed_pointer, secrets_pointer
+from dmbot.dm_screen.upkeep_pointers import (
+    names_fixed_pointer,
+    secrets_pointer,
+    session_names_pointer,
+    session_summary_pointer,
+    story_watch_pointer,
+)
 
 FILE = "Mirelle Vane's secrets.pdf"
 
@@ -33,6 +39,26 @@ class ThePointers(unittest.TestCase):
         self.assertIn("2 not sure", text)
         self.assertNotIn("new", text)
         self.assertIn("The DM has the report with Undo.", text)
+
+    def test_the_session_names_pointer_is_numbers_only_and_says_where_the_report_is(self) -> None:
+        text = session_names_pointer(2, 1, 3)
+        self.assertIn("2 names fixed", text)
+        self.assertIn("1 not sure", text)
+        self.assertIn("3 new", text)
+        self.assertIn("private message", text)
+
+    def test_the_session_summary_pointer_is_numbers_only(self) -> None:
+        text = session_summary_pointer(95, 4)
+        self.assertIn("95 minutes", text)
+        self.assertIn("4 people recorded", text)
+        self.assertIn("private message", text)
+        self.assertIn("1 person recorded", session_summary_pointer(1, 1))
+
+    def test_the_story_watch_pointer_counts_what_is_shown_and_what_waits(self) -> None:
+        self.assertIn("1 story note for the DMs", story_watch_pointer(1, 0))
+        self.assertIn("5 story notes for the DMs", story_watch_pointer(3, 2))
+        self.assertNotIn("changed", story_watch_pointer(1, 0))  # (it must not tell players)
+        self.assertIn("private message", story_watch_pointer(1, 0))
 
     def test_a_finished_read_names_the_file_only_where_it_is_private(self) -> None:
         done = SimpleNamespace(status="done", stop_reason="", percent=100)

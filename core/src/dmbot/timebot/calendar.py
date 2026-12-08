@@ -13,13 +13,16 @@ year divisible by 4 is a leap year (366 days).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from dmbot.timebot.clock import MINUTES_PER_DAY, day_of
+from dmbot.timebot import layout as layout_mod
+from dmbot.timebot.clock import MINUTES_PER_DAY, clock_time, day_of, day_part, time_of_day
 
 DAYS = "days"  # "Day 12": the default, no setting needed
 HARPTOS = "harptos"
-KINDS = (DAYS, HARPTOS)
+CUSTOM = "custom"  # a campaign's own calendar (#5364): its layout rides on the `Calendar`
+KINDS = (DAYS, HARPTOS, CUSTOM)
 
 # The year in order: a month is (name, 30 days); a festival day follows the month it is listed
 # after. Hammer 1 is the first day of the year.
@@ -122,6 +125,16 @@ def harptos(day_number: int, start: DayOne) -> str:
     raise AssertionError("unreachable")  # (count is under the year's length, so a span holds it)
 
 
+def day_number_of(year: int, name: str, day: int | None, start: DayOne) -> int:
+    """The game day (Day 1 is `start`) of a Harptos date: the other way round from `harptos`. Raises
+    ValueError for a date the calendar has not got (`day_one`'s checks) or one before Day 1."""
+    target = day_one(year, name, day)
+    if (target.year, target.ordinal) < (start.year, start.ordinal):
+        raise ValueError("before day one")
+    days = sum(year_days(y) for y in range(start.year, target.year))
+    return days + target.ordinal - start.ordinal + 1
+
+
 def date_words(minute: int, kind: str = DAYS, start: DayOne | None = None) -> str:
     """The date of this game minute in the campaign's calendar. Plain "Day N" when the campaign
     has no Harptos setting (or no Day 1 date), so a missing setting never hides the time. A
@@ -143,15 +156,119 @@ def minute_of(day_number: int, hour: int = 0, minute: int = 0) -> int:
 @dataclass(frozen=True, slots=True)
 class Calendar:
     """A campaign's calendar setting: which one, and (for Harptos) the date of Day 1. The default,
-    Day N, needs neither."""
+    Day N, needs neither. A custom calendar (#5364) carries its layout and the date of Day 1 in
+    that layout (`Start`), since its year may be longer than Harptos's `DayOne` allows."""
 
     kind: str = DAYS
     start: DayOne | None = None
+    layout: layout_mod.Layout | None = None
+    layout_start: layout_mod.Start | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS or (self.kind == HARPTOS and self.start is None):
             raise ValueError("calendar")
+        if self.kind == CUSTOM:
+            if self.layout is None or self.layout_start is None or self.start is not None:
+                raise ValueError("calendar")
+            self.layout.check_start(self.layout_start)
+        elif self.layout is not None or self.layout_start is not None:
+            raise ValueError("calendar")
 
-    def words(self, minute: int) -> str:
-        """The date of this game minute: Day N, or the Harptos date."""
+    def words(self, minute: int, *, weekday: bool = False, spoken: bool = False) -> str:
+        """The date of this game minute: Day N, the Harptos date, or the custom calendar's. With
+        `weekday`, a calendar that has weekdays puts the weekday first (the DM's full clock card
+        only); any other says what it always did. With `spoken`, a calendar of its own says its year
+        label as the DM set it for the voice."""
+        if self.kind == CUSTOM and self.layout is not None and self.layout_start is not None:
+            if type(minute) is not int or minute < 0:
+                raise ValueError("minute")
+            return self.layout.words(
+                day_of(minute), self.layout_start, weekday=weekday, spoken=spoken
+            )
         return date_words(minute, self.kind, self.start)
+
+
+def def_of(calendar: Calendar) -> dict[str, object]:
+    """What a custom calendar keeps in `game_clocks.calendar_def` and a backup: its definition and
+    the weekday of Day 1 (the year and the day of the year go in their own columns)."""
+    if calendar.kind != CUSTOM or calendar.layout is None or calendar.layout_start is None:
+        raise ValueError("calendar")
+    return {"layout": calendar.layout.to_json(), "weekday": calendar.layout_start.weekday}
+
+
+def custom_from(year: int, ordinal: int, raw: object) -> Calendar:
+    """A custom calendar from its stored parts, checked as strictly as one made by hand. Raises
+    ValueError for anything the calendar has not got (a damaged row or file)."""
+    if not isinstance(raw, dict) or set(raw) != {"layout", "weekday"}:
+        raise ValueError("calendar")
+    weekday = raw["weekday"]
+    if type(weekday) is not int or type(year) is not int or type(ordinal) is not int:
+        raise ValueError("calendar")
+    found = layout_mod.Layout.from_json(raw["layout"])
+    return Calendar(CUSTOM, layout=found, layout_start=layout_mod.Start(year, ordinal, weekday))
+
+
+def day_words(
+    day: int | None, calendar: Calendar | None = None, *, spoken: bool = False
+) -> str | None:
+    """The date of game day `day` (the day number a recap job keeps) in the campaign's calendar:
+    "Summer 5th, 1201 AR", or "Day 5" with none. None when the day is not known."""
+    if not day or day < 1:
+        return None
+    return (calendar or Calendar()).words(minute_of(day), spoken=spoken)
+
+
+def names_of(kind: object, definition: object) -> tuple[str, ...]:
+    """Every month, season, festival and weekday name of a campaign's calendar, for the name
+    finders' leave-out list: none of them is ever offered as a new name. Harptos has its own; a
+    calendar of its own gives its definition's; Days and a definition that no longer reads give
+    none (a calendar must never stop the name scan)."""
+    if kind == HARPTOS:
+        return layout_mod.HARPTOS.names
+    if kind != CUSTOM or not isinstance(definition, dict):
+        return ()
+    try:
+        return layout_mod.Layout.from_json(definition.get("layout")).names
+    except ValueError:
+        return ()
+
+
+def from_door(got: Mapping[str, object]) -> Calendar:
+    """The calendar from what the website's clock door gives (`dmbot_web_game_clock`: `kind`,
+    `year`, `ordinal` and, for a campaign's own calendar, `def`). Day N for none, and for any
+    setting that no longer reads (a calendar must never stop a page)."""
+    kind, year, ordinal = got.get("kind"), got.get("year"), got.get("ordinal")
+    if type(year) is not int or type(ordinal) is not int:
+        return Calendar()
+    try:
+        if kind == HARPTOS:
+            return Calendar(HARPTOS, DayOne(year, ordinal))
+        if kind == CUSTOM:
+            return custom_from(year, ordinal, got.get("def"))
+    except ValueError:  # (e.g. a leap day in a common year)
+        return Calendar()
+    return Calendar()
+
+
+# -- the clock's lines, the date part always `Calendar.words` -----------------------------------
+# One printed form everywhere ("Summer 5th, 1201 AR, afternoon (14:30)"): a line built by hand would
+# drift from the golden Harptos form. With no calendar they are the clock's own "Day 5, ..." lines
+# (`clock.label`, `short_label`), so a campaign that never set one sees what it always saw.
+
+
+def label(minute: int, calendar: Calendar | None = None) -> str:
+    """ "Summer 5th, 1201 AR, afternoon (14:30)": the DM's pinned message, with the weekday first
+    where the calendar has them."""
+    when = (calendar or Calendar()).words(minute, weekday=True)
+    t = time_of_day(minute)
+    return f"{when}, {day_part(minute)} ({t // 60}:{t % 60:02d})"
+
+
+def short_label(minute: int, calendar: Calendar | None = None) -> str:
+    """ "Summer 5th, 1201 AR, afternoon": the players' clock, with no exact time."""
+    return f"{(calendar or Calendar()).words(minute)}, {day_part(minute)}"
+
+
+def exact_label(minute: int, calendar: Calendar | None = None) -> str:
+    """ "Summer 5th, 1201 AR, 14:30": the DM's line for one group."""
+    return f"{(calendar or Calendar()).words(minute)}, {clock_time(minute)}"

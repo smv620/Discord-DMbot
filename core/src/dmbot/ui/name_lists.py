@@ -12,9 +12,10 @@ import io
 import logging
 import re
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import PurePath
 from typing import Any, cast
 
 import discord
@@ -25,6 +26,7 @@ from dmbot.discord_limits import MESSAGE_MAX
 from dmbot.memory import unnamed as unnamed_mod
 from dmbot.memory.document_reader import READING, read_document
 from dmbot.memory.lookup import CampaignLookup, NameEntry
+from dmbot.memory.lore_pdfs import Counted
 from dmbot.memory.models import (
     CONFIRMED,
     DM,
@@ -58,6 +60,7 @@ from dmbot.memory.name_list import (
     render_files,
     template,
 )
+from dmbot.memory.pdf_pictures import PictureFiles
 from dmbot.memory.picture_read import PictureText
 from dmbot.memory.store import placeholder_name
 from dmbot.mentions import NO_PINGS
@@ -84,6 +87,7 @@ from dmbot.ui.names import (
     _md,
     _memory,
     changed,
+    seen_for,
     sees_secrets,
 )
 
@@ -119,9 +123,10 @@ async def _names(interaction: discord.Interaction, campaign: Campaign) -> Campai
         await _tell(interaction, NOT_AVAILABLE)
         return None
     try:  # (without the clues only some people know, unless this person is a DM, #1649)
-        return (await cache.get(campaign.guild_id, campaign.id)).for_viewer(
-            sees_secrets(campaign, interaction.user.id)
-        )
+        dm = sees_secrets(campaign, interaction.user.id)
+        whole = await cache.get(campaign.guild_id, campaign.id)
+        # (anyone else: the names of what their own characters know, from the gate, #4802)
+        return whole.for_viewer(dm, await seen_for(interaction, campaign, dm))
     except Exception:
         log.exception("Couldn't load the campaign's names")
         await _tell(interaction, "DMbot couldn't load the names just now. Try again in a moment.")
@@ -516,22 +521,29 @@ NO_AI_FOR_DOCUMENTS = (
     "DMbot can't read documents or links here (its AI isn't switched on). Copy the names "
     "into the template instead: 📥 Add many > 📄 Get the template."
 )
-_link_busy: set[int] = set()  # servers opening a link right now
+# (server, campaign) opening a link right now. Discord's paths use campaign "" so they stay one at
+# a time per server; the website's reads key by campaign so reads in two campaigns go side by side
+# (#4551).
+_link_busy: set[tuple[int, str]] = set()
 LINK_BUSY = (
     "DMbot is already opening another link for this server. Wait a few seconds and try again."
 )
 
 
-async def read_link_once(guild_id: int, link: str) -> tuple[Upload | None, str | None]:
+async def read_link_once(
+    guild_id: int, link: str, campaign_id: str = ""
+) -> tuple[Upload | None, str | None]:
     """read_link, one link at a time per server: every way in (🔗 Paste a link, a link
-    pasted as a list, `/dmbot names link:`) goes through here."""
-    if guild_id in _link_busy:
+    pasted as a list, `/dmbot names link:`) goes through here. The website's reads pass their
+    campaign, so each campaign has its own one at a time (#4551)."""
+    key = (guild_id, campaign_id)
+    if key in _link_busy:
         return None, LINK_BUSY
-    _link_busy.add(guild_id)
+    _link_busy.add(key)
     try:
         return await read_link(link)
     finally:
-        _link_busy.discard(guild_id)
+        _link_busy.discard(key)
 
 
 async def take_link(interaction: discord.Interaction, campaign_id: str, link: str) -> None:
@@ -547,7 +559,7 @@ async def take_link(interaction: discord.Interaction, campaign_id: str, link: st
     if _bot(interaction).background_ai is None:
         await _tell(interaction, NO_AI_FOR_DOCUMENTS)
         return
-    if campaign.guild_id in _link_busy:
+    if (campaign.guild_id, "") in _link_busy:
         await _tell(interaction, LINK_BUSY)
         return
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -568,25 +580,110 @@ class Upload:
     source_id: str = ""  # the website's lore upload id (#3879); a Discord upload has none
     note: str = ""  # pages that held only pictures, in counts (#4000); "" when none
     # The words read from its pictures (#4003), one per picture in page order, given by the
-    # picture reading (CloudDev-lead's half); read only with DMBOT_PICTURE_NAMES on.
+    # picture reading; read only with DMBOT_PICTURE_NAMES on.
     pictures: tuple[PictureText, ...] = ()
+    # A PDF's pictures taken out for reading (#4003 slice a, DMBOT_PICTURE_READING): their private
+    # folder, which whoever ends the upload closes (the read, or the offer dropped), and the counts
+    # the cost estimate shows. None and 0 for anything else.
+    picture_files: PictureFiles | None = field(default=None, compare=False)
+    pictures_found: int = 0
+    pictures_over: int = 0
+    # The DM who uploaded it (#4003 slice c: its kept pictures are theirs as poster); 0 when not
+    # known, and then nothing is kept.
+    uploader_id: int = 0
+    # Whether its read pictures will be kept for the DMs (kept pictures are set up): the offer then
+    # says so before the DM's yes, and only then are they kept (#4003 slice c).
+    keeps_pictures: bool = False
+
+    def close(self) -> None:
+        """The upload is done with: its pictures' folder goes (a no-op without one)."""
+        if self.picture_files is not None:
+            self.picture_files.close()
 
 
 _PARSING = READING  # the one limit on documents read at once, shared (document_reader)
 
 
-async def _document(filename: str, raw: bytes, label: str) -> tuple[Upload | None, str | None]:
+async def _document(
+    filename: str, raw: bytes, label: str, *, pictures: bool = False
+) -> tuple[Upload | None, str | None]:
+    """A document's text; with `pictures` (DMBOT_PICTURE_READING, a lore upload), a PDF's pictures
+    are also taken out into a private folder the Upload owns (#4003)."""
+    taking = pictures and PurePath(filename).suffix.casefold() == ".pdf"
+    files = None
+    if taking:
+        try:
+            files = await asyncio.to_thread(PictureFiles.new)
+        except OSError as exc:  # (no room for them: the text is read without its pictures)
+            log.warning("No folder for a PDF's pictures (%s)", type(exc).__name__)
     async with _PARSING:
         try:
-            text = await read_document(filename, raw)
-            return Upload(text, label, True, note=picture_note(text)), None
+            text = await read_document(
+                filename, raw, pictures_to=str(files.path) if files is not None else None
+            )
         except DocumentError as exc:
+            if files is not None:
+                files.close()
             return None, str(exc)
+        except BaseException:
+            if files is not None:
+                files.close()
+            raise
+    found = getattr(text, "pictures_found", 0)
+    if files is not None and not found:
+        files.close()  # (nothing worth reading: no folder to carry)
+        files = None
+    # (none taken out, so none will be read: "N more won't be read" would say otherwise)
+    over = getattr(text, "pictures_over", 0) if found else 0
+    return (
+        Upload(
+            text, label, True, note=picture_note(text), picture_files=files,
+            pictures_found=found, pictures_over=over,
+        ),
+        None,
+    )  # fmt: skip
 
 
-async def read_attachment(file: discord.Attachment) -> tuple[Upload | None, str | None]:
+UNREADABLE_WORDS = "DMbot couldn't open that file. It may be damaged: save it again and try."
+
+
+async def open_pdf(raw: bytes, label: str, *, pictures: bool) -> Upload:
+    """A staged lore PDF opened for its read (#4762 step 3): the same reader as Discord's upload,
+    its pictures taken out into the Upload's private folder (the caller closes it). `DocumentError`
+    (plain words) for a file it cannot use."""
+    upload, problem = await _document("lore.pdf", raw, label, pictures=pictures)
+    if upload is None:
+        raise DocumentError(problem or UNREADABLE_WORDS)
+    return upload
+
+
+async def count_pdf(raw: bytes, *, pictures: bool) -> Counted:
+    """A staged lore PDF's counts for the website's estimate (#4762 step 2): the same reader as a
+    Discord upload, with the pictures taken out into its private folder, which is removed before
+    this returns. Nothing is sent to an AI. `DocumentError` (plain words) for a file it cannot
+    use. `pictures`: the same switches as Discord's upload (`name_background._reading_pictures`);
+    off, no picture is counted."""
+    upload, problem = await _document("lore.pdf", raw, "lore", pictures=pictures)
+    if upload is None:
+        raise DocumentError(problem or UNREADABLE_WORDS)
+    try:
+        return Counted(
+            len(upload.text),
+            int(getattr(upload.text, "pages", 0)),
+            upload.pictures_found,
+            upload.pictures_over,
+        )
+    finally:
+        if upload.picture_files is not None:
+            upload.picture_files.close()
+
+
+async def read_attachment(
+    file: discord.Attachment, *, pictures: bool = False
+) -> tuple[Upload | None, str | None]:
     """(upload, problem) for `/dmbot names file:`: a list, or a document's text. A text
-    file too big for a list is read as a document."""
+    file too big for a list is read as a document. `pictures`: a lore upload with
+    DMBOT_PICTURE_READING on also takes a PDF's pictures out (#4003)."""
     label = logic.shorten(file.filename, 60)
     kind = kind_of_file(file.filename)
     if kind == "unknown":
@@ -601,7 +698,7 @@ async def read_attachment(file: discord.Attachment) -> tuple[Upload | None, str 
         text, _ = read_upload(raw)
         if text is not None:
             return Upload(text, label), None
-    return await _document(file.filename, raw, label)
+    return await _document(file.filename, raw, label, pictures=pictures)
 
 
 async def read_link(link: str) -> tuple[Upload | None, str | None]:
@@ -626,9 +723,13 @@ def read_upload(raw: bytes) -> tuple[str | None, str | None]:
 
 
 ONLY_DM_SECRETS = "only the campaign's DM can add secret names"
-AI_READS_PER_DAY = 20  # per server, for the operator's bill (bring-your-own keys: #50)
+AI_READS_PER_DAY = 20  # the default a server a day, for the operator's bill (bring-your-own
+# keys: #50); the setting DMBOT_LORE_READS_PER_DAY overrides it (#4582)
 AI_TIME_LIMIT_S = 600  # well inside Discord's 15 minutes to answer
-_ai_busy: set[int] = set()  # servers with an AI read running
+# server -> the campaigns with an AI read running there ("" for a Discord read). Discord's button
+# takes the whole server (one at a time); the website's reads take one campaign each, up to the
+# server's `server_jobs_at_once` (#4551).
+_ai_busy: dict[int, set[str]] = {}
 _ai_reads: dict[tuple[int, str], int] = {}  # (server, day) → reads
 
 
@@ -636,30 +737,44 @@ AI_AT_ONCE = asyncio.Semaphore(3)  # AI requests running at once, across all ser
 BUSY, LIMIT = "busy", "limit"  # why `start_ai_read` said no
 
 
-def start_ai_read(guild_id: int, now: float) -> str | None:
-    """Take one of the server's document reads for the day and mark the server as reading, or say
-    why not: BUSY (one is running; try again soon) or LIMIT (today's are used). The Discord button
-    and the website's Upload lore (#3022) share this, so they share one allowance. The caller ends
-    it with `end_ai_read`."""
+def start_ai_read(
+    guild_id: int,
+    now: float,
+    campaign_id: str = "",
+    at_once: int = 1,
+    per_day: int = AI_READS_PER_DAY,
+) -> str | None:
+    """Take one of the server's document reads for the day and mark it as reading, or say why not:
+    BUSY (the campaign already has one running, or the server has `at_once` running; try again
+    soon) or LIMIT (today's are used). The Discord button (the defaults: one on the server) and the
+    website's Upload lore (#3022; its campaign and the server's cap, #4551) share this, so they
+    share one allowance, `per_day` (the setting). The caller ends it with `end_ai_read`."""
     day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
-    if guild_id in _ai_busy:
+    running = _ai_busy.get(guild_id, set())
+    if campaign_id in running or len(running) >= at_once:
         return BUSY
-    if _ai_reads.get((guild_id, day), 0) >= AI_READS_PER_DAY:
+    if _ai_reads.get((guild_id, day), 0) >= per_day:
         return LIMIT
-    _ai_busy.add(guild_id)
+    _ai_busy.setdefault(guild_id, set()).add(campaign_id)
     for old in [k for k in _ai_reads if k[1] != day]:
         del _ai_reads[old]
     _ai_reads[(guild_id, day)] = _ai_reads.get((guild_id, day), 0) + 1
     return None
 
 
-def link_is_busy(guild_id: int) -> bool:
-    """A link is being opened for this server right now (one at a time)."""
-    return guild_id in _link_busy
+def link_is_busy(guild_id: int, campaign_id: str = "") -> bool:
+    """A link is being opened for this server (or this campaign's read) right now."""
+    return (guild_id, campaign_id) in _link_busy
 
 
-def end_ai_read(guild_id: int) -> None:
-    _ai_busy.discard(guild_id)
+def end_ai_read(guild_id: int, campaign_id: str = "") -> None:
+    """The read ends: only its own campaign's mark goes, so another read on the server stays."""
+    running = _ai_busy.get(guild_id)
+    if running is None:
+        return
+    running.discard(campaign_id)
+    if not running:
+        del _ai_busy[guild_id]
 
 
 async def take_list(interaction: discord.Interaction, campaign_id: str, upload: Upload) -> None:
@@ -1719,13 +1834,17 @@ def download_files(
     *,
     secrets: bool,
     people: Sequence[tuple[int, list[str], list[str]]] = (),
+    table: Collection[str] | None = None,
 ) -> tuple[list[str], int]:
     """The campaign's confirmed names as list files (the same format Add many reads), and
     how many names they hold. Misheard spellings DMbot learned and old spellings the DM fixed
     aren't other names (adding them again would make DMbot listen for them), so they're left
     out. A big campaign comes as several files, each small enough to add again (#685).
     `people`: who is who at the table (Discord id, characters, table names), listed for the
-    campaign's DMs only, as secret names are (#1559)."""
+    campaign's DMs only, as secret names are (#1559). `table`: the entries the whole table holds,
+    from the gate (party knowledge slice 5, §9 rule 2): an entry outside it is only some people's,
+    and its own name is not listed as a secret one (it is the entry's title). The flags are the
+    DM's switch, never the answer to who holds it."""
     by_entity: dict[str, list[NameEntry]] = {}
     for a in names.names:
         if a.confirmed and a.kind not in ("misheard", "old"):
@@ -1738,7 +1857,11 @@ def download_files(
         mine = by_entity.get(e.id, [])
         others = tuple(a.text for a in mine if not a.secret and a.key != own)
         hidden = (
-            tuple(a.text for a in mine if a.secret and not (e.unseen_by_players and a.key == own))
+            tuple(
+                a.text
+                for a in mine
+                if a.secret and not (table is not None and e.id not in table and a.key == own)
+            )
             if secrets
             else ()
         )
@@ -1786,8 +1909,14 @@ async def send_download(interaction: discord.Interaction, campaign_id: str) -> N
         return
     secrets = sees_secrets(campaign, interaction.user.id)
     people = await _people(interaction, campaign) if secrets else []
+    memory = _memory(interaction)
+    table = (
+        await memory.entries_held(campaign.guild_id, campaign.id)
+        if secrets and memory is not None
+        else None
+    )
     texts, count = await asyncio.to_thread(
-        download_files, names, campaign, secrets=secrets, people=people
+        download_files, names, campaign, secrets=secrets, people=people, table=table
     )
     if not count:
         await _tell(

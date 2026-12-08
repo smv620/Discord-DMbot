@@ -64,7 +64,7 @@ class Estimates(unittest.TestCase):
         small = credits.estimate("lore", 0.2, allowance=100, used=0)
         self.assertEqual((small.credits, small.ask), (8, False))
         big = credits.estimate("import", 200, allowance=100, used=40)
-        self.assertEqual((big.credits, big.left, big.enough), (800, 60, False))
+        self.assertEqual((big.credits, big.left, big.enough), (1000, 60, False))
 
     def test_a_month_over_its_allowance_has_nothing_left_not_less(
         self,
@@ -103,6 +103,17 @@ class Estimates(unittest.TestCase):
             est = credits.estimate("lore", words / 1000, allowance=0, used=0).credits
             self.assertGreaterEqual(est * 1000, words * credits.CREDITS_PER_UNIT["lore"])
 
+    def test_adventure_estimate_is_the_priced_figure_and_never_below_it(self) -> None:
+        # (the one sentence the website's list and Discord's "Read it now?" both show, #5316: six
+        # thousand characters are 1,200 words at five characters a word, which is 1.2 units and 72
+        # credits; the literal sentence is checked so a shared slip in the figure still fails)
+        self.assertEqual(
+            credits.adventure_estimate_words(6000), "About 72 AI credits for the adventure."
+        )
+        self.assertEqual(
+            credits.adventure_estimate_words(0), "About 0 AI credits for the adventure."
+        )
+
     def test_a_lore_text_is_estimated_from_the_models_prices_in_credits(self) -> None:
         from dmbot.memory.background import estimate_cents
 
@@ -112,8 +123,10 @@ class Estimates(unittest.TestCase):
         self.assertGreater(
             credits.lore_estimate(200_000).credits, credits.lore_estimate(10_000).credits
         )
-        self.assertEqual(credits.lore_estimate(0).credits, 10)  # (one cent at least: never free)
-        self.assertEqual(credits.lore_estimate(100).credits, 10)
+        # (a few cents at least: never free; four reads of the text since #4453)
+        self.assertEqual(credits.lore_estimate(0).credits, estimate_cents(0) * 10)
+        self.assertGreaterEqual(credits.lore_estimate(0).credits, 10)
+        self.assertEqual(credits.lore_estimate(100).credits, estimate_cents(100) * 10)
 
     def test_every_plan_has_an_allowance(self) -> None:
         self.assertEqual(set(credits.CREDITS_PER_MONTH), set(get_args(PlanId)))
@@ -158,6 +171,7 @@ class Ledger(DatabaseTest):
         credits._waiting.clear()
         self.addCleanup(credits._waiting.clear)
         credits.lost = 0
+        credits.written_off = 0
 
     async def rows(self, guild: int) -> list[dict[str, object]]:
         async with self.db.guild(guild) as conn:
@@ -330,10 +344,33 @@ class Ledger(DatabaseTest):
         self.assertEqual(len(rows), 4 + 3)  # (each waiting one once, and the three new ones)
         self.assertEqual(await self.month_total(OWNER), sum(cast(int, r["credits"]) for r in rows))
 
-    async def test_a_charge_that_can_never_be_written_does_not_block_the_ones_behind_it(
+    async def test_a_charge_for_a_deleted_campaign_is_written_off_at_info_not_error(self) -> None:
+        """#4542: a sample the run replaced is deleted while its background work is still being
+        charged. The AI call ran, so the count is kept in the log, but it is not an error, and the
+        charges behind it are still written."""
+        credits._waiting.append(self.waiting_charge("f" * 32, "a" * 32))  # (no such campaign)
+        credits._waiting.append(self.waiting_charge(self.a.id, "b" * 32))
+        before = credits.written_off
+        with (
+            credits.preparing(GUILD_A, self.a.id, "lore"),
+            self.assertLogs("dmbot.credits", level="INFO") as logged,
+        ):
+            await credits.record(reply(), "names")
+        self.assertEqual(credits.written_off, before + 1)
+        self.assertEqual(credits.lost, 0)  # (not a lost charge: its campaign is gone)
+        self.assertEqual(credits.waiting(), 0)
+        self.assertEqual(len(await self.rows(GUILD_A)), 2)  # (the good one and the new one)
+        wrote_off = [m for m in logged.output if "deleted campaign written off" in m]
+        self.assertEqual(len(wrote_off), 1)
+        self.assertTrue(wrote_off[0].startswith("INFO:"))
+        self.assertFalse([m for m in logged.output if m.startswith("ERROR:")])
+
+    async def test_a_charge_that_can_never_be_written_for_another_reason_stays_an_error(
         self,
     ) -> None:
-        credits._waiting.append(self.waiting_charge("f" * 32, "a" * 32))  # (no such campaign)
+        bad = self.waiting_charge(self.a.id, "a" * 32)
+        object.__setattr__(bad, "credits", -5)  # (the column only takes positive credits)
+        credits._waiting.append(bad)
         credits._waiting.append(self.waiting_charge(self.a.id, "b" * 32))
         with (
             credits.preparing(GUILD_A, self.a.id, "lore"),
@@ -342,8 +379,7 @@ class Ledger(DatabaseTest):
             await credits.record(reply(), "names")
         self.assertEqual(credits.lost, 1)
         self.assertEqual(credits.waiting(), 0)
-        self.assertEqual(len(await self.rows(GUILD_A)), 2)  # (the good one and the new one)
-        self.assertIn("can never be written (ForeignKeyViolation)", logged.output[0])
+        self.assertIn("can never be written", logged.output[0])
 
     async def test_each_servers_rows_are_its_own(self) -> None:
         with credits.preparing(GUILD_B, self.b.id, "lore"):

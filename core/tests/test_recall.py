@@ -197,6 +197,11 @@ def said(ref: str, text: str, speaker: int, at: int = 1, **kw: Any) -> Line:
 class Recalling(MemoryTest):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
+        # (the players' audience is the party's view, slice 5a: a party of one, made first, so
+        # every entry shown to the table after it is written as known to it)
+        self.hero = await self.add(
+            "Pcwyn Testhand", type="character", role="player_character", played_by=900_001
+        )
         self.mira = await self.add("Mira", type="character", role="npc", description="Hides a vow")
         self.cult = await self.add("Ash Cult", type="faction")
         self.ulfgar = await self.add("Ulfgar", type="character", role="npc")
@@ -254,11 +259,15 @@ class Recalling(MemoryTest):
         secret flag gave, before and after a reveal and a hide, and for a reworded connection."""
         before = await self.recall(PLAYERS, "Mira", hops=2)
         self.assertNotIn(self.secret, self.ids(before))
-        await self.memory.update_relation(GUILD_A, self.c, self.secret, source="dm", secret=False)
+        await self.memory.update_relation(
+            GUILD_A, self.c, self.secret, source="dm", secret=False, dm_chose_secret=True
+        )
         shown = await self.recall(PLAYERS, "Mira", hops=2)
         self.assertIn(self.secret, self.ids(shown))
         self.assertIn("Ulfgar", self.texts(shown))
-        await self.memory.update_relation(GUILD_A, self.c, self.secret, source="dm", secret=True)
+        await self.memory.update_relation(
+            GUILD_A, self.c, self.secret, source="dm", secret=True, dm_chose_secret=True
+        )
         hidden = await self.recall(PLAYERS, "Mira", hops=2)
         self.assertEqual(self.ids(hidden), self.ids(before))
         self.assertNotIn("Ulfgar", self.texts(hidden))
@@ -282,16 +291,20 @@ class Recalling(MemoryTest):
     ) -> None:
         """#2409: the NPC list and pages tie Mira and Ulfgar only while the players know it."""
         self.assertEqual((await self.roster_ties()).get("Mira", ()), ())
-        await self.memory.update_relation(GUILD_A, self.c, self.secret, source="dm", secret=False)
+        await self.memory.update_relation(
+            GUILD_A, self.c, self.secret, source="dm", secret=False, dm_chose_secret=True
+        )
         self.assertEqual((await self.roster_ties())["Mira"], ("Ulfgar",))
-        await self.memory.update_relation(GUILD_A, self.c, self.secret, source="dm", secret=True)
+        await self.memory.update_relation(
+            GUILD_A, self.c, self.secret, source="dm", secret=True, dm_chose_secret=True
+        )
         self.assertEqual((await self.roster_ties()).get("Mira", ()), ())
         hidden = await self.memory.change_relation_words(  # a hidden one reworded stays hidden
             GUILD_A, self.c, self.secret, "enemy_of", "", source="dm"
         )
         self.assertEqual((await self.roster_ties()).get("Mira", ()), ())
         await self.memory.update_relation(
-            GUILD_A, self.c, hidden.value.id, source="dm", secret=False
+            GUILD_A, self.c, hidden.value.id, source="dm", secret=False, dm_chose_secret=True
         )
         await self.memory.change_relation_words(  # a shown one reworded stays shown
             GUILD_A, self.c, hidden.value.id, "kin_of", "", source="dm"
@@ -317,6 +330,55 @@ class Recalling(MemoryTest):
             await self.memory.update_relation(
                 GUILD_A, self.c, link.id, source="dm", status="rejected"
             )
+
+    async def test_a_one_way_kind_the_dm_made_two_way_is_given_as_a_pair(self) -> None:
+        """#4164: the AI is given the card's own pair words for it, never one-way words."""
+        names = {e.name: e.id for e in await self.memory.entities(GUILD_A, self.c)}
+        made = await self.memory.add_relation(
+            GUILD_A, self.c, names["Mira"], "serves", names["Ulfgar"], source="dm",
+            confidence=1.0, status="confirmed",
+        )  # fmt: skip
+        before = self.texts(await self.recall(PLAYERS, "Ulfgar", hops=1))
+        self.assertIn("Mira serves Ulfgar", before)  # (the fact is there, one way)
+        self.assertNotIn("Mira and Ulfgar", before)
+        await self.memory.set_direction(GUILD_A, self.c, made.value[0].id, None, source="dm")
+        after = self.texts(await self.recall(PLAYERS, "Ulfgar", hops=1))
+        self.assertIn("Mira and Ulfgar are connected (“works for”)", after)
+
+    async def test_a_described_entry_reads_as_the_story_said_it(self) -> None:
+        """#5179: a thing or a place with no name of its own (#5173) is given to the AI as "the
+        gemstone mine", in its own entry and in a fact, for the DM screen and the players alike,
+        never as "Gemstone mine" like a name."""
+        mine = await self.add("Gemstone mine", type="place", described="gemstone mine")
+        # (S2: a later visit than the Far Keep's, so the mine is where Cerric was last seen; two
+        # visits in one session with nothing to order them would both be history, #4530)
+        held = await self.fact(self.cerric, "located_in", mine, from_session_at=S2)
+        near = await self.fact(mine, "located_in", self.far, from_session_at=S1)
+        for audience in (DM_SCREEN, PLAYERS):
+            got = await self.recall(audience, "Cerric", hops=2)
+            text = {i.id: i.text for i in got.items}
+            self.assertTrue(text[mine].startswith("the gemstone mine ("), audience)  # (its entry)
+            self.assertTrue(text[held].startswith("Cerric "), audience)  # (the object of a fact)
+            self.assertTrue(text[held].endswith(" the gemstone mine"), audience)
+            self.assertTrue(text[near].startswith("the gemstone mine "), audience)  # (its subject)
+            self.assertNotIn("Gemstone mine", self.texts(got), audience)
+
+    async def test_a_campaigns_own_two_way_kind_keeps_its_label(self) -> None:
+        """#4388: its rows carry the two-way mark now; the AI still reads the kind's own words."""
+        from dmbot.memory.ontology import PredicateTerm
+
+        term = PredicateTerm(
+            "oath_kin_of", "is oath-bound to", "Two sworn to each other.", ("character",),
+            ("character",), symmetric=True, core=False,
+        )  # fmt: skip
+        await self.memory.add_predicate(
+            GUILD_A, self.c, term, examples=["Mira is oath-bound to Ulfgar."],
+            reason="the table uses it", source="dm",
+        )  # fmt: skip
+        await self.fact(self.mira, "oath_kin_of", self.ulfgar)
+        text = self.texts(await self.recall(PLAYERS, "Ulfgar", hops=1))
+        self.assertIn("is oath-bound to", text)
+        self.assertNotIn("are connected (“oath kin of”)", text)
 
     async def test_a_two_way_family_role_stored_undirected_keeps_its_role(self) -> None:
         """#3111: a sibling, cousin or spouse is true of both names, so the roster tie and the
@@ -350,11 +412,15 @@ class Recalling(MemoryTest):
         self.assertNotIn(self.secret, shown)
         self.assertIn(self.secret, secret)
         self.assertIn(self.member, shown)
-        await self.memory.update_relation(GUILD_A, self.c, self.secret, source="dm", secret=False)
+        await self.memory.update_relation(
+            GUILD_A, self.c, self.secret, source="dm", secret=False, dm_chose_secret=True
+        )
         shown, secret = await self.lookup_ids()
         self.assertIn(self.secret, shown)
         self.assertNotIn(self.secret, secret)
-        await self.memory.update_relation(GUILD_A, self.c, self.secret, source="dm", secret=True)
+        await self.memory.update_relation(
+            GUILD_A, self.c, self.secret, source="dm", secret=True, dm_chose_secret=True
+        )
         moved = await self.memory.change_relation_words(
             GUILD_A, self.c, self.secret, "enemy_of", "", source="dm"
         )
@@ -371,8 +437,12 @@ class Recalling(MemoryTest):
         (the lookup, a join) are two spellings of one question."""
         from dmbot.memory.beliefs import party_id, party_knows, party_knows_by
 
-        await self.memory.update_relation(GUILD_A, self.c, self.secret, source="dm", secret=False)
-        await self.memory.update_relation(GUILD_A, self.c, self.member, source="dm", secret=True)
+        await self.memory.update_relation(
+            GUILD_A, self.c, self.secret, source="dm", secret=False, dm_chose_secret=True
+        )
+        await self.memory.update_relation(
+            GUILD_A, self.c, self.member, source="dm", secret=True, dm_chose_secret=True
+        )
         async with self.memory._read(GUILD_A, self.c) as scope:
             party = await party_id(scope)
             ids = []
@@ -400,7 +470,7 @@ class Recalling(MemoryTest):
     async def test_a_secret_name_means_nothing_to_players(self) -> None:
         await self.memory.add_alias(
             GUILD_A, self.c, self.mira, "The Hooded Stranger", kind="nickname", source="dm",
-            status="confirmed", secret=True,
+            status="confirmed", secret=True, dm_chose_secret=True,
         )  # fmt: skip
         players = await self.recall(PLAYERS, "The Hooded Stranger")
         self.assertEqual((players.items, players.seeds), ((), ()))
@@ -412,7 +482,7 @@ class Recalling(MemoryTest):
         neither the entry nor its facts, by name, by id or through a neighbour."""
         await self.memory.add_alias(
             GUILD_A, self.c, self.mira, "Mira", kind="full", source="dm", status="confirmed",
-            secret=True,
+            secret=True, dm_chose_secret=True,
         )  # fmt: skip
         by_name = await self.recall(PLAYERS, "Mira")
         by_id = await self.recall(PLAYERS, self.mira)
@@ -823,9 +893,30 @@ class Speed(MemoryTest):
                 " FROM generate_series(0, %s - 1) AS n",
                 (GUILD_A, self.c, self.ENTRIES),
             )
+            # (a party of one who knows every entry, as 0316's backfill leaves a campaign: the
+            # players' audience asks the gate, slice 5a, so its read is timed too)
+            await conn.execute(
+                "INSERT INTO memory_entities (guild_id, campaign_id, id, type, name, description,"
+                " status, source, created_at, role, played_by) VALUES (%s, %s, md5('hero'),"
+                " 'character', 'Pcwyn Testhand', '', 'confirmed', 'dm', 1, 'player_character',"
+                " 900001)",
+                (GUILD_A, self.c),
+            )
+            await conn.execute(
+                "INSERT INTO memory_perspectives (guild_id, campaign_id, id, kind, entity_id,"
+                " created_at) VALUES (%s, %s, md5('hero view'), 'pc', md5('hero'), 1)",
+                (GUILD_A, self.c),
+            )
+            await conn.execute(
+                "INSERT INTO memory_knowers (guild_id, campaign_id, id, perspective_id,"
+                " about_entity_id, created_at) SELECT %s, %s, md5('k' || n), md5('hero view'),"
+                " md5('e' || n), 1 FROM generate_series(0, %s - 1) AS n",
+                (GUILD_A, self.c, self.ENTRIES),
+            )
             for table in (
                 "memory_entities", "memory_aliases", "memory_relations", "memory_mentions",
                 "memory_claims", "memory_heard", "memory_beliefs", "memory_perspectives",
+                "memory_knowers",
             ):  # fmt: skip
                 await conn.execute(f"ANALYZE {table}")
 

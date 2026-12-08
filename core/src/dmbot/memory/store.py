@@ -36,47 +36,65 @@ from typing import Any, LiteralString
 
 from psycopg import errors, sql
 
-from dmbot.db import Database, row_int
+from dmbot.db import Conn, Database, row_int
 from dmbot.memory import (
     as_of,
     beliefs,
+    bias_read,
+    biases,
     descriptions,
     evidence,
     gate,
     graph_review,
+    heard_rules,
     kin,
     kind_offers,
     knowers,
+    language_rows,
     lineage,
     link_words,
     map_fact_store,
     merge_restore,
     notify,
+    party_record,
     place_levels,
     place_words,
     report_fixed,
     reputation_words,
+    route_length,
     route_words,
     standing,
     states,
+    thread_parts,
+    thread_read,
     told,
     whereabouts,
+    world_notes,
 )
+from dmbot.memory import description_from as dfrom
 from dmbot.memory import hand_over as hand_over_mod
 from dmbot.memory import isolated as isolated_mod
+from dmbot.memory import join_questions as join_questions_mod
 from dmbot.memory import lies as lies_mod
 from dmbot.memory import map_facts as mf
+from dmbot.memory import name_found as name_found_mod
 from dmbot.memory import party as party_mod
 from dmbot.memory import same_person as same_person_mod
+from dmbot.memory import secret_questions as secret_questions_mod
 from dmbot.memory import short_names as short_names_mod
 from dmbot.memory import tags as tags_mod
+from dmbot.memory import thread_clues as clues_mod
+from dmbot.memory import thread_guesses as guesses_mod
+from dmbot.memory import thread_progress as tp_mod
 from dmbot.memory import threads as threads_mod
 from dmbot.memory import unnamed as unnamed_mod
+from dmbot.memory import visit_when as visit_when_mod
 from dmbot.memory import worked_out as worked_out_mod
 from dmbot.memory._changes import (
     ALIASES,
     ATTITUDES,
     BELIEFS,
+    BY_NAME,
     CHANGED_SINCE,
     CLAIMS,
     CORRECTIONS,
@@ -95,9 +113,11 @@ from dmbot.memory._changes import (
     SHEETS,
     STATES,
     STORY_LANGUAGES,
+    THREAD_GUESSES,
     TYPES,
     Changes,
     Scope,
+    Table,
     undo_batch,
 )
 from dmbot.memory.checks import (
@@ -113,13 +133,16 @@ from dmbot.memory.clues import CLUE, KNOWS, NEEDS_SOMEONE, ONLY_CHARACTERS, ONLY
 from dmbot.memory.importance_rank import MET_IN_PLAY
 from dmbot.memory.list_names import split_list
 from dmbot.memory.lookalikes import Name as LookAlikeName
+from dmbot.memory.lookalikes import family_of
 from dmbot.memory.lookalikes import find as find_look_alikes
 from dmbot.memory.lookalikes import pair as not_same_pair
 from dmbot.memory.lookup import LookupData
+from dmbot.memory.lore_knowledge import SECTION_MAX
 from dmbot.memory.models import (
     AFFECTED,
     ALIAS_KINDS,
     BACKGROUND_SOURCE,
+    CLAIM_CONFIRMED,
     CLAIM_DROPPED,
     CLAIM_PROPOSED,
     CLASS,
@@ -141,6 +164,7 @@ from dmbot.memory.models import (
     KEEP,
     KNOWS_HOWS,
     KNOWS_MET,
+    LANGUAGE_NOT,
     LINE_REF_MAX,
     LINK_EDITIONS,
     LINK_KINDS,
@@ -151,6 +175,7 @@ from dmbot.memory.models import (
     MENTION_METHODS,
     MERGE_MANY_MAX,
     MERGED,
+    NAME_MAX,
     NPC,
     PARTY_SOURCE,
     PLAYER_CHARACTER,
@@ -159,11 +184,17 @@ from dmbot.memory.models import (
     PROPOSED,
     REJECTED,
     ROLES,
+    SEEN,
     SETTING_GUESS_SOURCE,
     SHORT_NAME_SOURCE,
     SOURCES,
     SPECIES,
     STORY_LANGUAGE_MAX,
+    THREAD_TYPES,
+    UPLOAD_KINDS,
+    UPLOAD_OWN_WRITING,
+    WHEN_FROMS,
+    WHEN_WORDS_MAX,
     WHO_SOURCE,
     WORKED_OUT_SOURCE,
     Alias,
@@ -171,6 +202,7 @@ from dmbot.memory.models import (
     Correction,
     Entity,
     Flag,
+    FoldJoinFailed,
     GroupHint,
     GroupJoined,
     Heard,
@@ -201,6 +233,7 @@ from dmbot.memory.models import (
     name_key,
     new_id,
     spelling_key,
+    when_fits,
 )
 from dmbot.memory.ontology import (
     ACTIVE,
@@ -224,9 +257,56 @@ from dmbot.memory.ontology import (
 from dmbot.memory.sounds import sound_codes
 from dmbot.memory.voice import split_effect_note
 from dmbot.names import not_names
-from dmbot.timebot.stamp import group_at, group_of_speakers
+from dmbot.timebot import when_words as when_words_mod
+from dmbot.timebot.calendar import names_of as calendar_names
+from dmbot.timebot.stamp import game_time_at, group_at, group_of_speakers
+from dmbot.timebot.store import ClockStore
 
 log = logging.getLogger(__name__)
+
+
+CHOICES_MAX = 25  # (a Discord menu's options)
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class JoinChoices:
+    """The "Let me choose" page (#4537 slice 4c): the question's characters (in the party now), the
+    sessions (start, number, character → how many) and story threads (id, name, character → how
+    many) with something to give, and how many of each there are in all."""
+
+    members: list[str]
+    sessions: list[tuple[int, int, dict[str, int]]]
+    threads: list[tuple[str, str, dict[str, int]]]
+    sessions_in_all: int
+    threads_in_all: int
+    nobody_caught_up: bool  # (no one else in the party to catch up from yet)
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class PartyAndOthers:
+    """`MemoryStore.party_and_others`: the current party in order, those who left, NPCs."""
+
+    party: list[tuple[str, str]]
+    left: dict[str, tuple[str, str]]
+    npcs: dict[str, str]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class PartyAtSession:
+    """`MemoryStore.party_at_session`: the party at one session and what it knows (#4877)."""
+
+    members: tuple[str, ...]  # (entry ids; empty when no player character covers the session)
+    seen: gate.Visible  # (`Viewer.party_at(members)`: common knowledge only when empty)
+
+    @property
+    def entries(self) -> frozenset[str]:
+        """The entries that party knows in their own right (`(ENTRY, id)` in its view), and its
+        own members: the gate's "all" mode counts a member's own entry as known only when every
+        other member holds a row on it, and a joiner is asked, never copied (§5), so without this
+        a recap could not name the characters at its own table (#4877 review)."""
+        known = frozenset(i for (k, i) in self.seen.sureness if k == gate.ENTRY)
+        return known | frozenset(self.members)
+
 
 PERSON = "person"
 PLAYS = "plays"
@@ -240,6 +320,14 @@ ONLY_PLACES = "Only a place has a size, and this isn't a place now."
 SETTING_LEVELS = place_levels.SETTING_LEVELS
 SETTING_PLACE = "Confirm this place first, then make it the setting."
 SETTING_SIZE = "Tap 📏 Size and kind first and pick Region or bigger."
+SETTING_NO_NAME = "Type the world's name, then try again."
+SETTING_TYPED_SMALL = (
+    "That place is smaller than a region. Open it under Names, tap 📏 Size and kind and pick "
+    "Region or bigger, or type another name."
+)
+SETTING_TWO = (
+    "More than one place has that name. Open the one you mean and tap 🌍 Make it the setting."
+)
 # How two people know each other is a `knows` thing only (#3881).
 # A connection's direction set by the DM (#4154), refused in plain words
 ROLE_ONE_WAY = "That family role only reads one way (like niece). Pick one of the arrows instead."
@@ -253,6 +341,9 @@ INT64_MAX = 2**63 - 1
 # For a lookup of a few rows (one key). Reads of a whole campaign's names or facts use
 # _live_ids instead: joined to a campaign with no table statistics yet (one just given
 # a long list), Postgres compared every name with every entry, 1.4 s for 2,000 (#598).
+# The names a yes on the new card may turn into "change to" rules (#5133 slice 3c-2b): heard ones.
+HEARD_KINDS = frozenset({"misheard", "old"})
+
 _LIVE_ENTITY_IDS = (
     " (SELECT id FROM memory_entities WHERE guild_id = %s AND campaign_id = %s"
     " AND status IN ('proposed', 'confirmed'))"
@@ -282,7 +373,8 @@ async def _copy_name_sources(w: Scope, from_id: str, to_ids: Sequence[str]) -> N
         return
     await w.conn.execute(
         "INSERT INTO memory_name_sources (guild_id, campaign_id, entity_id, upload_key, label,"
-        " created_at) SELECT s.guild_id, s.campaign_id, t.id, s.upload_key, s.label, s.created_at"
+        " created_at, heading)"
+        " SELECT s.guild_id, s.campaign_id, t.id, s.upload_key, s.label, s.created_at, s.heading"
         " FROM memory_name_sources s CROSS JOIN unnest(%s::text[]) AS t(id)"
         " WHERE s.guild_id = %s AND s.campaign_id = %s AND s.entity_id = %s"
         " ON CONFLICT DO NOTHING",
@@ -342,6 +434,7 @@ PARTY_NAME = "The party"
 # (`web_actions` matches this text to give the website its own refusal word: reword both together.)
 NAMES_NOT_SHOWN = "Show both names to the players first, then this connection."
 ONLY_DM_SAYS = "Only the DM can say that."
+NOT_A_VISIT = "That isn't a place someone was seen in. Open the name card again to see the list."
 TWO_ENTRIES = "A relationship needs two different entries."
 # (#4173 slice 3: an assumed parent never goes over one the story or the DM said)
 STATED_PARENT = "That place is already inside another place."
@@ -351,17 +444,33 @@ ASSUMED_FIRST = (
 SAY_WHO_PLAYS = "Say who plays a character on the character itself."
 DESCRIBED_AS = "Say who they are described as."
 WORD_TOO_LONG = "That relationship word is too long."
-COMPANION_NOT_NPC = "Only a character who is not a player character travels with the party."
+COMPANION_NOT_NPC = "Only a character who isn't a player character can be a companion."  # (#5164)
 COMPANION_PARTY_SOURCE = "Only the DM or a session can say who travels with the party."
 COMPANION_TARGET = "A companion travels with a player character or with the party."
 LED_TO_KINDS = "A clue, an event or a thread can lead to a thread or an event."
 LED_TO_CONFIRM = "One of them isn't confirmed yet. Confirm it, then try again."
 LED_TO_LOOP = "That would make a loop: the other one already led here."
+# A branch of a bigger thread (#4471, quests design §6a): one bigger thread at most, never a loop.
+BRANCH_KINDS = "Only a story thread can be a branch of another story thread."
+BRANCH_LOOP = "That would make a loop: that thread is already a branch of this one."
+BRANCH_ONE = "It is already a branch of another thread. Take that off first."
+UNDO_BRANCH = (
+    "Undoing this would make a loop of branches, or give a thread two bigger ones. Take one of "
+    "them away first."
+)
+MERGE_BRANCH = (
+    "These two can't be joined yet: it would make a loop of branches, or give one thread two "
+    "bigger ones. Take away one of those branch links first."
+)
 UNDO_LED_TO_LOOP = "Undoing this would make a loop of 'led to' links. Take one of them away first."
 MERGE_LED_TO_LOOP = (
     "These two can't be joined yet: one led to something that led to the other, and joining them "
     "would make a loop. Take away one of those “led to” links first."
 )
+
+# An unnamed relative kept as kin with no stated tie to its character (#4636 part 1): it stays a
+# question, and the sure step counts it as waiting, never refused.
+NO_KIN_TIE = "Nothing in your notes says how they're connected yet, so it's still a question."
 
 # The refusals of `add_relation` and `add_unnamed` that may be written to the log (#4161): fixed
 # sentences with no name, alias, role or detail in them, defined above (or `_changes.NOT_FOUND`).
@@ -413,6 +522,91 @@ def _merged_form(kept: dict[str, Any], gone: dict[str, Any]) -> dict[str, Any]:
     return {"form": None, "form_from": None}
 
 
+_LENGTH = ("length_words", "length_amount", "length_unit", "length_approx", "length_from")
+NO_LENGTH: dict[str, Any] = dict.fromkeys(_LENGTH) | {"length_approx": False}
+
+
+def _length_of(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A row's stated route length (#4255), as its five columns."""
+    return {k: row.get(k, NO_LENGTH[k]) for k in _LENGTH}
+
+
+def _merged_length(kept: dict[str, Any], gone: dict[str, Any]) -> dict[str, Any]:
+    """A merged route's stated length (#4255): the DM's word over DMbot's read, then the kept
+    entry's, as for its form."""
+    for row in sorted((kept, gone), key=lambda r: r.get("length_from") != place_levels.BY_DM):
+        if row.get("length_words") is not None:
+            return _length_of(row)
+    return dict(NO_LENGTH)
+
+
+LENGTH_CHANGED = "That length has changed. Open the card again to see it."
+ROUTE_GONE = "That route isn't there any more."
+
+
+def _stated_length(row: Mapping[str, Any]) -> route_length.Length | None:
+    if row.get("length_words") is None:
+        return None
+    amount = row.get("length_amount")
+    return route_length.Length(
+        str(row["length_words"]), float(amount) if amount is not None else None,
+        row.get("length_unit"), bool(row.get("length_approx")),
+    )  # fmt: skip
+
+
+async def _route_target(w: Changes, target_id: str, on: str) -> tuple[Table, dict[str, Any]]:
+    """The row a route's length lives on (#4255): a live `route_to` connection, or a kept route
+    place. MemoryRuleError(ROUTE_GONE) for anything else (gone, rejected, or not a route)."""
+    if on == "connection":
+        row = await w.get(RELATIONS, target_id)
+        if row is None or row["predicate"] != route_words.ROUTE_TO or row["status"] == REJECTED:
+            raise MemoryRuleError(ROUTE_GONE)
+        return RELATIONS, row
+    if on == "place":
+        row = await w.get(ENTITIES, target_id)
+        if row is None or row.get("form") != "route" or row["status"] == REJECTED:
+            raise MemoryRuleError(ROUTE_GONE)
+        return ENTITIES, row
+    raise ValueError(on)
+
+
+def _check_can_hide(current: Mapping[str, Any]) -> None:
+    """The rule of the DM's 👁️ Hide from players, for every way an entry is hidden."""
+    if (
+        current["type"] == PERSON
+        or current["party"]
+        or current["role"] == PLAYER_CHARACTER
+        or current["played_by"] is not None
+    ):  # a player's character is named in the transcript file and the table list
+        raise MemoryRuleError("A player's character can't be hidden from the players.")
+
+
+async def _merged_stays_public(
+    w: Changes,
+    keep_id: str,
+    gone_id: str,
+    kept: Mapping[str, Any],
+    gone: Mapping[str, Any],
+    merged: dict[str, Any],
+) -> None:
+    """Public never becomes secret by itself (#4524, ruling B): when either entry of a merge is
+    shown to the players, the merged one stays shown, and the hiding it would have taken from the
+    other is asked as a 🤫 question instead. Only the DM's own choice (`dm_chose_secret`) merges
+    into a hidden one. An entry known only to some player characters is not shown to the rest:
+    its knowers' rows move with the merge, so they keep knowing, and nothing is unhidden (that
+    would tell every player what only some know)."""
+    from dmbot.memory import secret_questions
+
+    taking = {f: True for f in ("audience_limited", "hidden_from_players") if merged[f]}
+    if not taking:
+        return
+    if not (knowers.entry_shown(dict(kept)) or knowers.entry_shown(dict(gone))):
+        return
+    for flag in taking:
+        merged[flag] = False
+    await secret_questions.ask(w, secret_questions.NARROW, "memory_entities", keep_id, taking)
+
+
 def _merged_size(kept: dict[str, Any], gone: dict[str, Any]) -> dict[str, Any]:
     """How big a merged place is (#4173): the DM's word over DMbot's read, then the kept entry's."""
     for row in sorted((kept, gone), key=lambda r: r.get("place_level_from") != place_levels.BY_DM):
@@ -432,6 +626,9 @@ def _entity(r: dict[str, Any]) -> Entity:
         place_level_from=r.get("place_level_from"), setting=bool(r.get("setting")),
         setting_from=r.get("setting_from"),
         form=r.get("form"), form_from=r.get("form_from"),
+        length_words=r.get("length_words"), length_amount=r.get("length_amount"),
+        length_unit=r.get("length_unit"), length_approx=bool(r.get("length_approx")),
+        length_from=r.get("length_from"), described=r.get("described") or None,
     )  # fmt: skip
 
 
@@ -451,6 +648,7 @@ _LANGUAGES_KNOWN: LiteralString = (
     " SELECT l.entity_id, l.name, l.given_by, l.created_at AS seq"
     " FROM memory_story_languages l"
     " WHERE l.guild_id = %s AND l.campaign_id = %s AND l.entity_id = ANY(%s)"
+    "   AND l.given_by <> 'not'"  # (LANGUAGE_NOT, the DM's no: #4362)
     "   AND NOT EXISTS (SELECT 1 FROM character_sheets s2 WHERE s2.guild_id = l.guild_id"
     "     AND s2.campaign_id = l.campaign_id AND s2.entity_id = l.entity_id)"
     " ORDER BY 1, 4, 2"
@@ -488,6 +686,13 @@ def _relation(r: dict[str, Any]) -> Relation:
         r.get("decided"), r.get("via_alias_id"), str(r.get("knows_how") or ""),
         r.get("end_reason"), r.get("both_ways"), bool(r.get("assumed")),
         str(r.get("route_state") or ""),
+        length_words=r.get("length_words"), length_amount=r.get("length_amount"),
+        length_unit=r.get("length_unit"), length_approx=bool(r.get("length_approx")),
+        length_from=r.get("length_from"), hand_over=str(r.get("hand_over") or ""),
+        hand_over_from=str(r.get("hand_over_from") or ""),
+        when_words=str(r.get("when_words") or ""), when_earliest=r.get("when_earliest"),
+        when_latest=r.get("when_latest"), when_from=str(r.get("when_from") or ""),
+        when_in=str(r.get("when_in") or ""), learned_game_time=r.get("learned_game_time"),
     )  # fmt: skip
 
 
@@ -518,6 +723,19 @@ def _relation_row(rel: Relation) -> dict[str, Any]:
         "both_ways": rel.both_ways,
         "assumed": rel.assumed,
         "route_state": rel.route_state,
+        "length_words": rel.length_words,
+        "length_amount": rel.length_amount,
+        "length_unit": rel.length_unit,
+        "length_approx": rel.length_approx,
+        "length_from": rel.length_from,
+        "hand_over": rel.hand_over,
+        "hand_over_from": rel.hand_over_from,
+        "when_words": rel.when_words,
+        "when_earliest": rel.when_earliest,
+        "when_latest": rel.when_latest,
+        "when_from": rel.when_from,
+        "when_in": rel.when_in,
+        "learned_game_time": rel.learned_game_time,
     }
 
 
@@ -629,6 +847,24 @@ UNNAMED_KINDS = frozenset({"character", "faction"})
 SAME_KIND_ONLY = "A person can only be joined to a person, and a group to a group."
 
 
+WORLD_ANSWER = "Answer this one with its own card: its reveal is made with world_reveal.answer."
+
+
+def _shown_when_said(row: Mapping[str, Any]) -> bool:
+    """Whether DMbot may show this entry to the players because the table or a 🌍 World read said
+    it (`reveal_said`, #2404, #4524): only what the DM had not made a clue only some know, the
+    party, a person at the table or a player's character, and only while it is held back."""
+    return bool(
+        row["status"] == CONFIRMED
+        and row["hidden_from_players"]
+        and not row["audience_limited"]
+        and not row["party"]
+        and row["type"] not in (PERSON, "clue")
+        and row["role"] != PLAYER_CHARACTER
+        and row["played_by"] is None
+    )
+
+
 class MemoryStore:
     """Reads and writes one campaign's memory at a time. See the module docstring."""
 
@@ -638,6 +874,9 @@ class MemoryStore:
         self._db = db
         self._clock = clock
         self.keep_days = keep_days  # how long Undo works: older change-log rows are pruned
+        # `DMBOT_PARTY_JOIN` (#4537 slice 2b): a character joining a party with members is asked
+        # about, never silently copied what the party knows. Off: today's copy (#2995).
+        self.party_join = False
         # The memory version each campaign's flags were last checked at (#347): nothing
         # changed since, nothing to check. Only in this process; a restart checks again.
         # A deleted campaign's entry stays: a few bytes, and never matched again.
@@ -654,7 +893,13 @@ class MemoryStore:
 
     @asynccontextmanager
     async def _write(
-        self, guild_id: int, campaign_id: str, source: str, *, undoes: int | None = None
+        self,
+        guild_id: int,
+        campaign_id: str,
+        source: str,
+        *,
+        undoes: int | None = None,
+        dm_chose_secret: bool = False,
     ) -> AsyncIterator[Changes]:
         if source not in SOURCES:
             raise ValueError(f"Unknown memory source: {source!r}")
@@ -678,8 +923,9 @@ class MemoryStore:
             start = int(row["memory_version"])
             changes = Changes(
                 conn, guild_id, campaign_id, start, source=source, now=int(self._clock()),
-                undoes=undoes,
+                undoes=undoes, dm_chose_secret=dm_chose_secret,
             )  # fmt: skip
+            changes.party_join = self.party_join
             # The DM's own fix to a name no chain linked to the party is checked later, 15 minutes
             # after the last one, when the campaign shares its story to improve DMbot (#3741). Who
             # was isolated is read before the write, in its transaction; with the switch off this
@@ -697,6 +943,16 @@ class MemoryStore:
                 )
                 if fixes:
                     await graph_review.note_fixes(conn, guild_id, campaign_id, fixes, changes.now)
+            if changes.asked and changes.batch is not None:
+                # (a 🤫 question asked before the write's first logged change has no batch yet:
+                # every one it asked joins the batch, so its Undo takes them back, #4524)
+                await conn.execute(
+                    "UPDATE secret_questions SET batch = %s WHERE guild_id = %s"
+                    " AND campaign_id = %s AND id = ANY(%s)",
+                    (changes.batch, guild_id, campaign_id, changes.asked),
+                )
+            if changes.join_asked and changes.batch is not None:
+                await join_questions_mod.set_batch(changes, changes.join_asked, changes.batch)
             if changes.relation_changes or changes.belief_additions or changes.deleted_items:
                 await self._report_fixed(conn, guild_id, campaign_id, changes)
             if changes.restored or changes.unbelieved:
@@ -755,6 +1011,15 @@ class MemoryStore:
             bare = [row["r"] for row in await cur.fetchall()]
             keys |= await report_fixed.denied_names(conn, guild_id, campaign_id, bare)
         await report_fixed.give_back(conn, guild_id, campaign_id, [k for _, k in keys])
+
+    @asynccontextmanager
+    async def map_write(self, guild_id: int, campaign_id: str) -> AsyncIterator[Changes]:
+        """One DM action on a map (`maps/store.py`), as one batch of the change log, so it is one
+        Undo (#4346, design rule 8). The map store writes its maps through the `Changes` it is
+        handed, taking the picture store's lock first and setting its picture's permanent flag in
+        the same transaction; `w.batch` is the Undo's number. A failure anywhere writes nothing."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            yield w
 
     @asynccontextmanager
     async def _read(
@@ -912,12 +1177,43 @@ class MemoryStore:
                     return str(row["name"])
         return None
 
+    async def name_found(
+        self, guild_id: int, campaign_id: str, entity_ids: Collection[str]
+    ) -> dict[str, name_found_mod.Found]:
+        """What made each of these waiting names a name (#5133 slice 3b, `memory.name_found`):
+        how it was found, the pointer to its line, and its counts, for the card."""
+        return await name_found_mod.NameFound(self._db).of(guild_id, campaign_id, entity_ids)
+
+    async def keep_name_found(
+        self, guild_id: int, campaign_id: str, entity_id: str, found: name_found_mod.Found
+    ) -> None:
+        """What made a name a name, kept again: an Undo of the new card's yes (#5133 slice 3c-2b)
+        puts the name back waiting, and the row went with the yes (0608's trigger)."""
+        await name_found_mod.NameFound(self._db).keep(
+            guild_id,
+            campaign_id,
+            entity_id,
+            found.how,
+            found.line_ref,
+            times=found.times,
+            typed=found.typed,
+        )
+
     async def sound_alikes(
-        self, guild_id: int, campaign_id: str, codes: Sequence[str], *, limit: int = 500
+        self,
+        guild_id: int,
+        campaign_id: str,
+        codes: Sequence[str],
+        *,
+        limit: int = 500,
+        secret: bool = False,
     ) -> list[tuple[str, str, str]]:
         """Confirmed, non-secret names of confirmed entries that share a sound code with
         `codes`, as (entity ID, name as written, the entry's own name): one small query,
-        for matching a suggested name without loading the whole campaign (#394)."""
+        for matching a suggested name without loading the whole campaign (#394).
+
+        `secret`: the secret names instead, only so a caller can tell that a secret one also fits
+        and then ask the DM rather than decide (#5215 slice 2). Never shown or logged."""
         if not codes:
             return []
         # Two plain reads, in one snapshot: joined, a campaign with no table statistics
@@ -926,8 +1222,8 @@ class MemoryStore:
             cur = await scope.conn.execute(
                 "SELECT entity_id, text FROM memory_aliases"
                 " WHERE guild_id = %s AND campaign_id = %s AND status = 'confirmed'"
-                " AND NOT secret AND sound_codes && %s::text[] ORDER BY entity_id, id",
-                (*scope.ids, list(codes)),
+                " AND secret = %s AND sound_codes && %s::text[] ORDER BY entity_id, id",
+                (*scope.ids, secret, list(codes)),
             )
             found = await cur.fetchall()
             cur = await scope.conn.execute(
@@ -1224,7 +1520,10 @@ class MemoryStore:
                 if r["id"] != entity_id:
                     # (the DM taking away DMbot's guess is a no to it: never guessed again)
                     gone_from = "declined" if r.get("setting_from") == place_levels.READ else None
-                    await w.update(ENTITIES, r["id"], {"setting": False, "setting_from": gone_from})
+                    gone: dict[str, Any] = {"setting": False, "setting_from": gone_from}
+                    if r.get("setting_from") == place_levels.READ:  # (its place too, as ✖: #4291)
+                        gone |= await _guess_place_goes(w, r)
+                    await w.update(ENTITIES, r["id"], gone)
             if entity_id is not None:  # (the DM's word: a guess of DMbot's kept is the DM's now)
                 row = await w.update(ENTITIES, entity_id, {"setting": True, "setting_from": DM})
             return Written(_entity(row) if row else None, w.batch)
@@ -1282,6 +1581,84 @@ class MemoryStore:
             await w.insert(ALIASES, _new_alias(w, row["id"], name, "full", CONFIRMED, False, None))
             return Written(_entity(row), w.batch)
 
+    async def choose_setting(
+        self, guild_id: int, campaign_id: str, name: str, *, source: str
+    ) -> Written[Entity]:
+        """The DM's own pick of the campaign's setting by name (#4291): the confirmed place of
+        that name (found as `guess_setting` finds one), or a new place at world size, shown to the
+        players (it is the DM's word, not a guess). Any other setting is taken away in the same
+        change, so one change, one Undo. A place of that name that is smaller than a region is
+        refused, as `set_setting` refuses it, and so are two places of one name (DMbot can't tell
+        which: the DM picks from the place's own card)."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can say that.")
+        try:
+            world = clean_text(name)
+        except MemoryRuleError:
+            raise MemoryRuleError(SETTING_NO_NAME) from None  # (says what to do)
+        check_named("place", world)  # (as every typed name: never "DM" or a monster's kind)
+        async with self._write(guild_id, campaign_id, source) as w:
+            onto = await _load_ontology(w)
+
+            def bare(text: str) -> str:  # ("the Flanaess" and "Flanaess" are one world)
+                key = name_key(text)
+                return key[4:] if key.startswith("the ") else key
+
+            key = bare(world)
+            found = [
+                r
+                for r in await w.select(
+                    ENTITIES, " AND status = %s AND merged_into IS NULL", [CONFIRMED]
+                )
+                if bare(str(r["name"])) == key and onto.is_a(str(r["type"]), "place")
+            ]
+            if len(found) > 1:
+                raise MemoryRuleError(SETTING_TWO)
+            if found and found[0].get("place_level") not in SETTING_LEVELS:
+                raise MemoryRuleError(SETTING_TYPED_SMALL)  # (before any write)
+            now = await w.select(ENTITIES, " AND setting", [])
+            if (
+                found
+                and [r["id"] for r in now] == [found[0]["id"]]
+                and now[0].get("setting_from") == DM
+            ):
+                return Written(_entity(found[0]), None)  # (already the DM's word: nothing to write)
+            for r in now:
+                if found and r["id"] == found[0]["id"]:
+                    continue
+                # (the DM taking away DMbot's guess is a no to it: never guessed again)
+                gone_from = "declined" if r.get("setting_from") == place_levels.READ else None
+                change: dict[str, Any] = {"setting": False, "setting_from": gone_from}
+                # (its place too, as ✖ and `set_setting` do: one rule, #4291)
+                if r.get("setting_from") == place_levels.READ:
+                    change |= await _guess_place_goes(w, r)
+                await w.update(ENTITIES, r["id"], change)
+            if found:
+                place = found[0]
+                change = {"setting": True, "setting_from": DM}
+                # (only the place DMbot made for a guess, still hidden for it: never one the DM hid)
+                if (
+                    place.get("source") == SETTING_GUESS_SOURCE
+                    and place.get("setting_from") == place_levels.READ
+                    and place.get("hidden_from_players")
+                ):
+                    change["hidden_from_players"] = False
+                row = await w.update(ENTITIES, str(place["id"]), change)
+                return Written(_entity(row), w.batch)
+            row = await w.insert(
+                ENTITIES,
+                {
+                    "id": new_id(), "type": "place", "name": world, "description": "",
+                    "status": CONFIRMED, "merged_into": None, "source": source,
+                    "created_at": w.now, "played_by": None, "role": None, "needs_look": False,
+                    "unique_item": None, "hidden_from_players": False,
+                    "place_level": "world", "place_level_from": DM,
+                    "setting": True, "setting_from": DM,
+                },
+            )  # fmt: skip
+            await w.insert(ALIASES, _new_alias(w, row["id"], world, "full", CONFIRMED, False, None))
+            return Written(_entity(row), w.batch)
+
     async def keep_setting(
         self, guild_id: int, campaign_id: str, entity_id: str, *, source: str
     ) -> Written[Entity]:
@@ -1320,18 +1697,7 @@ class MemoryStore:
             if not (row.get("setting") and row.get("setting_from") == place_levels.READ):
                 raise MemoryRuleError(NOT_FOUND)
             change: dict[str, Any] = {"setting": False, "setting_from": "declined"}
-            # A place DMbot made for the guess goes with it (Supervisor's review of #4299): the bot
-            # never keeps a place the DM didn't ask for. Rejected, so it leaves every list, with
-            # its declined mark kept, so the "never again" check still finds it; Undo brings it
-            # back as a guess. Only while it is still hidden and nothing else points at it.
-            if row.get("source") == SETTING_GUESS_SOURCE and row.get("hidden_from_players"):
-                tied = await w.select(
-                    RELATIONS,
-                    " AND status <> 'rejected' AND (subject_id = %s OR object_id = %s)",
-                    [entity_id, entity_id],
-                )
-                if not tied:
-                    change["status"] = REJECTED
+            change |= await _guess_place_goes(w, row)
             row = await w.update(ENTITIES, entity_id, change)
             return Written(_entity(row), w.batch)
 
@@ -1379,12 +1745,69 @@ class MemoryStore:
             row = current
             said = place_levels.BY_DM if form is not None else None
             if (current.get("form"), current.get("form_from")) != (form, said):
-                row = await w.update(ENTITIES, entity_id, {"form": form, "form_from": said})
+                change: dict[str, Any] = {"form": form, "form_from": said}
+                if form != "route" and current.get("length_words") is not None:
+                    change.update(NO_LENGTH)  # (only a route has a length, #4255: one Undo)
+                row = await w.update(ENTITIES, entity_id, change)
                 # (water or a road has no land type: #4256, in the same Undo)
                 await map_fact_store.prune(w, onto, entity_id)
             return Written(_entity(row), w.batch)
 
     # ---- A place's land, climate and who rules it (#4256, MapBot layers slice 2) ----------------
+
+    async def set_route_length(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        target_id: str,
+        words: str,
+        *,
+        on: str,
+        source: str,
+    ) -> Written[route_length.Length | None]:
+        """A route's stated length (#4255): `on` is "connection" (a `route_to`) or "place" (a route
+        place), `words` as the source or the DM gave them ("two days by cart"; empty takes it off,
+        the DM's only). The DM's word is kept as the DM's; anyone else's is DMbot's read, never
+        written over the DM's own and never over the same words. One change, so one Undo; nothing
+        changed writes nothing (no batch)."""
+        length = route_length.parse(words)
+        if source != DM and length is None:
+            raise MemoryRuleError(ONLY_DM_SAYS)  # (only the DM takes a length off)
+        given = place_levels.BY_DM if source == DM else place_levels.READ
+        async with self._write(guild_id, campaign_id, source) as w:
+            table, row = await _route_target(w, target_id, on)
+            if given == place_levels.READ and row.get("length_from") == place_levels.BY_DM:
+                return Written(_stated_length(row), None)  # (the DM's word stands)
+            fields = (
+                dict(NO_LENGTH)
+                if length is None
+                else {
+                    "length_words": length.words, "length_amount": length.amount,
+                    "length_unit": length.unit, "length_approx": length.approx,
+                    "length_from": given,
+                }
+            )  # fmt: skip
+            if given == place_levels.READ and row.get("length_words") == fields["length_words"]:
+                return Written(_stated_length(row), None)  # (read again: nothing new)
+            if _length_of(row) != fields:
+                await w.update(table, target_id, fields)
+            return Written(length, w.batch)
+
+    async def keep_route_length(
+        self, guild_id: int, campaign_id: str, target_id: str, *, on: str, source: str
+    ) -> Written[route_length.Length]:
+        """The DM's ✅ Length is right on a length DMbot read (#4255): it is the DM's from now on,
+        so players may see it. One change, one Undo. MemoryRuleError(LENGTH_CHANGED) when the
+        length is gone or is the DM's already (the screen was old)."""
+        if source != DM:
+            raise MemoryRuleError(ONLY_DM_SAYS)
+        async with self._write(guild_id, campaign_id, source) as w:
+            table, row = await _route_target(w, target_id, on)
+            stated = _stated_length(row)
+            if stated is None or row.get("length_from") != place_levels.READ:
+                raise MemoryRuleError(LENGTH_CHANGED)
+            await w.update(table, target_id, {"length_from": place_levels.BY_DM})
+            return Written(stated, w.batch)
 
     async def map_facts(
         self,
@@ -1399,6 +1822,64 @@ class MemoryStore:
         caller's own list shows that viewer, if it has one."""
         async with self._read(guild_id, campaign_id, snapshot=True) as scope:
             return await map_fact_store.facts_for(scope, place_ids, viewer, shown)
+
+    async def recap_colour(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        place_ids: Sequence[str],
+        names: Mapping[str, str],
+        session_at: int | None = None,
+        members: Sequence[str] | None = None,
+    ) -> list[str]:
+        """The background lines of `maps.recap_colour` for the places a session visited, read in
+        one snapshot (#4721): the party's view only, under the names the caller gives, the party
+        as it was at that session when `session_at` is given (#4537 slice 3b). `members`: that
+        party as the caller already read it (`party_at_session`, #4877), so the stage reads it
+        once."""
+        from dmbot.maps import recap_colour  # (here: `dmbot.maps` imports this module)
+
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            if members is None and session_at is not None:
+                members = await party_record.session_members(scope, session_at)
+            viewer = gate.Viewer.party_at(members) if members is not None else None
+            return await recap_colour.lines(scope, place_ids, names, viewer)
+
+    async def entries_held(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        viewer: gate.Viewer | None = None,
+        *,
+        live_at: int | None = None,
+    ) -> frozenset[str]:
+        """The entries `viewer` holds in their own right (the gate's `entries_for`), read in one
+        snapshot and never written (party knowledge slice 5, §9 rules 2 and 6). With no viewer it
+        is the table: the party at the live session (`live_at`), else the current party, else
+        common knowledge only (`gate.table_viewer`, ruling M). For a card or a list asking "may
+        this person see it", where the flags only say what the DM switched on."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            return await gate.entries_for(scope, viewer or await gate.table_viewer(scope, live_at))
+
+    async def recap_reveals(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        session_started_at: int,
+        at_session: Collection[str],
+        mattering: Collection[str],
+        opted_in: Collection[int],
+    ) -> list[str]:
+        """The sentences for this session's partial reveals (`memory.reveal_markers.words`), read
+        in one snapshot (#4737, `DMBOT_RECAP_REVEALS`): who learned something and at most about
+        whom, never what. Only people recorded now (`opted_in`)."""
+        from dmbot.memory import reveal_markers  # (here: it imports the gate, as this module does)
+
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            found = await reveal_markers.session_markers(
+                scope, session_started_at, at_session, mattering, opted_in
+            )
+        return [reveal_markers.words(m) for m in found]
 
     async def map_facts_up(
         self,
@@ -1448,16 +1929,180 @@ class MemoryStore:
         value: str | None,
         *,
         how: str = "",
+        words: str = "",
         source: str,
     ) -> Written[None]:
-        """The DM's word for a place's land, climate or ruler (the edit screen): one change, so one
-        Undo. None is "Not sure" and clears it. For control, `value` is the group's id."""
+        """The DM's word for a place's land, climate, ruler, culture or who lives there (the edit
+        screens): one change, so one Undo. None is "Not sure" and clears the layer (for culture and
+        who lives there, every lineage). For control, `value` is the group's id; for a named
+        culture, the culture's id. `words` are the DM's own for "other" ("duergar", #4257): on a
+        culture they make (or find) a named culture, the DM's (#4257 slice 3b)."""
         if source != DM:
             raise MemoryRuleError("Only the DM can say that.")
         async with self._write(guild_id, campaign_id, source) as w:
             onto = await _load_ontology(w)
-            await map_fact_store.set_by_dm(w, onto, place_id, layer, value, how=how)
+            await map_fact_store.set_by_dm(w, onto, place_id, layer, value, how=how, words=words)
             return Written(None, w.batch)
+
+    async def add_thread_part(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        thread_id: str,
+        kind: str,
+        words: str,
+        *,
+        source: str,
+        state: str | None = None,
+        under_id: str | None = None,
+        who_id: str | None = None,
+        about_id: str | None = None,
+        due: str = "",
+        terms: str = "",
+        limit_kind: str = "",
+    ) -> Written[thread_parts.Part]:
+        """The DM adds an objective, complication, reward promised or given, help or time limit to
+        a kept thread (#4471; `thread_parts.add`): one change, one Undo, hidden from players until
+        the DM shows it."""
+        if source != DM:
+            raise MemoryRuleError(thread_parts.ONLY_DM)
+        async with self._write(guild_id, campaign_id, source) as w:
+            onto = await _load_ontology(w)
+            row = await thread_parts.add(
+                w, onto, thread_id, kind, words, state=state, under_id=under_id, who_id=who_id,
+                about_id=about_id, due=due, terms=terms, limit_kind=limit_kind,
+            )  # fmt: skip
+            return Written(thread_parts.from_row(row), w.batch)
+
+    async def correct_thread_part(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        part_id: str,
+        *,
+        source: str,
+        in_story: bool = False,
+        **changes: Any,
+    ) -> Written[thread_parts.Part]:
+        """The DM changes a part (#4471; `thread_parts.correct`): a fix in place, or a change in the
+        story that keeps the old one as history (`in_story`, or what changing always is)."""
+        if source != DM:
+            raise MemoryRuleError(thread_parts.ONLY_DM)
+        async with self._write(guild_id, campaign_id, source) as w:
+            onto = await _load_ontology(w)
+            row = await thread_parts.correct(w, onto, part_id, in_story=in_story, **changes)
+            return Written(thread_parts.from_row(row), w.batch)
+
+    async def set_thread_part_state(
+        self, guild_id: int, campaign_id: str, part_id: str, state: str, *, source: str
+    ) -> Written[thread_parts.Part]:
+        """A part's state changes in the story (#4471; `thread_parts.set_state`): the old row is
+        history, the new one stands. One change, one Undo."""
+        if source != DM:
+            raise MemoryRuleError(thread_parts.ONLY_DM)
+        async with self._write(guild_id, campaign_id, source) as w:
+            row = await thread_parts.set_state(w, part_id, state)
+            return Written(thread_parts.from_row(row), w.batch)
+
+    async def set_time_limit_date(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        part_id: str,
+        minute: int | None,
+        *,
+        now: int | None,
+        source: str,
+        given_by: str = thread_parts.DM_SOURCE,
+    ) -> Written[thread_parts.Part]:
+        """A time limit's game date, or None to make it words only again (quests slice 4; §8.2;
+        `thread_parts.set_due`). Only the DM: the one-tap date (`given_by` 'dm'), or DMbot's read
+        the DM kept (`given_by` 'read', slice 4c). One change, one Undo."""
+        if source != DM:
+            raise MemoryRuleError(thread_parts.ONLY_DM)
+        async with self._write(guild_id, campaign_id, source) as w:
+            row = await thread_parts.set_due(w, part_id, minute, now=now, source=given_by)
+            return Written(thread_parts.from_row(row), w.batch)
+
+    async def time_limits_to_tell(
+        self, guild_id: int, campaign_id: str, now: int, *, at: int
+    ) -> list[tuple[str, str, thread_parts.Part, str]]:
+        """After the clock moved to `now` (the group furthest ahead): the dated running limits of
+        live threads whose "soon" or "passed" mark the clock has reached and that weren't said
+        yet, each claimed now so it is said once (slice 4b, §8.4; `time_limit_told`). As (thread
+        id, thread name, the part, the stage). `at` is the wall-clock second, for the record."""
+        from dmbot.memory import time_limit_told
+        from dmbot.memory import time_limits as tl
+
+        async with self._read(guild_id, campaign_id) as scope:
+            dated = await thread_parts.dated_running(scope)
+        if not dated:
+            return []
+        async with self._db.guild(guild_id) as conn:
+            said = await time_limit_told.told(conn, guild_id, campaign_id)
+        staged = [
+            (p, stage)
+            for p in dated
+            if p.due_minute is not None
+            and (stage := tl.stage(p.due_minute, p.set_at, now)) is not None
+            and (p.first_id, p.due_minute, stage) not in said
+        ]
+        if not staged:
+            return []  # (nothing new: no threads read, however long ago a limit passed)
+        live = {
+            t.thread.id: t.thread.name
+            for t in await self.threads(guild_id, campaign_id)
+            if t.state is not None and t.state.condition in threads_mod.LIVE_STATES
+        }
+        out: list[tuple[str, str, thread_parts.Part, str]] = []
+        async with self._db.guild(guild_id) as conn:
+            for p, stage in staged:
+                if p.thread_id not in live or p.due_minute is None:
+                    continue  # (a finished or dropped thread: its limit says nothing, §8.4)
+                if await time_limit_told.claim(
+                    conn, guild_id, campaign_id, p.first_id, p.due_minute, stage, at
+                ):
+                    out.append((p.thread_id, live[p.thread_id], p, stage))
+        return out
+
+    async def remove_thread_part(
+        self, guild_id: int, campaign_id: str, part_id: str, *, source: str
+    ) -> Written[None]:
+        """The DM says a part was wrong (#4471; `thread_parts.remove`): taken off, never history."""
+        if source != DM:
+            raise MemoryRuleError(thread_parts.ONLY_DM)
+        async with self._write(guild_id, campaign_id, source) as w:
+            await thread_parts.remove(w, part_id)
+            return Written(None, w.batch)
+
+    async def show_thread_part(
+        self, guild_id: int, campaign_id: str, part_id: str, shown: bool, *, source: str
+    ) -> Written[bool]:
+        """The DM's 👁️ / 🙈 for one part (#4471, design §10.2). True when anything changed."""
+        if source != DM:
+            raise MemoryRuleError(thread_parts.ONLY_DM)
+        async with self._write(guild_id, campaign_id, source) as w:
+            return Written(await thread_parts.show(w, part_id, shown), w.batch)
+
+    async def parts_of_threads(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        thread_ids: Sequence[str],
+        viewer: gate.Viewer,
+        *,
+        history: bool = False,
+    ) -> list[thread_parts.Part]:
+        """The parts of these threads as `viewer` may see them (#4471; `thread_parts.parts_for`,
+        the one reader, design §10.2)."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            return await thread_parts.parts_for(scope, thread_ids, viewer, history=history)
+
+    async def map_cultures(self, guild_id: int, campaign_id: str) -> list[tuple[str, str, str]]:
+        """The campaign's named cultures the DM hasn't turned down, (id, name, status), kept ones
+        first: the DM's culture picker (#4257 slice 3b). The caller checks a DM is asking."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            return await map_fact_store.cultures(scope)
 
     async def show_map_facts(
         self, guild_id: int, campaign_id: str, place_id: str, shown: bool, *, source: str
@@ -1472,15 +2117,143 @@ class MemoryStore:
             return Written(changed, w.batch)
 
     async def keep_map_facts(
-        self, guild_id: int, campaign_id: str, place_id: str, *, source: str
+        self,
+        guild_id: int,
+        campaign_id: str,
+        place_id: str,
+        *,
+        source: str,
+        layers: Collection[str] | None = None,
     ) -> Written[int]:
-        """The DM's ✅ Keep what DMbot read, for one place: one change, so one Undo."""
+        """The DM's ✅ Keep what DMbot read, for one place, in `layers` (all when None): one
+        change, so one Undo."""
         if source != DM:
             raise MemoryRuleError("Only the DM can say that.")
         async with self._write(guild_id, campaign_id, source) as w:
             onto = await _load_ontology(w)
-            kept = await map_fact_store.keep_read(w, onto, place_id)
+            kept = await map_fact_store.keep_read(w, onto, place_id, layers)
             return Written(kept, w.batch)
+
+    # ---- A road's, pass's or bridge's condition (#4258, MapBot layers slice 4a) ---------------
+
+    async def route_conditions(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        viewer: gate.Viewer,
+        *,
+        place_ids: Sequence[str] = (),
+        relation_ids: Sequence[str] = (),
+        shown: Collection[str] | None = None,
+    ) -> dict[str, map_fact_store.Condition]:
+        """Each route's condition with what it ended, by place or connection id, as `viewer` may
+        see it (`map_fact_store.conditions_for`)."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            return await map_fact_store.conditions_for(
+                scope, viewer, place_ids=place_ids, relation_ids=relation_ids, shown=shown
+            )
+
+    async def set_route_condition(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        value: str | None,
+        *,
+        words: str = "",
+        place_id: str = "",
+        relation_id: str = "",
+        source: str,
+    ) -> Written[None]:
+        """The DM's 🚧 Condition for a route place or a known road between two places: one change,
+        so one Undo. A different value keeps the old one as history; None is "Not sure"."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can say that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            onto = await _load_ontology(w)
+            await map_fact_store.set_condition(
+                w, onto, value, words=words, place_id=place_id, relation_id=relation_id
+            )
+            return Written(None, w.batch)
+
+    async def keep_road_condition(
+        self, guild_id: int, campaign_id: str, relation_id: str, *, source: str
+    ) -> Written[int]:
+        """The DM's ✅ on a road's condition DMbot read: one change, so one Undo."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can say that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            return Written(await map_fact_store.keep_route(w, relation_id), w.batch)
+
+    async def show_road_condition(
+        self, guild_id: int, campaign_id: str, relation_id: str, shown: bool, *, source: str
+    ) -> Written[int]:
+        """The DM's 🙈 / 👁️ for a road's condition: one change, so one Undo."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can say that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            return Written(await map_fact_store.show_route(w, relation_id, shown), w.batch)
+
+    # ---- World notes: DMbot's guesses about the world, for the DM to check (#4285) ----------
+
+    async def world_notes(
+        self, guild_id: int, campaign_id: str, *, with_roads: bool = False
+    ) -> list[world_notes.Note]:
+        """Every open World note of the campaign: the DM's own list (the caller checks it is a DM
+        of the campaign asking), never a player's. `with_roads`: the road lengths a map disagrees
+        with too (#4670 4c, only while DMBOT_MAP_MEASURE is on)."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            return await world_notes.read(scope, with_roads=with_roads)
+
+    async def keep_world_notes(
+        self, guild_id: int, campaign_id: str, line_ids: Sequence[str], *, source: str
+    ) -> Written[int]:
+        """The DM's ✅ on one line, or ✅ Keep all for a group: one change, so one Undo. Keep all
+        passes the ids the DM was shown (`world_notes.of_kind` over the list they saw), so a line
+        DMbot added after the list was drawn is never kept unseen."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can say that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            return Written(await world_notes.keep(w, line_ids), w.batch)
+
+    async def turn_down_world_note(
+        self, guild_id: int, campaign_id: str, line_id: str, *, source: str
+    ) -> Written[bool]:
+        """The DM's 🚫 Not right on one line: one change, so one Undo. True when a named culture
+        DMbot read went with it, at every place (#4257 slice 3b)."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can say that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            everywhere = await world_notes.turn_down(w, line_id)
+            return Written(everywhere, w.batch)
+
+    async def change_read_bias(
+        self, guild_id: int, campaign_id: str, row_id: str, step: str, *, source: str
+    ) -> Written[bool]:
+        """The DM's ✏️ Change on a feeling DMbot read (#4229 slice 4): kept at another step as the
+        DM's word, one change (one Undo). MemoryRuleError(world_notes.GONE) when it was answered
+        meanwhile."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can say that.")
+        if step not in standing.SCORE_OF:
+            raise MemoryRuleError("Pick one of the five: " + ", ".join(standing.STEPS) + ".")
+        async with self._write(guild_id, campaign_id, source) as w:
+            if not await biases.set_step(w, row_id, step):
+                raise MemoryRuleError(world_notes.GONE)
+            return Written(True, w.batch)
+
+    async def add_read_biases(
+        self, guild_id: int, campaign_id: str, found: Sequence[bias_read.Found], *, source: str
+    ) -> Written[int]:
+        """The biases a lore reader found (#4229 slice 4), as DMbot's read for the DM to check in
+        World notes, in one change of its own (its own Undo). How many were new."""
+        async with self._write(guild_id, campaign_id, source) as w:
+            onto = await _load_ontology(w)
+            added = 0
+            for f in found:
+                added += await biases.add_read(
+                    w, onto, f.holder_id, f.step, lineage=f.lineage, culture_id=f.culture_id
+                )
+            return Written(added, w.batch if added else None)
 
     async def add_read_map_facts(
         self, guild_id: int, campaign_id: str, found: Sequence[map_fact_store.Read], *, source: str
@@ -1642,6 +2415,269 @@ class MemoryStore:
             made = await states.touch_thread(w, onto, entity, from_session_at=from_session_at)
             return Written(made, w.batch)
 
+    async def keep_thread(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        name: str,
+        subtype: str,
+        state: str,
+        *,
+        aim: str,
+        parts: Sequence[tuple[str, str]],
+        source: str,
+        suggestion_id: str = "",
+        leave_off: Collection[int] = (),
+    ) -> Written[Entity]:
+        """The DM keeps a story thread DMbot suggested (#4453, quests slice 1): the thread, its
+        state and the people the DM left on, in ONE change, so one Undo takes it all back. A person
+        merged since is followed to the entry it became; one gone since is skipped. The suggestion's
+        row is marked kept in the same transaction, with the change's number for ↩ Undo.
+
+        Slice 3 (#4500): the suggestion's own parts and branches (read from its row here, never
+        from the screen) are kept with it, except the lines in `leave_off` (positions in
+        `Waiting.lines`): each part as the DM's keep with its source 'lore' (§9.6), each branch as a
+        thread of its own with its people and its `branch_of` link (§6a). A part that no longer
+        fits (the same words already there, its giver no longer a person or group) is kept without
+        what doesn't fit, or left out, never failing the keep."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can do that.")
+        check_named(subtype, name)
+        name = clean_text(name)
+        async with self._write(guild_id, campaign_id, source) as w:
+            onto = await _load_ontology(w)
+            began: int | None = None
+            from dmbot.memory import thread_suggestions
+
+            if suggestion_id:  # (one read from a session starts at that session, #4522)
+                began = await thread_suggestions.session_at_in(w, suggestion_id)
+            # (#5333: the DM typed the aim of a thread made by hand; one kept from a reading
+            # carries DMbot's read words, of no recorded source)
+            row = await self._new_thread_in(
+                w, onto, name, subtype, state, aim, parts, source, from_session_at=began,
+                aim_from=None if suggestion_id else dfrom.BY_DM,
+            )  # fmt: skip
+            if suggestion_id:
+                reads, branches = await thread_suggestions.lines_in(w, suggestion_id)
+                clues = await thread_suggestions.clues_in(w, suggestion_id)  # (#4624 6b)
+                if not await thread_suggestions.mark_kept(w, suggestion_id, w.batch):
+                    raise MemoryRuleError(thread_suggestions.GONE)
+                off = set(leave_off)
+                for i, part in enumerate(reads):
+                    if i not in off:
+                        await _keep_read_part(w, onto, str(row["id"]), part)
+                for i, branch in enumerate(branches, len(reads)):
+                    if i in off:
+                        continue
+                    made = await self._new_thread_in(
+                        w, onto, branch.name, branch.kind, branch.state, branch.aim,
+                        branch.parts, source,
+                    )  # fmt: skip
+                    await self.add_relation_in(
+                        w, str(made["id"]), threads_mod.BRANCH_OF, str(row["id"]),
+                        confidence=1.0, status=CONFIRMED,
+                    )  # fmt: skip
+                # (#4624 6b: its clues, after its branches as on the card)
+                for i, clue in enumerate(clues, len(reads) + len(branches)):
+                    if i not in off:
+                        await self._keep_read_clue(w, onto, str(row["id"]), clue)
+            return Written(_entity(row), w.batch)
+
+    async def keep_thread_progress(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        line_ids: Sequence[str],
+        *,
+        source: str,
+        turn_down: Sequence[str] = (),
+    ) -> Written[int]:
+        """The DM keeps progress lines the session reader offered on threads the campaign has
+        (#4522, quests slice 5b; `thread_progress`): every line left on, in ONE change, so one
+        Undo takes them all back (`thread_progress.unkeep_in`). A new part is kept as the DM's
+        keep with its source 'session' (§9.6), a part's new state as the story moving on
+        (`thread_parts.set_state`), a thread's state as its condition from that session. A line
+        that no longer fits (its thread or part gone or changed since, the same part already
+        there) is left out, never failing the keep, and answered as turned down (never shown as
+        kept). A part and a part's new state are dated at the story's newest moment, as the DM's
+        own adds are (`thread_parts.story_now`); a thread's state at the line's session. Returns
+        how many were written (no change, and no Undo, when none); raises when none of them still
+        waited. `turn_down`: the lines the DM unticked on the same card, turned down in this same
+        change when anything is kept, so its Undo brings them back with the rest (the reviewer on
+        part 3); with nothing kept they are left for the caller. Consent is read again inside the
+        write (`consent.still_recorded`): a line quoting
+        someone no longer recorded is deleted, never kept, and the deletion stands even when
+        nothing else is left (the keep then writes nothing rather than raising, which would undo
+        the deletion)."""
+        if source != DM:
+            raise MemoryRuleError(thread_parts.ONLY_DM)
+        tp = tp_mod
+        async with self._write(guild_id, campaign_id, source) as w:
+            onto = await _load_ontology(w)
+            lines = await tp.waiting_in(w, line_ids)
+            if not lines:
+                raise MemoryRuleError(tp.GONE)
+            # (consent read again inside this write, after the card's own check: a stop between
+            # the card opening and the press, even one `forget` never ran for, keeps the words of
+            # whoever stopped out of the story; #4153's way, Supervisor on #4610)
+            from dmbot.consent import still_recorded
+
+            speakers = {u for line in lines for u in line.speaker_ids}
+            allowed = await still_recorded(w.conn, guild_id, campaign_id, speakers)
+            stopped = [line.id for line in lines if not set(line.speaker_ids) <= allowed]
+            if stopped:
+                await tp.drop_in(w, stopped)
+                log.info("Story thread progress: %d line(s) dropped at keep", len(stopped))
+                lines = [line for line in lines if line.id not in stopped]
+            fits = [line.id for line in lines if await self._keep_progress_line(w, onto, line)]
+            await tp.mark_kept(w, fits, w.batch)
+            await tp.mark_unfit(w, [line.id for line in lines if line.id not in fits])
+            if fits and turn_down:  # (the DM's unticked lines, in this same change: one Undo)
+                await tp.turn_down_in(w, turn_down, w.batch)
+            return Written(len(fits), w.batch)
+
+    async def _keep_progress_line(self, w: Changes, onto: Ontology, line: tp_mod.Line) -> bool:
+        """One progress line inside `keep_thread_progress`'s write: True when it wrote, False when
+        it no longer fits. A thread merged since is followed to the one it became. Only the
+        thread rules' own refusals (`MemoryRuleError`, raised before any write) mean "no longer
+        fits"; anything else fails the keep, so a mistake is never hidden."""
+        tp = tp_mod
+        thread_id = await _followed(w, line.thread_id)
+        thread = await w.get(ENTITIES, thread_id) if thread_id is not None else None
+        if thread is None or not onto.is_a(str(thread["type"]), "thread"):
+            return False
+        thread_id = str(thread["id"])
+        change = line.change
+        try:
+            if change.kind == tp.PART:
+                # (a time limit's "when" stays the line's own words: the date is the DM's to give)
+                await thread_parts.add(
+                    w, onto, thread_id, change.part_kind, change.words,
+                    state=change.state or None, source=thread_parts.SESSION,
+                )  # fmt: skip
+            elif change.kind == tp.PART_STATE:
+                await thread_parts.set_state_in_thread(
+                    w, thread_id, str(change.part_id), change.state
+                )
+            elif change.kind == tp.CLUE:
+                return await self._keep_found_clue(w, onto, thread_id, change)
+            else:
+                await states.set_condition(
+                    w, onto, thread, change.state, from_session_at=line.session_at
+                )
+        except MemoryRuleError as exc:
+            log.info("A progress line no longer fits (%s)", type(exc).__name__)
+            return False
+        return True
+
+    async def _keep_found_clue(
+        self, w: Changes, onto: Ontology, thread_id: str, change: tp_mod.Change
+    ) -> bool:
+        """A session's "clue found" inside the progress keep's write (#4624, quests slice 6c; the
+        ruled plan and rulings 2 and 3): the clue is tied to the thread like the DM's own
+        (`_tie_clue_in`: the campaign's clue, by id or by name, else a new one hidden from the
+        players; one tied already stays as it is), and each finder learns it and is listed as
+        knowing it. Finders are the line's player characters still in the campaign (merged ones
+        followed); with none left the line no longer fits and nothing is written. A clue made
+        new that only some of the table found is theirs alone ("Only some people know this"),
+        switched on before anyone learns it; the campaign's own clue keeps the audience the DM
+        set, its finders only added (never a 🤫 question out of a plain Keep, #4524). False when
+        it no longer fits."""
+        finders: list[str] = []
+        for who in change.finder_ids:
+            live = await _followed(w, who)
+            row = await w.get(ENTITIES, live) if live is not None else None
+            if (
+                row is not None
+                and row["type"] == "character"
+                and row["status"] == CONFIRMED
+                and row["role"] == PLAYER_CHARACTER
+                and not row["party"]
+            ):
+                finders.append(str(row["id"]))
+        finders = list(dict.fromkeys(finders))
+        if not finders:
+            return False
+        made_new = False
+        if change.clue_id is not None:
+            clue_id = await _followed(w, change.clue_id) or ""
+            # (a clue the DM took off this thread since the read is never tied back by a plain
+            # Keep: "Not a clue to this" stands, and the line no longer fits)
+            if not clue_id or await _live_clue_tie(w, clue_id, thread_id) is None:
+                return False
+        else:
+            try:
+                fact, made_new = await self._tie_clue_in(w, onto, thread_id, new_name=change.words)
+                clue_id = fact.subject_id
+            except MemoryRuleError as exc:
+                if str(exc) != clues_mod.ALREADY_TIED:
+                    raise  # (a name that can't be a clue's: the line no longer fits)
+                # (the campaign's clue of that name, tied already: `_tie_clue_in`'s own lookup)
+                have = await w.select(
+                    ENTITIES,
+                    " AND type = 'clue' AND status = 'confirmed' AND lower(name) = lower(%s)",
+                    [clean_text(change.words)],
+                )
+                clue_id = str(have[0]["id"])
+        # (only some of the current party found it: #4537 rule 13.1)
+        if made_new and set(await party_record.current_members(w)) - set(finders):
+            await w.update(ENTITIES, clue_id, {"audience_limited": True})
+        learned = 0
+        for character in finders:
+            try:
+                await knowers.learn(w, gate.ENTRY, clue_id, character)
+                await self.add_knower_in(w, clue_id, character, None)
+                learned += 1
+            except MemoryRuleError:
+                continue  # (the rules refused this one: the others still learn it)
+        if not learned:  # (can't happen for checked player characters; counted, never hidden)
+            log.info("A found clue was kept with no finder learning it")
+        return True
+
+    async def _new_thread_in(
+        self,
+        w: Changes,
+        onto: Ontology,
+        name: str,
+        subtype: str,
+        state: str,
+        aim: str,
+        parts: Sequence[tuple[str, str]],
+        source: str,
+        *,
+        from_session_at: int | None = None,
+        aim_from: dfrom.From | None = None,
+    ) -> dict[str, Any]:
+        """A kept thread inside the caller's write: the entry, its name, its state and its people
+        (merged ones followed, gone ones skipped). For `keep_thread`, its thread and branches;
+        `from_session_at` is the session it was read from, if any."""
+        if subtype not in onto.types or not onto.is_a(subtype, "thread"):
+            raise MemoryRuleError(THREAD_KINDS_ONLY)
+        onto.active_type(subtype)
+        name = clean_text(name)
+        row = await w.insert(
+            ENTITIES,
+            {
+                "id": new_id(), "type": subtype, "name": name,
+                "description": clean_text(aim)[:DESCRIPTION_MAX] if aim else "",
+                **dfrom.columns(aim_from),  # (where the aim's words came from, #5333)
+                "status": CONFIRMED, "merged_into": None, "source": source,
+                "created_at": w.now, "played_by": None, "role": None, "needs_look": False,
+                "unique_item": None, "audience_limited": False, "party": False,
+            },
+        )  # fmt: skip
+        await w.insert(ALIASES, _new_alias(w, row["id"], name, "full", CONFIRMED, False, None))
+        await states.set_condition(w, onto, row, state, from_session_at=from_session_at)
+        for role, who in parts:
+            live = await _followed(w, who)
+            if live is None:
+                continue  # (gone since the suggestion was made)
+            await self.add_relation_in(
+                w, live, "in_thread", str(row["id"]), confidence=1.0, status=CONFIRMED,
+                detail=clean_text(role),
+            )  # fmt: skip
+        return row
+
     async def involve(
         self,
         guild_id: int,
@@ -1654,13 +2690,14 @@ class MemoryStore:
         from_session_at: int | None = None,
     ) -> Written[Relation]:
         """The DM says who or what has a part in a thread, and the part (quest giver, target,
-        villain, victim, reward, or their own words)."""
+        villain, victim, reward, or their own words). The part is optional (the 🧵 card says so):
+        an empty one is kept as no part, and only one that is too long is refused (#4937)."""
         if source != DM:
             raise MemoryRuleError("Only the DM can do that.")
         async with self._write(guild_id, campaign_id, source) as w:
             fact, _flags = await self.add_relation_in(
                 w, who_id, "in_thread", thread_id, confidence=1.0, status=CONFIRMED,
-                detail=clean_text(role), from_session_at=from_session_at,
+                detail=clean_text(role) if role.strip() else "", from_session_at=from_session_at,
             )  # fmt: skip
             return Written(fact, w.batch)
 
@@ -1729,6 +2766,372 @@ class MemoryStore:
                 from_session_at=from_session_at,
             )  # fmt: skip
             return Written(fact, w.batch)
+
+    async def branch_of(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        branch_id: str,
+        bigger_id: str,
+        *,
+        source: str,
+        move: bool = False,
+        from_session_at: int | None = None,
+    ) -> Written[Relation]:
+        """The DM says one kept thread is a branch of a bigger one (#4471, quests design §6a): a
+        side quest, or a mystery inside a quest. One bigger thread at most and no loop
+        (`_check_branch_live`). Players see it only when both threads are shown to them, as any
+        connection (Supervisor's ruling on #4471)."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can do that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            if move:  # ("Move it": the old link is taken off in the same change, one Undo)
+                await _take_off_branch(w, branch_id)
+            fact, _flags = await self.add_relation_in(
+                w, branch_id, threads_mod.BRANCH_OF, bigger_id, confidence=1.0,
+                status=CONFIRMED, from_session_at=from_session_at,
+            )  # fmt: skip
+            return Written(fact, w.batch)
+
+    async def tie_clue(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        thread_id: str,
+        *,
+        clue_id: str = "",
+        new_name: str = "",
+        false_lead: bool = False,
+        source: str,
+    ) -> Written[tuple[Relation, bool]]:
+        """The DM ties a clue to a kept story thread (#4624, quests slice 6a; design §3, §7): a
+        clue entry they picked, or one by its name (the campaign's clue of that name, else a new
+        one), in ONE change with one Undo. "points to it" unless they say "false lead". The tie is
+        the DM's alone: always secret, never known by a player (`Changes._dm_only_check`). A new
+        clue is kept and known by nobody yet: the table finds it when a character comes to know it,
+        so it starts hidden from the players (a clue they are shown is one the whole table has).
+        Refused when it is tied already. Returns the tie, and whether the clue was made new (the DM
+        is told it is hidden, the ux-critic)."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can do that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            onto = await _load_ontology(w)
+            thread = await _entity_row(w, thread_id)
+            if thread["status"] != CONFIRMED or not onto.is_a(str(thread["type"]), "thread"):
+                raise MemoryRuleError(thread_parts.NOT_A_THREAD)
+            fact, made_new = await self._tie_clue_in(
+                w, onto, thread_id, clue_id=clue_id, new_name=new_name, false_lead=false_lead
+            )
+            return Written((fact, made_new), w.batch)
+
+    async def _tie_clue_in(
+        self,
+        w: Changes,
+        onto: Ontology,
+        thread_id: str,
+        *,
+        clue_id: str = "",
+        new_name: str = "",
+        false_lead: bool = False,
+    ) -> tuple[Relation, bool]:
+        """`tie_clue` inside the caller's write, for it and for a kept lore suggestion's clues
+        (#4624 6b): the DM's own act both times."""
+        # (every refusal before any insert: a keep that skips a clue must leave no stray entry)
+        onto.active_predicate(clues_mod.CLUE_TO)
+        name = clean_text(new_name) if new_name.strip() else ""
+        if name:
+            check_named(clues_mod.CLUE, name)
+            # (a clue the campaign has by that name is the one meant, never a twin)
+            have = await w.select(
+                ENTITIES,
+                " AND type = 'clue' AND status = 'confirmed' AND lower(name) = lower(%s)",
+                [name],
+            )
+            clue_id = str(have[0]["id"]) if have else ""
+        made_new = bool(name) and not clue_id
+        if made_new:
+            made = await w.insert(
+                ENTITIES,
+                {
+                    "id": new_id(), "type": clues_mod.CLUE, "name": name,
+                    "description": "", "status": CONFIRMED, "merged_into": None,
+                    "source": DM, "created_at": w.now, "played_by": None, "role": None,
+                    "needs_look": False, "unique_item": None, "hidden_from_players": True,
+                },
+            )  # fmt: skip
+            await w.insert(ALIASES, _new_alias(w, made["id"], name, "full", CONFIRMED, False, None))
+            clue_id = str(made["id"])
+        clue = await _entity_row(w, clue_id)
+        if clue["status"] != CONFIRMED or not onto.is_a(str(clue["type"]), clues_mod.CLUE):
+            raise MemoryRuleError(clues_mod.ONLY_CLUES)
+        if await _live_clue_tie(w, clue_id, thread_id):
+            raise MemoryRuleError(clues_mod.ALREADY_TIED)
+        word = clues_mod.FALSE_LEAD if false_lead else clues_mod.POINTS_TO
+        fact, _flags = await self.add_relation_in(
+            w, clue_id, clues_mod.CLUE_TO, thread_id, confidence=1.0, status=CONFIRMED,
+            detail=word, by_hand=True,
+        )  # fmt: skip
+        return fact, made_new
+
+    async def _keep_read_clue(
+        self, w: Changes, onto: Ontology, thread_id: str, clue: thread_read.ReadClue
+    ) -> None:
+        """One clue of a kept lore suggestion (#4624 6b; design §7, §10): tied to the thread like
+        the DM's own (`_tie_clue_in`: the campaign's clue of that name, else a new one hidden from
+        the players). The characters the text says have it learn it and are listed as knowing it,
+        and then only they may (ruling 3 on #4624: "Only some people know this" on); with nobody
+        named, nobody has found it yet. Only a clue made new is narrowed: the campaign's own clue
+        keeps its audience as the DM set it, its holders only added (never a 🤫 question out of a
+        plain Keep, #4524). A clue tied already is left as it is; a holder gone, no longer a
+        character or refused is skipped. Never fails the keep."""
+        try:
+            fact, made_new = await self._tie_clue_in(w, onto, thread_id, new_name=clue.words)
+        except MemoryRuleError:
+            return  # (tied already, or a name that can't be a clue's: the thread is still kept)
+        clue_id = fact.subject_id
+        holders: list[str] = []
+        for who in clue.who_ids:
+            live = await _followed(w, who)
+            row = await w.get(ENTITIES, live) if live is not None else None
+            if row is not None and row["type"] == "character" and row["status"] == CONFIRMED:
+                holders.append(str(row["id"]))
+        if not holders:
+            return
+        if made_new:
+            # (switched on first, while nobody at the table knows it: once a player character
+            # does, the public guard rightly holds any narrowing for the DM to answer, #4524)
+            await w.update(ENTITIES, clue_id, {"audience_limited": True})
+        for character in dict.fromkeys(holders):
+            try:
+                await knowers.learn(w, gate.ENTRY, clue_id, character)
+                await self.add_knower_in(w, clue_id, character, None)
+            except MemoryRuleError:
+                continue  # (refused before it wrote: the rest of the keep goes ahead)
+
+    async def set_clue_word(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        thread_id: str,
+        clue_id: str,
+        *,
+        false_lead: bool,
+        source: str,
+    ) -> Written[str]:
+        """The DM marks a tied clue a false lead, or says it points to it after all (#4624). One
+        change with one Undo; the tie stays secret. Returns the word now."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can do that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            tie = await _live_clue_tie(w, clue_id, thread_id)
+            if tie is None:
+                raise MemoryRuleError(clues_mod.NOT_TIED)
+            word = clues_mod.FALSE_LEAD if false_lead else clues_mod.POINTS_TO
+            await w.update(RELATIONS, str(tie["id"]), {"detail": word})
+            return Written(word, w.batch)
+
+    async def untie_clue(
+        self, guild_id: int, campaign_id: str, thread_id: str, clue_id: str, *, source: str
+    ) -> Written[None]:
+        """ "Not a clue to this" (#4624): the tie is taken off (turned down, logged); the clue entry
+        and who knows it stay. One change with one Undo."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can do that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            tie = await _live_clue_tie(w, clue_id, thread_id)
+            if tie is None:
+                raise MemoryRuleError(clues_mod.NOT_TIED)
+            await w.update(RELATIONS, str(tie["id"]), {"status": "rejected"})
+            return Written(None, w.batch)
+
+    async def thread_clues(
+        self, guild_id: int, campaign_id: str, thread_id: str, viewer: gate.Viewer
+    ) -> list[clues_mod.ThreadClue]:
+        """A thread's clues, A to Z (#4624). The DM: every tied clue with its word and whether the
+        table has found it (one of the player characters knows it), for the count
+        (`clues_mod.found_text`). A player or the party: only the tied clues one of their
+        characters knows, through the gate, with no false-lead mark, no tie id and nothing for a
+        count (design §10)."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            ties = await scope.select(
+                RELATIONS,
+                " AND predicate = 'clue_to' AND status = 'confirmed' AND to_session_at IS NULL"
+                " AND object_id = %s",
+                [thread_id],
+            )
+            if not ties:  # (no read of who knows what: the 📋 screen and card open quickly)
+                return []
+            ids = sorted({str(r["subject_id"]) for r in ties})
+            rows = {
+                str(r["id"]): r
+                for r in await scope.select(
+                    ENTITIES, " AND id = ANY(%s) AND status = 'confirmed'", [ids]
+                )
+            }
+            # (found: known to ANY player character, ruling 2 on #4624; `the_party` is "every")
+            anyone = gate.Viewer(mode="any", party=True)
+            seen = await gate.visible_to(scope, anyone if viewer.dm else viewer)
+        out = []
+        listed: set[str] = set()
+        if not viewer.dm and not seen.knows(gate.ENTRY, thread_id):
+            return []  # (a thread the player can't see has no clues for them, §10.2)
+        for r in ties:
+            clue = rows.get(str(r["subject_id"]))
+            if clue is None or str(clue["id"]) in listed:  # (once each, whatever came before)
+                continue
+            listed.add(str(clue["id"]))
+            known = seen.knows(gate.ENTRY, str(clue["id"]))
+            if not viewer.dm and not known:
+                continue
+            false_lead = viewer.dm and clues_mod.word_of(r["detail"]) == clues_mod.FALSE_LEAD
+            tie_id = str(r["id"]) if viewer.dm else ""
+            name = str(clue["name"])
+            out.append(clues_mod.ThreadClue(str(clue["id"]), tie_id, name, false_lead, known))
+        return sorted(out, key=lambda c: (c.name.lower(), c.clue_id))
+
+    async def thread_guesses(
+        self, guild_id: int, campaign_id: str, thread_id: str, viewer: gate.Viewer
+    ) -> list[guesses_mod.Guess]:
+        """The table's guesses at a thread (#4655), the newest first (`thread_guesses.Guess`).
+        Only a guess still current: its belief is the newest of its character's (or the party's)
+        on its connection, more than 0.0 sure, and the connection was not turned down. The DM:
+        every one. A player: only those held by one of their own characters or by the party, about
+        entries they can see, on a thread they can see (Supervisor's condition on #4655), never
+        another character's."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            links = await scope.select(THREAD_GUESSES, " AND thread_id = %s", [thread_id])
+            if not links:  # (no other read: the card opens quickly)
+                return []
+            linked = await scope.select(
+                BELIEFS, " AND id = ANY(%s)", [[str(r["belief_id"]) for r in links]]
+            )
+            relation_ids = sorted({str(b["relation_id"]) for b in linked})
+            newest: dict[tuple[str, str], int] = {}
+            for b in await scope.select(BELIEFS, " AND relation_id = ANY(%s)", [relation_ids]):
+                key = (str(b["relation_id"]), str(b["perspective_id"]))
+                newest[key] = max(newest.get(key, -1), int(b["seq"]))
+            relations = {
+                str(r["id"]): r
+                for r in await scope.select(
+                    RELATIONS, " AND id = ANY(%s) AND status <> 'rejected'", [relation_ids]
+                )
+            }
+            views = {
+                str(v["id"]): v
+                for v in await scope.select(
+                    PERSPECTIVES,
+                    " AND id = ANY(%s)",
+                    [sorted({str(b["perspective_id"]) for b in linked})],
+                )
+            }
+            named = {str(r[c]) for r in relations.values() for c in ("subject_id", "object_id")}
+            named |= {str(v["entity_id"]) for v in views.values() if v["entity_id"]}
+            names = {
+                str(e["id"]): str(e["name"])
+                for e in await scope.select(ENTITIES, " AND id = ANY(%s)", [sorted(named)])
+            }
+            seen = None if viewer.dm else await gate.visible_to(scope, viewer)
+        if seen is not None and not seen.knows(gate.ENTRY, thread_id):
+            return []  # (a thread the player can't see has no guesses for them, §10.2)
+        out: list[guesses_mod.Guess] = []
+        for b in linked:
+            rel = relations.get(str(b["relation_id"]))
+            view = views.get(str(b["perspective_id"]))
+            if (
+                rel is None
+                or view is None
+                or float(b["confidence"]) <= 0.0
+                or newest.get((str(b["relation_id"]), str(b["perspective_id"]))) != int(b["seq"])
+            ):
+                continue
+            holder_id = str(view["entity_id"]) if view["entity_id"] else ""
+            if view["kind"] == "party":
+                holder = ""
+            elif view["kind"] in ("pc", "npc") and holder_id in names:
+                holder = names[holder_id]
+            else:
+                continue  # (the truth's or everyone's: no guess of the table's)
+            ends = (str(rel["subject_id"]), str(rel["object_id"]))
+            if seen is not None and (
+                (view["kind"] != "party" and holder_id not in viewer.characters)
+                or not all(seen.knows(gate.ENTRY, e) for e in ends)
+            ):
+                continue  # (another character's guess, or a name the player can't see)
+            said = str(rel["detail"] or "") or link_words.connection_words(str(rel["predicate"]))
+            if (
+                seen is not None
+                and rel["status"] != "proposed"
+                and (rel["secret"] or rel["unrevealed"])
+            ):
+                # (a guess placed on a connection the DM keeps hidden: its words are the DM's,
+                # so a player gets the plain kind of connection, never them)
+                said = link_words.connection_words(str(rel["predicate"]))
+            words = f"{names.get(ends[0], '?')} {said} {names.get(ends[1], '?')}"
+            guess = guesses_mod.Guess(
+                str(b["id"]), holder, words, float(b["confidence"]),
+                b["status"] == "accusation", int(b["seq"]),
+            )  # fmt: skip
+            out.append(guess)
+        return sorted(out, key=lambda g: -g.seq)
+
+    async def thread_card(
+        self, guild_id: int, campaign_id: str, thread_id: str
+    ) -> tuple[list[thread_parts.Part], dict[str, str], str | None, list[str]]:
+        """What a thread's card shows of its parts and branches (#4471), the DM's in one read:
+        its standing parts (`thread_parts.parts_for`, the DM's view), the names of everyone and
+        everything they and its branch links name, the bigger thread it is a branch of, and its
+        branches (kept threads), A to Z."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            parts = await thread_parts.parts_for(scope, [thread_id], gate.Viewer.the_dm())
+            links = await scope.select(
+                RELATIONS,
+                " AND predicate = 'branch_of' AND status = 'confirmed' AND to_session_at IS NULL"
+                " AND (subject_id = %s OR object_id = %s)",
+                [thread_id, thread_id],
+            )
+            ids = {i for p in parts for i in (p.who_id, p.about_id) if i is not None}
+            ids |= {str(r["subject_id"]) for r in links} | {str(r["object_id"]) for r in links}
+            names = {
+                str(r["id"]): str(r["name"])
+                for r in await scope.select(
+                    ENTITIES, " AND id = ANY(%s) AND status = 'confirmed'", [sorted(ids)]
+                )
+            }
+        bigger = next(
+            (str(r["object_id"]) for r in links if str(r["subject_id"]) == thread_id), None
+        )
+        branches = sorted(
+            (str(r["subject_id"]) for r in links if str(r["object_id"]) == thread_id),
+            key=lambda i: names.get(i, "").lower(),
+        )
+        return (
+            parts,
+            names,
+            bigger if bigger in names else None,
+            [b for b in branches if b in names],
+        )
+
+    async def bigger_thread(self, guild_id: int, campaign_id: str, thread_id: str) -> str | None:
+        """The bigger thread this one is a branch of, if any (#4471): the card's "already a branch
+        of …" question. The DM's read."""
+        async with self._read(guild_id, campaign_id) as scope:
+            rows = await scope.select(
+                RELATIONS,
+                " AND predicate = 'branch_of' AND status = 'confirmed' AND to_session_at IS NULL"
+                " AND subject_id = %s",
+                [thread_id],
+            )
+        return str(rows[0]["object_id"]) if rows else None
+
+    async def not_a_branch(
+        self, guild_id: int, campaign_id: str, thread_id: str, *, source: str
+    ) -> Written[bool]:
+        """ "Not a branch of anything" (#4471): its branch link is taken off. False when it had
+        none."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can do that.")
+        async with self._write(guild_id, campaign_id, source) as w:
+            return Written(await _take_off_branch(w, thread_id), w.batch)
 
     async def health_counts(
         self, guild_id: int, campaign_id: str, *, since: int, recent: int
@@ -1806,7 +3209,9 @@ class MemoryStore:
             entity = await _entity_row(w, promise_id)
             if entity["type"] != threads_mod.PROMISE:
                 raise MemoryRuleError("That is not a promise.")
-            row = await w.update(ENTITIES, promise_id, {"description": text})
+            row = await w.update(
+                ENTITIES, promise_id, {"description": text, **dfrom.columns(dfrom.BY_DM)}
+            )
             return Written(_entity(row), w.batch)
 
     async def link_event(
@@ -1879,6 +3284,525 @@ class MemoryStore:
                 raise MemoryRuleError(NOT_FOUND)
             return _entity(row)
 
+    async def party_spans(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> list[party_record.Span]:
+        """One character's stretches in the party, oldest first (#4537 slice 2a), for its card."""
+        async with self._read(guild_id, campaign_id) as scope:
+            return await party_record.spans(scope, [entity_id])
+
+    async def party_and_others(self, guild_id: int, campaign_id: str) -> PartyAndOthers:
+        """Who may be said to know something, for "Who knows this?" and its icons (#4537 slice
+        3a, §7 and §10): the current party (id, name) in the party list's order; characters who
+        left (id → (name, why)); and NPCs with a point of view (id → name). One read."""
+        async with self._read(guild_id, campaign_id) as scope:
+            members = await party_record.current_members(scope)
+            everyone = await party_record.player_characters(scope)
+            ended = {
+                s.entity_id: s.ended or "left"
+                for s in await party_record.spans(scope, everyone)
+                if not s.open
+            }
+            views = await scope.select(PERSPECTIVES, " AND kind = 'npc' AND entity_id IS NOT NULL")
+            npc_ids = [str(v["entity_id"]) for v in views]
+            ids = sorted({*members, *everyone, *npc_ids})
+            rows = await scope.select(
+                ENTITIES, " AND id = ANY(%s) AND status = 'confirmed' AND merged_into IS NULL",
+                [ids],
+            )  # fmt: skip
+            names = {str(r["id"]): str(r["name"]) for r in rows}
+        party = [(i, names[i]) for i in members if i in names]
+        inside = set(members)
+        left = {
+            i: (names[i], ended.get(i, "left")) for i in everyone if i not in inside and i in names
+        }
+        npcs = {i: names[i] for i in npc_ids if i in names and i not in inside and i not in left}
+        return PartyAndOthers(party, left, npcs)
+
+    async def members_at(self, guild_id: int, campaign_id: str, at: int) -> list[str]:
+        """The party as it was at the session that started at `at` (`party_record.session_members`,
+        #4537 slice 3b, with ruling E's imported history): what is read to the whole table about
+        that session is for them (§8)."""
+        async with self._read(guild_id, campaign_id) as scope:
+            return await party_record.session_members(scope, at)
+
+    async def party_at_session(self, guild_id: int, campaign_id: str, at: int) -> PartyAtSession:
+        """The party at the session that started at `at` and what it knows, read once in one
+        snapshot (#4877): a recap stage takes both from here, so a join or a leave while it is
+        being built can't split its list of player characters from the names it may use."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            members = await party_record.session_members(scope, at)
+            seen = await gate.visible_to(scope, gate.Viewer.party_at(members))
+            return PartyAtSession(tuple(members), seen)
+
+    async def visible_to_party_at(self, guild_id: int, campaign_id: str, at: int) -> gate.Visible:
+        """What the party at `at` knows, the party and its knowledge read in one snapshot so a
+        join or a leave between the two can't mismatch them (#4537 slice 3b)."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            members = await party_record.session_members(scope, at)
+            return await gate.visible_to(scope, gate.Viewer.party_at(members))
+
+    async def current_party(self, guild_id: int, campaign_id: str) -> list[str]:
+        """THE current party (`party_record.current_members`, #4537): entry ids, oldest first."""
+        async with self._read(guild_id, campaign_id) as scope:
+            return await party_record.current_members(scope)
+
+    async def leave_party(
+        self, guild_id: int, campaign_id: str, entity_id: str, ended: str
+    ) -> Written[party_record.Span]:
+        """ "Has left the party" (#4537 slice 2a, §6): the DM closes the character's stretch, why in
+        one word (`party_record.ENDED`). One change, one Undo; every row the character holds stays.
+        Refused (`MemoryRuleError`) for a character not in the party now, or a word not offered."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            return Written(await _leave_in(w, entity_id, ended), w.batch)
+
+    # The goodbye and death questions (#4537 slice 6a, §4 "Readers only suggest"; Supervisor's
+    # ruling on slice 6): "Okthandom is marked dead. Mark Okthandom as no longer in the party?"
+    # "Left the party" closes the stretch with the card's own call (`leave_party`), in the same
+    # change; "Still in the party" writes nothing and answers the question. Nothing else ever
+    # closes a stretch (§11).
+
+    async def staying_questions_to_send(
+        self, guild_id: int, campaign_id: str
+    ) -> list[join_questions_mod.Question]:
+        """Claim the goodbye and death questions not sent yet (one kind per message), none while
+        one of the campaign's sessions is running. Give them back with `unclaim_join_questions`."""
+        async with self._db.guild(guild_id) as conn:
+            return await join_questions_mod.claim(
+                conn, guild_id, campaign_id, int(self._clock()), join_questions_mod.STAYING
+            )
+
+    async def staying_question_groups_waiting(self, guild_id: int, campaign_id: str) -> list[str]:
+        """The sent goodbye and death questions still unanswered (❓ Questions for you)."""
+        async with self._db.guild(guild_id) as conn:
+            return await join_questions_mod.waiting_groups(
+                conn, guild_id, campaign_id, join_questions_mod.STAYING
+            )
+
+    async def staying_questions_waiting(
+        self, guild_id: int, campaign_id: str
+    ) -> tuple[int, int | None]:
+        """How many goodbye and death questions wait for the DM, and since when."""
+        async with self._db.guild(guild_id) as conn:
+            return await join_questions_mod.count_waiting(
+                conn, guild_id, campaign_id, join_questions_mod.STAYING
+            )
+
+    async def staying_answer_left(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> Written[party_record.Span]:
+        """ "Left the party" on a goodbye or death question: the card's own call (`leave_party`),
+        so one change and one Undo, and the question is answered in it (its Undo asks again). Why
+        it ended is the question's own: "died" for a death, "left" for a goodbye (the card can
+        say otherwise later). `AlreadyAnswered` when none still waits for this character."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            # (one write, the question locked first: a "Still in the party" pressed by another DM
+            # meanwhile wins or waits, never both, #4537 6a review)
+            cur = await w.conn.execute(
+                "SELECT kind FROM memory_join_questions WHERE guild_id = %s AND campaign_id = %s"
+                " AND entity_id = %s AND status = 'waiting' AND kind IN ('leave', 'died')"
+                " FOR UPDATE",
+                (*w.ids, entity_id),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise join_questions_mod.AlreadyAnswered("Another DM already answered this.")
+            ended = "died" if row["kind"] == join_questions_mod.DIED else "left"
+            return Written(await _leave_in(w, entity_id, ended), w.batch)
+
+    async def staying_group_for(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> str | None:
+        """The message (group) this character's latest sent goodbye or death question went in, so
+        an answer can redraw that message with the characters still waiting on it."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT group_id FROM memory_join_questions WHERE guild_id = %s"
+                " AND campaign_id = %s AND entity_id = %s AND kind IN ('leave', 'died')"
+                " AND group_id IS NOT NULL ORDER BY created_at DESC, id LIMIT 1",
+                (guild_id, campaign_id, entity_id),
+            )
+            row = await cur.fetchone()
+            return None if row is None else str(row["group_id"])
+
+    async def staying_answered_since(
+        self, guild_id: int, campaign_id: str, entity_id: str, since: int
+    ) -> bool:
+        """Whether a goodbye or death question about this character was answered at or after
+        `since` (a message's send time, in seconds; #4908), on a question sent no later than that
+        message (an answer to a later question is another message's). A press on a message whose
+        question is gone without one was removed by a forget ("Stop recording me", a deleted
+        transcript), not answered by another DM."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM memory_join_questions WHERE guild_id = %s AND campaign_id = %s"
+                " AND entity_id = %s AND kind IN ('leave', 'died') AND status IN ('left', 'stays')"
+                " AND answered_at >= %s AND (sent_at IS NULL OR sent_at <= %s) LIMIT 1",
+                (guild_id, campaign_id, entity_id, since, since),
+            )
+            return await cur.fetchone() is not None
+
+    async def staying_answer_stays(self, guild_id: int, campaign_id: str, entity_id: str) -> None:
+        """ "Still in the party": nothing is written but the answer, so the same goodbye or death
+        isn't asked again. `AlreadyAnswered` when none still waits for this character."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "UPDATE memory_join_questions SET status = 'stays', answered_at = %s"
+                " WHERE guild_id = %s AND campaign_id = %s AND entity_id = %s"
+                " AND status = 'waiting' AND kind IN ('leave', 'died') RETURNING id",
+                (int(self._clock()), guild_id, campaign_id, entity_id),
+            )
+            if await cur.fetchone() is None:
+                raise join_questions_mod.AlreadyAnswered("Another DM already answered this.")
+
+    async def ask_goodbyes(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        goodbyes: Sequence[tuple[str, Sequence[int]]],
+        session_id: str,
+    ) -> int:
+        """Goodbyes heard in a session (#4537 slice 6b): one `leave` question for each character,
+        with who said it (ids only), asked only of a character in the party now (read in the same
+        transaction) and never twice for one session (`join_questions.ask_heard`). It is sent
+        after play like the others. Nothing closes a stretch here (§11). Written only while the
+        session is there and everyone it cites still has lines in it and is still recorded, read
+        under the session's row lock first (the lock order "Delete my transcripts" and a stop
+        take), as the language questions are (#4745): the reader's consent check was several
+        awaits ago, and a forget in between must not be outrun. Returns how many were asked."""
+        from dmbot.memory.trait_offers import still_there
+
+        if not goodbyes:
+            return 0
+        async with self._db.guild(guild_id) as conn:
+            there = await still_there(conn, guild_id, campaign_id, session_id)
+            if there is None:
+                return 0
+            scope = Scope(conn, guild_id, campaign_id, 0)  # (the version is not read here)
+            members = set(await party_record.current_members(scope))
+            now = int(self._clock())
+            asked = 0
+            for entity_id, speakers in goodbyes:
+                if not set(speakers) <= there:
+                    continue
+                if entity_id in members and await join_questions_mod.ask_heard(
+                    scope, entity_id, speakers, session_id, now
+                ):
+                    asked += 1
+            return asked
+
+    async def back_in_party(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> Written[tuple[party_record.Span, str | None]]:
+        """ "Back in the party" (#4537 slice 4a, §6): the DM opens a new stretch for a character
+        who left, from the running session's start or now, as for a join. One change, one Undo.
+        Every row from before stays; what happened while away is the DM's to answer, asked as a
+        join is (`knowers.catch_up_returner`). With the stretch, the kind of the question that now
+        waits for the character: BACK, JOIN (one who left before their own join question was
+        answered keeps it: it already covers the time away), or None (nothing asked). Refused
+        (`MemoryRuleError`) for a character in the party now, or not a confirmed player
+        character."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            if entity_id not in await party_record.player_characters(w):
+                raise MemoryRuleError("That character isn't a player character.")
+            try:
+                span = await party_record.open_span(w, entity_id)
+            except party_record.PartyError as exc:
+                raise MemoryRuleError(str(exc)) from exc
+            if span is None:
+                raise MemoryRuleError("That character is in the party now.")
+            await knowers.catch_up_returner(w, entity_id)
+            cur = await w.conn.execute(
+                "SELECT kind FROM memory_join_questions WHERE guild_id = %s AND campaign_id = %s"
+                " AND entity_id = %s AND status = 'waiting' AND kind IN ('join', 'back')",
+                (*w.ids, entity_id),
+            )
+            row = await cur.fetchone()
+            return Written((span, None if row is None else str(row["kind"])), w.batch)
+
+    # The join question (#4537 slice 2b, §5; `memory/join_questions.py`). The answers are the
+    # DM's: "Only what everyone knows" writes nothing, "What the party knows" and "From the first
+    # session" copy what the party knows in one change with its Undo. Answering again is refused
+    # (`AlreadyAnswered`), except "What the party knows" after "Only what everyone knows".
+
+    async def join_questions_to_send(
+        self, guild_id: int, campaign_id: str
+    ) -> list[join_questions_mod.Question]:
+        """Claim the join questions not sent yet, to send as one message, with none taken while
+        one of the campaign's sessions is running. Give them back with `unclaim_join_questions`
+        when no DM could be reached."""
+        async with self._db.guild(guild_id) as conn:
+            return await join_questions_mod.claim(conn, guild_id, campaign_id, int(self._clock()))
+
+    async def unclaim_join_questions(self, guild_id: int, campaign_id: str, group_id: str) -> None:
+        async with self._db.guild(guild_id) as conn:
+            await join_questions_mod.unclaim(conn, guild_id, campaign_id, group_id)
+
+    async def join_question_group(
+        self, guild_id: int, campaign_id: str, group_id: str
+    ) -> list[join_questions_mod.Question]:
+        async with self._db.guild(guild_id) as conn:
+            return await join_questions_mod.group(conn, guild_id, campaign_id, group_id)
+
+    async def join_question_groups_waiting(self, guild_id: int, campaign_id: str) -> list[str]:
+        """The sent join questions still unanswered (❓ Questions for you), oldest first."""
+        async with self._db.guild(guild_id) as conn:
+            return await join_questions_mod.waiting_groups(conn, guild_id, campaign_id)
+
+    async def join_questions_waiting(
+        self, guild_id: int, campaign_id: str
+    ) -> tuple[int, int | None]:
+        """How many characters wait for the DM's join answer, and since when."""
+        async with self._db.guild(guild_id) as conn:
+            return await join_questions_mod.count_waiting(conn, guild_id, campaign_id)
+
+    async def party_known_count(
+        self, guild_id: int, campaign_id: str, entity_ids: Sequence[str]
+    ) -> int:
+        """How many things "What the party knows" would give these characters now."""
+        async with self._read(guild_id, campaign_id) as scope:
+            return await knowers.party_known_count(scope, entity_ids)
+
+    async def join_question_waiting_for(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> bool:
+        """Whether this character has a join question waiting (the since-when prompt's test)."""
+        async with self._db.guild(guild_id) as conn:
+            return await join_questions_mod.waiting_for(conn, guild_id, campaign_id, entity_id)
+
+    async def join_answer_everyone(
+        self, guild_id: int, campaign_id: str, group_id: str
+    ) -> list[join_questions_mod.Question]:
+        """ "Only what everyone knows": nothing is written. Returns the questions it answered;
+        `AlreadyAnswered` when none was still waiting."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "UPDATE memory_join_questions SET status = 'everyone', answered_at = %s"
+                " WHERE guild_id = %s AND campaign_id = %s AND group_id = %s"
+                " AND kind IN ('join', 'back')"  # (never a goodbye or death message, 0570)
+                f" AND status = 'waiting' RETURNING {join_questions_mod._COLUMNS}",
+                (int(self._clock()), guild_id, campaign_id, group_id),
+            )
+            done = [join_questions_mod._question(r) for r in await cur.fetchall()]
+        if not done:
+            raise join_questions_mod.AlreadyAnswered("Another DM already answered this.")
+        return done
+
+    async def join_answer_party(
+        self, guild_id: int, campaign_id: str, group_id: str
+    ) -> Written[int]:
+        """ "What the party knows": the characters of this message who are still in the party are
+        given what every other current member knows (`knowers.inherit_table_rows`), one change,
+        one Undo. Allowed after "Only what everyone knows"; `AlreadyAnswered` once copied. When
+        there was nothing to copy the question is left as it was, so it can be answered again once
+        the party knows something."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            cur = await w.conn.execute(
+                "SELECT id, entity_id FROM memory_join_questions WHERE guild_id = %s"
+                " AND campaign_id = %s AND group_id = %s AND kind IN ('join', 'back')"
+                " AND status IN ('waiting', 'everyone', 'chosen')"  # (after picks: the rest, 4c)
+                " ORDER BY created_at, id FOR UPDATE",
+                (*w.ids, group_id),
+            )
+            rows = await cur.fetchall()
+            if not rows:
+                raise join_questions_mod.AlreadyAnswered("Another DM already answered this.")
+            given = await knowers.inherit_table_rows(w, [str(r["entity_id"]) for r in rows])
+            if given and w.batch is not None:
+                await w.conn.execute(
+                    "UPDATE memory_join_questions SET status = 'party', answered_at = %s,"
+                    " answered_batch = %s WHERE guild_id = %s AND campaign_id = %s"
+                    " AND id = ANY(%s)",
+                    (w.now, w.batch, *w.ids, [str(r["id"]) for r in rows]),
+                )
+            return Written(given, w.batch)
+
+    async def join_from_first_session(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> Written[int]:
+        """ "From the first session" (Supervisor's ruling B on #4537): the character was at the
+        table all along, so the stretch is dated from the campaign's first session and, in the
+        same change (one Undo), the character is given what the party knows; a join question
+        still waiting is answered by it. Refused (`MemoryRuleError`) with no session yet or for a
+        character not in the party."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            first = await party_record.first_session_start(w)
+            if first is None:
+                raise MemoryRuleError("This campaign has no sessions yet.")
+            try:
+                await party_record.move_start(w, entity_id, first)
+            except party_record.PartyError as exc:
+                raise MemoryRuleError(str(exc)) from exc
+            given = await knowers.inherit_table_rows(w, [entity_id])
+            # (the stretch moved, so the change has its number: its Undo makes this wait again,
+            # still unsent if it was, so it is sent as the DM is then told)
+            await w.conn.execute(
+                "UPDATE memory_join_questions SET status = 'first', answered_at = %s,"
+                " answered_batch = %s WHERE guild_id = %s AND campaign_id = %s"
+                " AND entity_id = %s AND status = 'waiting' AND kind IN ('join', 'back')",
+                (w.now, w.batch, *w.ids, entity_id),
+            )
+            return Written(given, w.batch)
+
+    async def tell_choices(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> list[tuple[str, str, int]]:
+        """ "Tell Mira" on this entry's card (#4537 slice 4b, §5): each current member who lacks
+        something on it that the other members know (`knowers.tell_counts`), as (id, name, how
+        many) in the party list's order. One snapshot, every row read once, for a card's draw."""
+        async with self._read(guild_id, campaign_id) as scope:
+            only = await knowers.card_statements(scope, entity_id)
+            counts = await knowers.tell_counts(scope, only)
+            if not counts:
+                return []
+            names = {
+                str(e["id"]): str(e["name"])
+                for e in await scope.select(ENTITIES, " AND id = ANY(%s)", [sorted(counts)])
+            }
+            order = await party_record.current_members(scope)
+            return [(m, names[m], counts[m]) for m in order if m in counts and m in names]
+
+    async def tell_member(
+        self, guild_id: int, campaign_id: str, member_id: str, entity_id: str
+    ) -> Written[int]:
+        """ "Tell Mira": the member is given everything on this entry's card that all the other
+        current members know (`knowers.tell_member`), one change with one Undo. 0 (and no change)
+        when nothing is left to tell; `MemoryRuleError` for one not in the party now."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            if member_id not in await party_record.current_members(w):
+                raise MemoryRuleError("That character isn't in the party now.")
+            told = await knowers.tell_member(w, member_id, entity_id)
+            return Written(told, w.batch if told else None)
+
+    # "Let me choose" (#4537 slice 4c, §5; Supervisor's ruling G on #4537): the question's
+    # characters are caught up one session or one story thread at a time, each pick its own change
+    # with its own Undo. The first pick answers the question ("chosen", 0558); later ones only add.
+
+    async def _choosing(self, w: Scope, group_id: str, *, lock: bool = False) -> list[str]:
+        """The characters of one sent question still to catch up (in the party now). `lock`: a
+        pick holds the question's rows, so an Undo of the join or another answer waits for it
+        (and then finds nothing to give)."""
+        cur = await w.conn.execute(
+            "SELECT entity_id FROM memory_join_questions WHERE guild_id = %s AND campaign_id = %s"
+            " AND group_id = %s AND kind IN ('join', 'back')"
+            " AND status IN ('waiting', 'everyone', 'chosen')"
+            " ORDER BY created_at, id" + (" FOR UPDATE" if lock else ""),
+            (*w.ids, group_id),
+        )
+        party = set(await party_record.current_members(w))
+        return [str(r["entity_id"]) for r in await cur.fetchall() if str(r["entity_id"]) in party]
+
+    async def join_choices(self, guild_id: int, campaign_id: str, group_id: str) -> JoinChoices:
+        """The "Let me choose" page: the question's characters, and the sessions and story threads
+        with something to give them, each with how many things for each character. Sessions newest
+        first (the last `CHOICES_MAX`); story threads with the most to give first."""
+        async with self._read(guild_id, campaign_id) as scope:
+            members = await self._choosing(scope, group_id)
+            if not members:
+                return JoinChoices([], [], [], 0, 0, False)
+            cur = await scope.conn.execute(
+                "SELECT started_at, number FROM (SELECT started_at, id, line_count,"
+                " row_number() OVER (ORDER BY started_at, id) AS number FROM transcript_sessions"
+                " WHERE guild_id = %s AND campaign_id = %s"
+                " AND (line_count > 0 OR transcripts_deleted_at IS NOT NULL)) AS s"
+                " WHERE line_count > 0 ORDER BY started_at DESC, id DESC",
+                scope.ids,
+            )
+            numbers = {int(r["started_at"]): int(r["number"]) for r in await cur.fetchall()}
+            nobody = not await knowers.caught_up_others(scope, members)
+            groups: dict[str, Mapping[str, Collection[str]]] = {}
+            for at, only in (await knowers.sessions_statements(scope, list(numbers))).items():
+                groups[f"s{at}"] = only
+            threads = {
+                str(e["id"]): str(e["name"])
+                for e in await scope.select(
+                    ENTITIES, " AND type = ANY(%s) AND status = %s", [list(THREAD_TYPES), CONFIRMED]
+                )
+            }
+            for tid, only in (await knowers.cards_statements(scope, list(threads))).items():
+                groups[f"t{tid}"] = only
+            counts = await knowers.choose_counts(scope, members, groups)
+        sessions = [
+            (at, numbers[at], counts[f"s{at}"]) for at in numbers if f"s{at}" in counts
+        ]  # (newest first)
+        stories = sorted(
+            ((t, threads[t], counts[f"t{t}"]) for t in threads if f"t{t}" in counts),
+            key=lambda x: (-sum(x[2].values()), x[1].casefold()),
+        )
+        return JoinChoices(
+            members, sessions[:CHOICES_MAX], stories[:CHOICES_MAX], len(sessions), len(stories),
+            nobody,
+        )  # fmt: skip
+
+    async def session_number(self, guild_id: int, campaign_id: str, started_at: int) -> int | None:
+        """A session's number as the transcripts count them (a deleted one keeps its place)."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT number FROM (SELECT started_at, row_number() OVER (ORDER BY started_at, id)"
+                " AS number FROM transcript_sessions WHERE guild_id = %s AND campaign_id = %s"
+                " AND (line_count > 0 OR transcripts_deleted_at IS NOT NULL)) AS s"
+                " WHERE started_at = %s LIMIT 1",
+                (guild_id, campaign_id, started_at),
+            )
+            row = await cur.fetchone()
+        return None if row is None else int(row["number"])
+
+    async def join_choose(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        group_id: str,
+        *,
+        session_at: int | None = None,
+        thread_id: str | None = None,
+    ) -> Written[tuple[dict[str, int], bool]]:
+        """One "Let me choose" pick (a session's start, or a story thread): each of the question's
+        characters is given what the rest of the party knows from it, one change with one Undo.
+        Returns how many things each was given, and whether this pick answered the question (its
+        Undo then makes it wait again). Nothing given: no change. `AlreadyAnswered` when the
+        question has been answered otherwise ("What the party knows") or has no one left."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            members = await self._choosing(w, group_id, lock=True)
+            if not members:
+                raise join_questions_mod.AlreadyAnswered("Another DM already answered this.")
+            if session_at is not None:
+                only = await knowers.session_statements(w, session_at)
+            elif thread_id is not None:
+                only = await knowers.card_statements(w, thread_id)
+            else:
+                raise MemoryRuleError("Pick a session or a story thread.")
+            told = await knowers.choose_write(w, members, only)
+            first = False
+            if told and w.batch is not None:
+                # (only a question still waiting is answered by a pick: after "Only what everyone
+                # knows" a pick only adds, so its Undo leaves that answer as it was)
+                cur = await w.conn.execute(
+                    "UPDATE memory_join_questions SET status = 'chosen', answered_at = %s,"
+                    " answered_batch = %s WHERE guild_id = %s AND campaign_id = %s"
+                    " AND group_id = %s AND status = 'waiting' RETURNING id",
+                    (w.now, w.batch, *w.ids, group_id),
+                )
+                first = bool(await cur.fetchall())
+                await w.conn.execute(
+                    "UPDATE memory_join_questions SET pick_batches = pick_batches || %s::bigint"
+                    " WHERE guild_id = %s AND campaign_id = %s AND group_id = %s"
+                    " AND status IN ('waiting', 'everyone', 'chosen')",
+                    (w.batch, *w.ids, group_id),
+                )
+            return Written((told, first), w.batch if told else None)
+
+    async def join_from_session(
+        self, guild_id: int, campaign_id: str, entity_id: str, started_at: int
+    ) -> Written[party_record.Span]:
+        """ "Or pick a session…" with a later session: the stretch is dated from that session's
+        start (one change, one Undo). Sessions were missed, so the join question stands."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            try:
+                span = await party_record.move_start(w, entity_id, started_at)
+            except party_record.PartyError as exc:
+                raise MemoryRuleError(str(exc)) from exc
+            return Written(span, w.batch)
+
     async def make_party(self, guild_id: int, campaign_id: str) -> party_mod.Filled:
         """The party of a campaign (#3954): made with every new campaign, and once for each
         campaign that has none (the fill at the bot's start). The DM's write, one change (one
@@ -1917,6 +3841,7 @@ class MemoryStore:
         source: str,
         from_session_at: int | None = None,
         kind: str = "",
+        heard_from: Sequence[int] | None = None,
     ) -> Written[Entity]:
         """The DM records a deed (#1732): something a player character or the party did that
         mattered to up to five NPCs, groups or places, and how it landed (`DEED_EFFECTS`). One
@@ -1962,6 +3887,12 @@ class MemoryStore:
                 {
                     "id": new_id(), "type": DEED, "name": words[:DEED_NAME_MAX],
                     "description": words, "status": CONFIRMED, "merged_into": None,
+                    # (#5333: `heard_from`, a reading's speakers when the words are theirs;
+                    # otherwise the DM's own words when the DM wrote it)
+                    **dfrom.columns(
+                        dfrom.heard_or_unknown(heard_from) if heard_from is not None
+                        else dfrom.BY_DM if source == DM else None
+                    ),
                     "source": source, "created_at": w.now, "played_by": None, "role": None,
                     "needs_look": False, "unique_item": None, "audience_limited": False,
                     "party": False,
@@ -2287,6 +4218,8 @@ class MemoryStore:
                 "type": kind,
                 "name": unnamed_mod.stored(word, anchor_name),
                 "description": details.strip(),
+                # (#5333: no caller gives details today; any that does is of unknown source)
+                **dfrom.columns(None),
                 "status": PROPOSED,
                 "merged_into": None,
                 "source": "extractor",
@@ -2425,23 +4358,245 @@ class MemoryStore:
         async with self._read(guild_id, campaign_id, snapshot=True) as scope:
             return await _audience(scope, clue_id)
 
+    # ---- 🤫 questions: public never becomes secret by itself (#4524) -------------------------
+
+    async def secret_questions_waiting(
+        self, guild_id: int, campaign_id: str
+    ) -> list[secret_questions_mod.Question]:
+        """The 🤫 questions waiting for the DM, oldest first (`secret_questions`)."""
+        async with self._db.guild(guild_id) as conn:
+            return await secret_questions_mod.waiting(conn, guild_id, campaign_id)
+
+    async def secret_questions_count(self, guild_id: int, campaign_id: str) -> int:
+        async with self._db.guild(guild_id) as conn:
+            return await secret_questions_mod.count(conn, guild_id, campaign_id)
+
+    async def secret_questions_still_waiting(
+        self, guild_id: int, campaign_id: str, ids: Collection[str]
+    ) -> int:
+        """How many of these 🤫 questions still wait: a run's count for its note, leaving out one a
+        refused write or an Undo in the same run took back (#4524 slice 2)."""
+        if not ids:
+            return 0
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT count(*) AS n FROM secret_questions WHERE guild_id = %s"
+                " AND campaign_id = %s AND id = ANY(%s) AND status = 'waiting'",
+                (guild_id, campaign_id, sorted(set(ids))),
+            )
+            row = await cur.fetchone()
+        return int(row["n"]) if row is not None else 0
+
+    async def secret_questions_asked_in(
+        self, guild_id: int, campaign_id: str, batches: Collection[int | None]
+    ) -> int:
+        """How many 🤫 questions these writes asked (the guard's count for a caller's notice: "1
+        question for you", the ruling's point 1). A change asked before is not asked again, so it
+        is not counted again. A write that changed nothing but held something back has no batch:
+        its caller reads `Changes.held_back` (or `Written` from `ask_replace`) instead."""
+        ids = sorted({b for b in batches if b is not None})
+        if not ids:
+            return 0
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT count(*) AS n FROM secret_questions WHERE guild_id = %s"
+                " AND campaign_id = %s AND batch = ANY(%s)",
+                (guild_id, campaign_id, ids),
+            )
+            row = await cur.fetchone()
+        return int(row["n"]) if row is not None else 0
+
+    async def ask_replace(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        relation_id: str,
+        *,
+        by: str,
+        end_at: int,
+        label: str,
+        batch: int | None = None,
+    ) -> Written[bool]:
+        """A backstory connection the DM just kept (`by`) would have ended this public one at
+        `end_at` (`backstory_keep.end_replaced`): it was not ended, and the DM is asked "Did this
+        change? Keep both / End the old one" instead (the ruling's E). Asked only once the new one
+        is kept, so a keep that fails asks nothing; `batch` is the keep's, so an Undo of the keep
+        takes the question back with it. True when the question is new."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            w.evidence = {"label": label}
+            new = await secret_questions_mod.ask(
+                w, secret_questions_mod.REPLACE, "memory_relations", relation_id,
+                {"end": True, "by": by, "at": int(end_at)},
+            )  # fmt: skip
+            if new and batch is not None:
+                await w.conn.execute(
+                    "UPDATE secret_questions SET batch = %s WHERE guild_id = %s"
+                    " AND campaign_id = %s AND id = ANY(%s)",
+                    (batch, *w.ids, w.asked),
+                )
+                w.asked.clear()  # (the keep's batch, not this write's)
+            return Written(new, w.batch)
+
+    async def answer_secret_question(
+        self, guild_id: int, campaign_id: str, question_id: str, make_secret: bool, *, source: str
+    ) -> Written[str]:
+        """The DM's answer to a 🤫 question. Keep it known (or Keep both) changes nothing but the
+        answer, remembered so the same change is never asked again; Make it secret (or End the
+        old one) is the DM's own choice, made with the same rules as their own buttons, in one
+        change with one ↩ Undo (which puts the question back to waiting). An item gone since, or
+        a replacement no longer kept, is only marked answered."""
+        if source != DM:
+            raise MemoryRuleError(ONLY_DM_SAYS)
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT kind, change FROM secret_questions WHERE guild_id = %s"
+                " AND campaign_id = %s AND id = %s",
+                (guild_id, campaign_id, question_id),
+            )
+            found = await cur.fetchone()
+        if found is not None and found["kind"] == secret_questions_mod.REVEAL:
+            if not make_secret and "common" in (found["change"] or {}):
+                # (a 🌍 World read's reveal is made the way the read makes it, many changes with
+                # one Undo: `world_reveal.answer`, which this store can't call)
+                raise MemoryRuleError(WORLD_ANSWER)
+            # (its default is the secret: Keep it secret only records it, Let them know is the
+            # DM's own change, one ↩ Undo)
+            if not make_secret:
+                return Written(
+                    question_id, await self._apply_reveal(guild_id, campaign_id, question_id)
+                )
+            async with self._db.guild(guild_id) as conn:
+                cur = await conn.execute(
+                    "UPDATE secret_questions SET status = 'made_secret' WHERE guild_id = %s"
+                    " AND campaign_id = %s AND id = %s AND status = 'waiting'",
+                    (guild_id, campaign_id, question_id),
+                )
+                if not cur.rowcount:
+                    raise MemoryRuleError(secret_questions_mod.GONE)
+            return Written(question_id, None)
+        if make_secret:
+            return Written(
+                question_id, await self._apply_secret(guild_id, campaign_id, question_id)
+            )
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "UPDATE secret_questions SET status = 'kept_known' WHERE guild_id = %s"
+                " AND campaign_id = %s AND id = %s AND status = 'waiting'",
+                (guild_id, campaign_id, question_id),
+            )
+            if not cur.rowcount:
+                raise MemoryRuleError(secret_questions_mod.GONE)
+        return Written(question_id, None)
+
+    async def _apply_reveal(self, guild_id: int, campaign_id: str, question_id: str) -> int | None:
+        """Let them know (a 🤫 reveal question, #4524): the DM's secret name the players knew on a
+        merged-away entry is shown, and the who-knows rows that slept under the question wake.
+        The question is locked and answered in the same change; its Undo hides the name again,
+        puts the rows back to sleep and the question back to waiting."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            cur = await w.conn.execute(
+                "SELECT item_id, status FROM secret_questions WHERE guild_id = %s"
+                " AND campaign_id = %s AND id = %s FOR UPDATE",
+                (*w.ids, question_id),
+            )
+            q = await cur.fetchone()
+            if q is None or q["status"] != secret_questions_mod.WAITING:
+                raise MemoryRuleError(secret_questions_mod.GONE)
+            alias_id = str(q["item_id"])
+            alias = await w.get(ALIASES, alias_id)
+            if alias is not None and alias["status"] != REJECTED and alias["secret"]:
+                await self._change_alias(w, alias_id, DM, None, False)
+            await knowers.wake_under(w, "alias_id", alias_id, question_id)
+            await w.conn.execute(
+                "UPDATE secret_questions SET status = 'kept_known', answered_batch = %s"
+                " WHERE guild_id = %s AND campaign_id = %s AND id = %s",
+                (w.batch, *w.ids, question_id),
+            )
+            return w.batch
+
+    async def _apply_secret(self, guild_id: int, campaign_id: str, question_id: str) -> int | None:
+        """Make it secret / End the old one (#4524): the change a 🤫 question held back, as the
+        DM's own choice (`dm_chose_secret`), keeping the rules of the DM's own buttons (a player's
+        character is never hidden, a clue's audience needs someone, a main name is never secret).
+        The question is locked, checked and answered in the same change, so a Keep it known from
+        another screen can't cross it, and its Undo puts the question back to waiting. Returns
+        the batch; None when there was nothing left to change."""
+        async with self._write(guild_id, campaign_id, DM, dm_chose_secret=True) as w:
+            cur = await w.conn.execute(
+                "SELECT kind, item_table, item_id, change, status FROM secret_questions"
+                " WHERE guild_id = %s AND campaign_id = %s AND id = %s FOR UPDATE",
+                (*w.ids, question_id),
+            )
+            q = await cur.fetchone()
+            if q is None or q["status"] != secret_questions_mod.WAITING:
+                raise MemoryRuleError(secret_questions_mod.GONE)
+            await self._make_secret(w, q)
+            await w.conn.execute(
+                "UPDATE secret_questions SET status = 'made_secret', answered_batch = %s"
+                " WHERE guild_id = %s AND campaign_id = %s AND id = %s",
+                (w.batch, *w.ids, question_id),
+            )
+            return w.batch
+
+    async def _make_secret(self, w: Changes, q: Mapping[str, Any]) -> None:
+        """The held-back change itself, inside `_apply_secret`'s write."""
+        table = BY_NAME[str(q["item_table"])]
+        item_id = str(q["item_id"])
+        change = dict(q["change"])
+        item = await w.get(table, item_id)
+        if item is None or item.get("status") in (REJECTED, MERGED):
+            return
+        if q["kind"] == secret_questions_mod.REPLACE:
+            by = await w.get(RELATIONS, str(change.get("by", "")), lock=False)
+            if by is None or by["status"] != CONFIRMED or item["to_session_at"] is not None:
+                return  # (the new one was taken back, or the old one ended since)
+            at = int(change["at"])
+            _check_span(item["from_session_at"], at)
+            await w.update(RELATIONS, item_id, {"to_session_at": at})
+        elif "knowers_off" in change:
+            kind = {"memory_entities": "entry", "memory_relations": "connection",
+                    "memory_aliases": "alias"}[table.name]  # fmt: skip
+            await knowers.take_off(w, kind, item_id, [str(e) for e in change["knowers_off"]])
+        elif table is ALIASES:
+            if change.get("secret") and not item["secret"]:
+                await self._change_alias(w, item_id, DM, None, True)
+        elif table is ENTITIES:
+            flags: dict[str, Any] = {}
+            if change.get("hidden_from_players") and not item["hidden_from_players"]:
+                _check_can_hide(item)
+                flags["hidden_from_players"] = True
+            if change.get("audience_limited") and not item["audience_limited"]:
+                if item["type"] != CLUE:
+                    raise MemoryRuleError(ONLY_CLUES)
+                if not await _audience(w, item_id):
+                    raise MemoryRuleError(NEEDS_SOMEONE)
+                flags["audience_limited"] = True
+            if flags:
+                await w.update(ENTITIES, item_id, flags)
+        else:
+            flags = {c: True for c in ("secret", "unrevealed") if change.get(c) and not item[c]}
+            if flags:
+                await w.update(RELATIONS, item_id, flags)
+
     async def set_hidden_from_players(
-        self, guild_id: int, campaign_id: str, entity_id: str, hidden: bool, *, source: str
+        self,
+        guild_id: int,
+        campaign_id: str,
+        entity_id: str,
+        hidden: bool,
+        *,
+        source: str,
+        dm_chose_secret: bool,
     ) -> Written[Entity]:
         """The DM's switch "Players don't know this one yet" (#2321), on any entry: on, the entry
         is the DM's alone like a clue only some know; off ("Players know it now"), everyone
         sees it. Not a clue's audience (`set_audience_limited`), which has its own rules."""
         if source != DM:
             raise MemoryRuleError(ONLY_DM_SAYS)
-        async with self._write(guild_id, campaign_id, source) as w:
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             current = await _entity_row(w, entity_id)
-            if hidden and (
-                current["type"] == PERSON
-                or current["party"]
-                or current["role"] == PLAYER_CHARACTER
-                or current["played_by"] is not None
-            ):  # a player's character is named in the transcript file and the table list
-                raise MemoryRuleError("A player's character can't be hidden from the players.")
+            if hidden:
+                _check_can_hide(current)
             row = await w.update(ENTITIES, entity_id, {"hidden_from_players": hidden})
             return Written(_entity(row), w.batch)
 
@@ -2455,18 +4610,182 @@ class MemoryStore:
         async with self._write(guild_id, campaign_id, "scan") as w:
             shown: list[str] = []
             for row in await w.select(ENTITIES, " AND id = ANY(%s)", [sorted(set(entity_ids))]):
-                if (
-                    row["status"] == CONFIRMED
-                    and row["hidden_from_players"]
-                    and not row["audience_limited"]
-                    and not row["party"]
-                    and row["type"] not in (PERSON, "clue")
-                    and row["role"] != PLAYER_CHARACTER
-                    and row["played_by"] is None
-                ):
+                if _shown_when_said(row):
                     await w.update(ENTITIES, row["id"], {"hidden_from_players": False})
                     shown.append(str(row["id"]))
             return Written(shown, w.batch if shown else None)
+
+    async def ask_world_reveals(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        *,
+        entries: Sequence[str] = (),
+        links: Sequence[str] = (),
+        aliases: Sequence[str] = (),
+        lone: Sequence[str] = (),
+    ) -> int:
+        """A 🌍 World read that may not reveal by itself (the campaign asks first, the read was cut
+        off, or its notice could not be kept) asks instead (#4590 C): one 🤫 reveal question for
+        each hidden entry it names, connection it states and secret other name it gives with its
+        person, `{"common": true}`. And a secret other name it gives on its own (`lone`) asks
+        whether it is the same person (#4590 A), `{"common": true, "lone": true}`. Only what a
+        reveal could show is asked about (an entry by `reveal_said`'s own rule); each change is
+        asked once. Returns how many new questions."""
+        run = secret_questions_mod.current_run()
+        stamp = {secret_questions_mod.RUN: run} if run else {}
+        common = {**secret_questions_mod.COMMON, **stamp}
+        async with self._write(guild_id, campaign_id, DM) as w:
+            ask = secret_questions_mod.ask
+            new = 0
+            for row in await w.select(ENTITIES, " AND id = ANY(%s)", [sorted(set(entries))]):
+                if _shown_when_said(row):
+                    new += await ask(w, secret_questions_mod.REVEAL, ENTITIES.name, row["id"],
+                                     common)  # fmt: skip
+            for row in await w.select(RELATIONS, " AND id = ANY(%s)", [sorted(set(links))]):
+                if (
+                    row["status"] == CONFIRMED
+                    and row["to_session_at"] is None
+                    and (row["secret"] or row["unrevealed"])
+                ):
+                    new += await ask(w, secret_questions_mod.REVEAL, RELATIONS.name, row["id"],
+                                     common)  # fmt: skip
+            alone = set(lone)
+            for row in await w.select(ALIASES, " AND id = ANY(%s)", [sorted(set(aliases) | alone)]):
+                if row["status"] != REJECTED and row["secret"]:
+                    if row["id"] in alone:
+                        # (only where "yes" can be done: its person is shown, or may be)
+                        owner = await w.get(ENTITIES, row["entity_id"], lock=False)
+                        if owner is None or not (
+                            _shown_when_said(owner) or knowers.entry_shown(owner)
+                        ):
+                            continue
+                    change = (
+                        {**secret_questions_mod.LONE, **stamp} if row["id"] in alone
+                        else common
+                    )  # fmt: skip
+                    new += await ask(
+                        w, secret_questions_mod.REVEAL, ALIASES.name, row["id"], change
+                    )
+            return new
+
+    async def kept_secret_by_the_dm(
+        self, guild_id: int, campaign_id: str, items: Collection[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        """The items (entries, connections, other names) whose 🌍 question the DM answered "Keep it
+        secret" (#4590, Supervisor's ruling 2 on #4605): a later World read never reveals them by
+        itself. The DM can still show one on Who knows this?. By (table, id), as the question
+        holds them."""
+        if not items:
+            return set()
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT DISTINCT item_table, item_id FROM secret_questions WHERE guild_id = %s"
+                " AND campaign_id = %s AND item_id = ANY(%s) AND kind = %s AND status = %s"
+                " AND change ? 'common'",
+                (
+                    guild_id,
+                    campaign_id,
+                    sorted({i for _, i in items}),
+                    secret_questions_mod.REVEAL,
+                    secret_questions_mod.MADE_SECRET,
+                ),
+            )
+            wanted = set(items)
+            found = {(str(r["item_table"]), str(r["item_id"])) for r in await cur.fetchall()}
+            return found & wanted
+
+    async def answer_waiting_world_questions(
+        self, guild_id: int, campaign_id: str, items: Collection[tuple[str, str]], batch: int
+    ) -> int:
+        """A World read showed these items by itself: the 🌍 questions still waiting about them
+        are answered by its change `batch` (#4590, ruling (b) on #4606), so the card stops
+        offering them, and an Undo of that change asks them again; a lone name's "same person?"
+        too, once a read gives that name with its person. Only an Undo of the whole read (newest
+        first, as the upload's Undo does) reaches `batch`. Returns how many it answered."""
+        if not items:
+            return 0
+        wanted = set(items)
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT id, item_table, item_id FROM secret_questions WHERE guild_id = %s"
+                " AND campaign_id = %s AND item_id = ANY(%s) AND kind = %s AND status = %s"
+                " AND change ? 'common'",
+                (
+                    guild_id,
+                    campaign_id,
+                    sorted({i for _, i in wanted}),
+                    secret_questions_mod.REVEAL,
+                    secret_questions_mod.WAITING,
+                ),
+            )
+            ids = [
+                str(r["id"])
+                for r in await cur.fetchall()
+                if (str(r["item_table"]), str(r["item_id"])) in wanted
+            ]
+            if not ids:
+                return 0
+            cur = await conn.execute(
+                "UPDATE secret_questions SET status = %s, answered_batch = %s"
+                " WHERE guild_id = %s AND campaign_id = %s AND id = ANY(%s) AND status = %s",
+                (
+                    secret_questions_mod.KEPT_KNOWN,
+                    batch,
+                    guild_id,
+                    campaign_id,
+                    ids,
+                    secret_questions_mod.WAITING,
+                ),
+            )
+            return int(cur.rowcount or 0)
+
+    async def claim_secret_questions(
+        self, guild_id: int, campaign_id: str, question_ids: Sequence[str]
+    ) -> list[secret_questions_mod.Question]:
+        """Mark these waiting 🌍 reveal questions answered before their reveal is made (#4590), so
+        a second press or another DM can't answer them twice. Returns the ones it took; give them
+        back with `unclaim_secret_questions` if the reveal fails, and record the reveal's first
+        batch with `secret_questions_answered` so its Undo puts them back to waiting."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "UPDATE secret_questions SET status = %s WHERE guild_id = %s"
+                " AND campaign_id = %s AND id = ANY(%s) AND status = %s"
+                " AND kind = %s AND change ? 'common'"
+                " RETURNING id, kind, item_table, item_id, change, label, created_at",
+                (
+                    secret_questions_mod.KEPT_KNOWN,
+                    guild_id,
+                    campaign_id,
+                    sorted(set(question_ids)),
+                    secret_questions_mod.WAITING,
+                    secret_questions_mod.REVEAL,
+                ),
+            )
+            return [secret_questions_mod._question(r) for r in await cur.fetchall()]
+
+    async def unclaim_secret_questions(
+        self, guild_id: int, campaign_id: str, question_ids: Sequence[str]
+    ) -> None:
+        """Give back questions `claim_secret_questions` took when their reveal was not made (it
+        failed, or could not show them yet): they wait again."""
+        async with self._db.guild(guild_id) as conn:
+            await conn.execute(
+                "UPDATE secret_questions SET status = 'waiting' WHERE guild_id = %s"
+                " AND campaign_id = %s AND id = ANY(%s) AND answered_batch IS NULL",
+                (guild_id, campaign_id, sorted(set(question_ids))),
+            )
+
+    async def secret_questions_answered(
+        self, guild_id: int, campaign_id: str, question_ids: Sequence[str], batch: int
+    ) -> None:
+        """The change that answered these questions: undoing it puts them back to waiting."""
+        async with self._db.guild(guild_id) as conn:
+            await conn.execute(
+                "UPDATE secret_questions SET answered_batch = %s WHERE guild_id = %s"
+                " AND campaign_id = %s AND id = ANY(%s)",
+                (batch, guild_id, campaign_id, sorted(set(question_ids))),
+            )
 
     async def split_moments(
         self, guild_id: int, campaign_id: str, times: Collection[int]
@@ -2522,13 +4841,20 @@ class MemoryStore:
         return int(row["n"]) if row else 0
 
     async def set_audience_limited(
-        self, guild_id: int, campaign_id: str, clue_id: str, limited: bool, *, source: str
+        self,
+        guild_id: int,
+        campaign_id: str,
+        clue_id: str,
+        limited: bool,
+        *,
+        source: str,
+        dm_chose_secret: bool,
     ) -> Written[Entity]:
         """The DM's switch "Only some people know this". Turned on only with at least one
         person listed, because a limited clue nobody is listed for would warn about everyone."""
         if source != DM:
             raise MemoryRuleError(ONLY_DM_SAYS)
-        async with self._write(guild_id, campaign_id, source) as w:
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             current = await _entity_row(w, clue_id)
             if current["type"] != CLUE:
                 raise MemoryRuleError(ONLY_CLUES)
@@ -2577,14 +4903,21 @@ class MemoryStore:
         return fact
 
     async def remove_knower(
-        self, guild_id: int, campaign_id: str, clue_id: str, character_id: str, *, source: str
+        self,
+        guild_id: int,
+        campaign_id: str,
+        clue_id: str,
+        character_id: str,
+        *,
+        source: str,
+        dm_chose_secret: bool,
     ) -> Written[tuple[Entity, bool]]:
         """Take a character off a clue's list (their `knows` fact is removed, like any
         connection, and Undo works). Returns the clue and whether the switch turned itself off
         because nobody is left."""
         if source != DM:
             raise MemoryRuleError(ONLY_DM_SAYS)
-        async with self._write(guild_id, campaign_id, source) as w:
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             clue = await _entity_row(w, clue_id)
             facts = await w.select(
                 RELATIONS,
@@ -2633,13 +4966,26 @@ class MemoryStore:
         role: str | None = None,
         hidden_from_players: bool = False,
         session_started_at: int | None = None,
+        described: str | None = None,
+        fold: bool = False,
     ) -> Written[Entity]:
-        """A new person, place or thing, with its name as the first alias. `role`: for a
+        """A new person, place or thing, with its name as the first alias. `described`: for a thing
+        or a place the session singled out with no name of its own, the words as the story said
+        them, without an article (#5173). `role`: for a
         character, player character, NPC or god (the older kinds npc, player_character,
         deity and creature are read as a character with that role). `played_by`: the
         Discord user playing a player character. `hidden_from_players`: the DM's "Players don't
         know this one yet" (#2321), theirs to say. `session_started_at`: the session a name scan
-        found it in, recorded for the split-party check (#4043)."""
+        found it in, recorded for the split-party check (#4043).
+
+        `fold` (a reader's waiting name, #5215 slice 3): a name of two or more words that is exactly
+        one known entry but for a final "s" ("Explorer League" for "Explorer's League") is made and
+        then joined to it in the same transaction, the join its own batch with the `who` source:
+        the DM sees it in Check guesses, ✅ keeps it, and ↩️ Undo ("Not the same") gives it back as
+        its own waiting name, never joined again (`_ai_join_refusal`). Anything else, or a join a
+        limit refuses, stays an ordinary waiting name. The entry returned is the one made (its
+        `merged_into` set when it was joined), with the make's batch: the join's own Undo is the
+        DM's, in Check guesses."""
         if hidden_from_players and source != DM:
             raise MemoryRuleError(ONLY_DM_SAYS)
         check_named(type, name)
@@ -2653,35 +4999,111 @@ class MemoryStore:
         name = clean_text(name)
         if len(description) > DESCRIPTION_MAX:
             raise MemoryRuleError(f"That's too long (at most {DESCRIPTION_MAX} characters).")
+        # (the story's words, at most a name's length: the column's CHECK)
+        if described is not None:
+            described = " ".join(described.split())[:NAME_MAX] or None
         async with self._write(guild_id, campaign_id, source) as w:
-            await _check_player(w, played_by)
-            onto = await _load_ontology(w)
-            onto.active_type(type)
-            _check_role(onto, type, role, played_by)
-            row = await w.insert(
+            row = await _make_entity(
+                w, type=type, name=name, source=source, status=status, description=description,
+                played_by=played_by, role=role, hidden_from_players=hidden_from_players,
+                session_started_at=session_started_at, described=described,
+            )  # fmt: skip
+            made = Written(_entity(row), w.batch)
+            # (a reader's plain waiting name only, never the DM's own: a DM write is reviewed by
+            # `_write` under its own source, which the join's changing of the source would skip)
+            plain = status == PROPOSED and described is None and played_by is None and source != DM
+            try:
+                joined_now = fold and plain and await self._fold_join_in(w, row)
+            except MemoryRuleError:
+                raise
+            except Exception as exc:  # (the join's own failure: the caller retries without it)
+                raise FoldJoinFailed(exc.__class__.__name__) from exc  # (`type` is a kind here)
+            if joined_now:
+                joined = await w.get(ENTITIES, str(row["id"]))
+                assert joined is not None
+                return Written(_entity(joined), made.batch)
+            return made
+
+    async def _fold_join_in(self, w: Changes, gone: dict[str, Any]) -> bool:
+        """`add_entity`'s fold (#5215 slice 3): join the waiting entry just made to the one known
+        entry it is but for a final "s", inside the same write, as a new batch with the `who` source
+        (`join_by_ai`'s door and limits, any kind). True when joined. A secret name that also fits,
+        two that fit, or any refusal leaves it an ordinary waiting name."""
+        from dmbot.memory.s_join import JOIN_WORDS, join_target  # (late: s_join imports scan)
+        from dmbot.memory.scan import card_sound_keys
+
+        name = str(gone["name"])
+        if len(name.split()) < JOIN_WORDS:
+            return False
+        # (the same names as `sound_alikes` reads, secret ones included only to be counted)
+        rows = await w.select(
+            ALIASES,
+            " AND status = 'confirmed' AND sound_codes && %s::text[] AND entity_id <> %s",
+            [list(card_sound_keys(name)), str(gone["id"])],
+        )
+        if not rows:
+            return False
+        live = {
+            str(e["id"]): str(e["name"])
+            for e in await w.select(
                 ENTITIES,
-                {
-                    "id": new_id(),
-                    "type": type,
-                    "name": name,
-                    "description": description.strip(),
-                    "status": status,
-                    "merged_into": None,
-                    "source": source,
-                    "created_at": w.now,
-                    "played_by": played_by,
-                    "role": role,
-                    "needs_look": False,
-                    "unique_item": None,
-                    "hidden_from_players": hidden_from_players,
-                },
+                " AND id = ANY(%s) AND status = 'confirmed'",
+                [sorted({str(a["entity_id"]) for a in rows})],
             )
-            await w.insert(ALIASES, _new_alias(w, row["id"], name, "full", status, False, None))
-            if session_started_at is not None:
-                await record_name_session(w, str(row["id"]), session_started_at)
-            if role == PLAYER_CHARACTER and played_by is not None:
-                await _sync_plays(w, row["id"])
-            return Written(_entity(row), w.batch)
+        }
+        shown: list[tuple[str, str, str]] = []
+        hidden: list[tuple[str, str, str]] = []  # (secret names: only counted, never shown)
+        for a in rows:
+            if str(a["entity_id"]) in live:
+                fit = (str(a["entity_id"]), str(a["text"]), live[str(a["entity_id"])])
+                (hidden if a["secret"] else shown).append(fit)
+        target = join_target(name, shown, hidden)
+        if target is None:
+            return False
+        keep = await _entity_row(w, target)
+        if await _ai_join_refusal(w, keep, gone, any_kind=True):
+            return False
+        if w.asked or w.join_asked:
+            return False  # (a question this write asked would move into the join's batch)
+        w.new_batch()  # (its own Undo: the waiting entry it was made as stays)
+        # (each change row carries the source in force when it is written: the make's rows stay
+        # `scan`, the join's are `who`, as Check guesses and the undo-sticks rule read them;
+        # `_write`'s own work after the yield never reads the source)
+        w.source = WHO_SOURCE
+        await self._merge_in(
+            w, target, str(gone["id"]), source=WHO_SOURCE, dm_said_same=True, keep_own_flags=True
+        )
+        return True
+
+    async def link_new_event(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        thread_id: str,
+        name: str,
+        *,
+        ends_it: bool,
+        source: str,
+        from_session_at: int | None = None,
+    ) -> Written[Relation]:
+        """A new event the DM typed, and its link to the thread (advances or ends it), in ONE write
+        (#4950): if the link fails nothing is made, so no unlinked event is left behind, and one
+        Undo takes both. Made as any name the DM types: kept, and hidden from the players until
+        they learn it (#2404)."""
+        if source != DM:
+            raise MemoryRuleError("Only the DM can do that.")
+        check_named("event", name)
+        async with self._write(guild_id, campaign_id, source) as w:
+            row = await _make_entity(
+                w, type="event", name=clean_text(name), source=source, status=CONFIRMED,
+                description="", played_by=None, role=None, hidden_from_players=True,
+                session_started_at=None,
+            )  # fmt: skip
+            fact, _flags = await self.add_relation_in(
+                w, str(row["id"]), "resolves" if ends_it else "advances", thread_id,
+                confidence=1.0, status=CONFIRMED, from_session_at=from_session_at,
+            )  # fmt: skip
+            return Written(fact, w.batch)
 
     async def name_met(
         self,
@@ -2737,6 +5159,8 @@ class MemoryStore:
                 {
                     "id": new_id(), "type": kind, "name": name,
                     "description": _met_description(str(row["what"]), int(row["count"])),
+                    # (the words the table said when they met them, #5333)
+                    **dfrom.columns(dfrom.heard_or_unknown(int(u) for u in row["speaker_ids"])),
                     "status": CONFIRMED, "merged_into": None, "source": DM,
                     "created_at": w.now, "played_by": None, "role": role,
                     "needs_look": False, "unique_item": None,
@@ -2946,6 +5370,7 @@ class MemoryStore:
                     {
                         "id": entity_id, "type": kind, "name": name,
                         "description": n.note[:DESCRIPTION_MAX],
+                        **dfrom.columns(n.note_from),
                         "status": n.status, "merged_into": None,
                         "source": entity_source or source,
                         "created_at": w.now, "played_by": None, "role": role,
@@ -3157,8 +5582,9 @@ class MemoryStore:
         """A language a character knows from the story (#4229): the DM's word ("dm"), or DMbot's
         read of the lore or a session ("read", until the DM checks it). Never in the graph: a
         character with a sheet keeps its languages there, so the DM is told to change the sheet and
-        a read is skipped (None). Kept once per character; the DM's word on one DMbot read checks
-        it."""
+        a read is skipped (None). A read of one the DM said no to is skipped too (None, #4362); the
+        DM's own word turns that no back into a yes. Kept once per character; the DM's word on one
+        DMbot read checks it."""
         name = clean_text(name, STORY_LANGUAGE_MAX)
         key = name_key(name)  # (can come out longer than the name: "ß" is "ss")
         if not key:
@@ -3178,6 +5604,8 @@ class MemoryStore:
             for old in await w.select(
                 STORY_LANGUAGES, " AND entity_id = %s AND name_key = %s", [entity_id, key]
             ):
+                if old["given_by"] == LANGUAGE_NOT and given_by != DM:
+                    return Written(None, w.batch)  # (the DM said no: never read in again, #4362)
                 if given_by == DM and old["given_by"] != DM:
                     old = await w.update(STORY_LANGUAGES, old["id"], {"given_by": DM})
                 return Written(_story_language(old), w.batch)
@@ -3198,13 +5626,12 @@ class MemoryStore:
     async def remove_story_language(
         self, guild_id: int, campaign_id: str, language_id: str, *, source: str
     ) -> Written[None]:
-        """Take a language from the story away (the DM's call, #4229); Undo brings it back."""
+        """Take a language from the story away (the DM's call, #4229); Undo brings it back. The
+        row stays as the DM's no (#4362), so no later read gives it again; the DM's own word can."""
         if source != DM:
             raise MemoryRuleError("Only the DM can change that.")
         async with self._write(guild_id, campaign_id, source) as w:
-            if await w.get(STORY_LANGUAGES, language_id) is None:
-                raise MemoryRuleError("That language is gone already.")
-            await w.delete(STORY_LANGUAGES, language_id)
+            await language_rows.say_not(w, language_id)
             return Written(None, w.batch)
 
     async def check_story_languages(
@@ -3238,9 +5665,31 @@ class MemoryStore:
         reads the sheet). The caller shows them to the campaign's DMs only."""
         async with self._read(guild_id, campaign_id) as scope:
             rows = await scope.select(
-                STORY_LANGUAGES, " AND entity_id = %s ORDER BY created_at, id", [entity_id]
+                STORY_LANGUAGES,
+                # (LANGUAGE_NOT, the DM's no: never shown, #4362)
+                " AND entity_id = %s AND given_by <> 'not' ORDER BY created_at, id",
+                [entity_id],
             )
         return [_story_language(r) for r in rows]
+
+    async def languages_said_no(
+        self, guild_id: int, campaign_id: str, entity_ids: Sequence[str]
+    ) -> dict[str, set[str]]:
+        """The languages the DM has said no to (#4362), as name keys by character: a lore upload
+        never asks about one of these again ("Does Brewner speak Giant?"), since `languages_known`
+        leaves them out on purpose. DM-side only."""
+        if not entity_ids:
+            return {}
+        async with self._read(guild_id, campaign_id) as scope:
+            rows = await scope.select(
+                STORY_LANGUAGES,
+                " AND entity_id = ANY(%s) AND given_by = 'not'",  # (LANGUAGE_NOT: a literal here)
+                [list(entity_ids)],
+            )
+        out: dict[str, set[str]] = {}
+        for r in rows:
+            out.setdefault(str(r["entity_id"]), set()).add(str(r["name_key"]))
+        return out
 
     async def languages_known(
         self, guild_id: int, campaign_id: str, entity_ids: Sequence[str]
@@ -3432,8 +5881,16 @@ class MemoryStore:
                     "unnamed_role": None,
                     "unnamed_what": None,
                     "description": description,
+                    # (#5333: the label's words have no recorded source, so any of them in it
+                    # makes the description's source unknown; kept whole, it keeps its mark)
+                    **dfrom.columns(dfrom.of_row(current) if description == had else None),
                 }
                 keep_old = False
+            if current.get("described"):
+                # The DM giving a description a name (#5173, "Give it a name…"): a name now. The
+                # story's words for it stay as another name, as a merge keeps them, so the reader
+                # never offers "the gemstone mine" again as something new.
+                changes["described"] = None
             row = await w.update(ENTITIES, entity_id, changes)
             await _relabel_unnamed(
                 w,
@@ -3521,7 +5978,8 @@ class MemoryStore:
                 await w.update(ALIASES, kept[0]["id"], {"status": CONFIRMED})
             if alias["kind"] == "old":  # an old spelling made the name is listened for again
                 await w.update(ALIASES, alias_id, {"kind": "full"})
-            row = await w.update(ENTITIES, entity_id, {"name": alias["text"]})
+            # (⭐ another name as the main one is the DM naming it: no longer a description, #5173)
+            row = await w.update(ENTITIES, entity_id, {"name": alias["text"], "described": None})
             return Written(_entity(row), w.batch)
 
     async def set_note(
@@ -3542,7 +6000,10 @@ class MemoryStore:
             current = await _entity_row(w, entity_id)
             if current["status"] != PROPOSED:
                 raise MemoryRuleError(NOT_FOUND)
-            row = await w.update(ENTITIES, entity_id, {"description": note})
+            # (#5333: the DM's own words; a scan's note is DMbot's, from lines it keeps no
+            # speakers of, so unknown)
+            mark = dfrom.BY_DM if source == DM else None
+            row = await w.update(ENTITIES, entity_id, {"description": note, **dfrom.columns(mark)})
             return Written(_entity(row), w.batch)
 
     async def set_players_text(
@@ -3581,9 +6042,26 @@ class MemoryStore:
         source: str,
         played_by: int | None = None,
         role: str | None = None,
+        as_kin: bool = False,
+        heard: Collection[str] | None = None,
+        may_rule: Collection[str] = (),
     ) -> Written[Entity]:
         """The DM says a suggested name is real: what it is (and, for a character, its
-        role), confirmed with all its names, in one change (one undo, one reload)."""
+        role), confirmed with all its names, in one change (one undo, one reload). The DM's own
+        stated claims about it whose other end is kept are kept in that same change (#4636,
+        `ClaimStore.keep_dm_claims_in`).
+
+        `heard` (the new name card, #5133 slice 3c-2b): the other spellings it was heard as. They
+        are not kept as its names: each one in `may_rule` (the pure guard's, `heard_rules`) that
+        no other entry has as a name and that has no rule yet becomes a "change to" rule for the
+        Cleaner; the rest are dropped. All in this same change, so one Undo takes back the yes and
+        the rules; `Written.rules` names the rules made.
+
+        `as_kin` (#4636 part 1): an unnamed person kept because the character it hangs off is
+        kept ("Brewner's daughter"). An unnamed person is the DM's alone anyway, but once the DM
+        names it, it is never more visible than its tie: it is kept hidden from players, in this
+        same change, when its character is, or when any tie between the two (kept or waiting) is
+        secret (`_kin_hidden`)."""
         if source != DM:
             raise MemoryRuleError("Only the DM can confirm that.")
         asked = type
@@ -3597,6 +6075,11 @@ class MemoryStore:
             _check_role(onto, type, role, played_by)
             before = await _entity_row(w, entity_id)
             check_named(asked, before["name"])
+            # (only an unnamed person is kept as kin: a named entry passed in is left as it is)
+            kin = as_kin and bool(before["unnamed"])
+            if kin and not await _kin_ties(w, before):
+                raise MemoryRuleError(NO_KIN_TIE)
+            hide = kin and await _kin_hidden(w, before)
             # A session's new name said only while the party was split: kept from the players who
             # weren't there (#4037), in this same update (one change per entry, one Undo).
             scene = (
@@ -3615,10 +6098,15 @@ class MemoryStore:
                     "needs_look": False,
                     "unique_item": None,
                     **_note_cleared(before),
-                    **({"hidden_from_players": True} if scene is not None else {}),
+                    **({"hidden_from_players": True} if scene is not None or hide else {}),
                 },
             )
             learned = await learn_names_in_scene(w, entity_id, scene) if scene is not None else 0
+            # (never the name itself, nor a one-word spelling of it that differs by capitals only)
+            spelled = {
+                name_key(h) for h in heard or () if not heard_rules.only_capitals(before["name"], h)
+            } - {name_key(before["name"])}
+            made = await self._heard_rules(w, entity_id, spelled, may_rule) if spelled else ()
             for alias in await w.select(
                 ALIASES, " AND entity_id = %s AND status = 'proposed'", [entity_id]
             ):
@@ -3629,8 +6117,141 @@ class MemoryStore:
             )
             row = await _entity_row(w, entity_id)
             await _sync_plays(w, entity_id)
+            if kin:  # (its stated tie to its character, in this same change: #4636 part 1)
+                await self._keep_kin_ties(w, before)
+            # (#4636: the DM's own words about it, once its other end is kept too, in this same
+            # change, never asked as questions any more)
+            from dmbot.memory.claims import ClaimStore
+
+            await ClaimStore(self).keep_dm_claims_in(w, [entity_id])
+            await _rematch_pins(w, entity_id)  # (a map's pin with its name, #4670)
             said = "" if scene is None else "group" if learned else "unknown"
-            return Written(_entity(row), w.batch, split=said)
+            return Written(_entity(row), w.batch, split=said, rules=made)
+
+    @staticmethod
+    async def _heard_rules(
+        w: Changes, entity_id: str, spelled: set[str], may_rule: Collection[str]
+    ) -> tuple[str, ...]:
+        """`confirm_entity`'s heard spellings (#5133 slice 3c-2b): each of this entry's names with
+        one of these keys is dropped, and becomes a "change to" rule when the pure guard allowed it,
+        no other entry has it as a name (a name, a "not a name", a secret one: a rule would rewrite
+        it) and no rule for those words exists yet (a "keep as heard" wins over any fix)."""
+        allowed = {name_key(m) for m in may_rule}
+        made: list[str] = []
+        for alias in await w.select(ALIASES, " AND entity_id = %s", [entity_id]):
+            key = alias["key"]
+            # (only what was heard: a misheard spelling, or the one a rename kept; a short form
+            # inside the name, "Vane" for "Oskar Vane", or a DM's nickname stays one of its names)
+            if key not in spelled or alias["kind"] not in HEARD_KINDS:
+                continue
+            await w.delete(ALIASES, alias["id"])
+            text = clean_text(alias["text"])
+            heard_key = lookup_key(text)
+            if (
+                key not in allowed
+                or await w.select(ALIASES, " AND key = %s AND entity_id <> %s", [key, entity_id])
+                or await w.select(CORRECTIONS, " AND heard_key = %s", [heard_key])
+            ):
+                continue
+            await w.insert(
+                CORRECTIONS,
+                {
+                    "id": new_id(),
+                    "heard": text,
+                    "heard_key": heard_key,
+                    "entity_id": entity_id,
+                    "action": FIX,
+                    "source": DM,
+                    "created_at": w.now,
+                },
+            )
+            made.append(text)
+        return tuple(made)
+
+    async def has_kin_tie(self, guild_id: int, campaign_id: str, entity_id: str) -> bool:
+        """Whether an unnamed relative has a stated tie to its character (`_kin_ties`): what a
+        dry run of the sure step counts by, as `confirm_entity(as_kin=True)` checks it. Read
+        only."""
+        async with self._read(guild_id, campaign_id) as scope:
+            row = await scope.get(ENTITIES, entity_id, lock=False)
+            return row is not None and await _kin_ties(scope, row) > 0  # type: ignore[arg-type]
+
+    async def _keep_kin_ties(self, w: Changes, row: Mapping[str, Any]) -> int:
+        """Keep an unnamed relative's stated ties to its character with it, in its keep's own
+        write (#4636 part 1, Supervisor's send-back): so the DM is not asked the tie instead of the
+        name, and one Undo takes both back. Each waiting one is kept as the backstory keep keeps
+        it (`backstory_keep.keep_all`): the DM's, unrevealed (the relative is the DM's alone until
+        named, so the table has not said it), secret when the line was, known by the backstory's
+        own character, its family role's direction kept. A waiting connection already in the
+        graph is kept (its status upgraded, never made secret). One DMbot worked out, assumed or
+        handed over stays a question. The waiting rows are taken off the list in this same write.
+        How many were kept."""
+        anchor_id = str(row["unnamed_anchor"])
+        pair = (*w.ids, row["id"], anchor_id, anchor_id, row["id"])
+        between = (
+            " WHERE guild_id = %s AND campaign_id = %s"
+            " AND ((subject_id = %s AND object_id = %s) OR (subject_id = %s AND object_id = %s))"
+        )
+        kept = 0
+        cur = await w.conn.execute(
+            "SELECT id, subject_id, predicate, object_id, quote, secret, detail, decided, known_by,"
+            " upload FROM backstory_links" + between + " AND inferred_reason = ''"
+            " AND NOT assumed AND hand_over = '' ORDER BY created_at",
+            pair,
+        )
+        for link in await cur.fetchall():
+            made, _flags = await self.add_relation_in(
+                w, str(link["subject_id"]), str(link["predicate"]), str(link["object_id"]),
+                confidence=1.0, status=CONFIRMED, detail=str(link["detail"]),
+                secret=bool(link["secret"]), unrevealed=True,
+                directional=kin.directional(str(link["detail"])),
+                decided=str(link["decided"]) or None, keep_flags=True,
+            )  # fmt: skip
+            known_by = str(link["known_by"])
+            if known_by and not link["secret"]:
+                # (the uploader's character knows it from the start, as `add_relation` does)
+                try:
+                    held = (await knowers.connection_knowers(w, [made.id])).get(made.id, [])
+                    if known_by not in held:
+                        fresh = not await knowers.holds(w, "connection", made.id, known_by)
+                        # (`held` is player characters only: an NPC who knows it stays, #4972)
+                        await knowers.set_connection_knowers(
+                            w, made.id, [*held, known_by], players_only=True
+                        )
+                        if fresh:  # (the backstory's own character: never copied, #4795)
+                            await knowers.mark_backstory(w, "connection", made.id, known_by)
+                except MemoryRuleError:
+                    log.info("A kept tie's first knower was refused")
+            if link["upload"]:  # (where it came from, for the DM's "Why?", #2946)
+                # (a waiting backstory link is queued only by the 📜 read or the website's lore
+                # upload, both confirmed as the DM's own writing, #3742)
+                await w.conn.execute(
+                    "INSERT INTO memory_link_sources (guild_id, campaign_id, relation_id, label,"
+                    " quote, created_at, inferred_reason, upload_kind)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, '', %s) ON CONFLICT DO NOTHING",
+                    (
+                        *w.ids, made.id, str(link["upload"])[:120], str(link["quote"])[:240],
+                        w.now, UPLOAD_OWN_WRITING,
+                    ),
+                )  # fmt: skip
+            # (answered: off the list in this same write, as the DM's own keep takes it off)
+            await w.conn.execute(
+                "DELETE FROM backstory_links WHERE guild_id = %s AND campaign_id = %s AND id = %s",
+                (*w.ids, link["id"]),
+            )
+            kept += 1
+        for rel in await w.select(
+            RELATIONS,
+            " AND status = %s AND ((subject_id = %s AND object_id = %s)"
+            " OR (subject_id = %s AND object_id = %s))",
+            [PROPOSED, row["id"], anchor_id, anchor_id, row["id"]],
+        ):
+            await self.add_relation_in(
+                w, str(rel["subject_id"]), str(rel["predicate"]), str(rel["object_id"]),
+                confidence=1.0, status=CONFIRMED, detail=str(rel["detail"]), keep_flags=True,
+            )  # fmt: skip
+            kept += 1
+        return kept
 
     async def confirm_kinds(
         self,
@@ -3715,7 +6336,24 @@ class MemoryStore:
                     " AND status = 'proposed' AND entity_id = ANY(%s)",
                     [ids],
                 )
+            # (#4636: the DM's own words about each, as `confirm_entity` keeps them)
+            from dmbot.memory.claims import ClaimStore
+
+            await ClaimStore(self).keep_dm_claims_in(w, [str(i) for i in ids])
             return Written(len(ids), w.batch, split_counts=(heard, not_told))
+
+    async def rejected_keys(self, guild_id: int, campaign_id: str) -> set[str]:
+        """The names the DM said are not names ("Not a name"), as keys: a subset of `known_keys`,
+        so a reader can say why it left a name out (docs/design/session_names.md, slice 2)."""
+        async with self._read(guild_id, campaign_id) as scope:
+            cur = await scope.conn.execute(
+                "SELECT a.key FROM memory_aliases a JOIN memory_entities e"
+                " ON e.guild_id = a.guild_id AND e.campaign_id = a.campaign_id"
+                " AND e.id = a.entity_id"
+                " WHERE a.guild_id = %s AND a.campaign_id = %s AND e.status = 'rejected'",
+                scope.ids,
+            )
+            return {str(r["key"]) for r in await cur.fetchall()}
 
     async def known_keys(self, guild_id: int, campaign_id: str) -> set[str]:
         """Every name and word DMbot already has an answer for in this campaign, whatever
@@ -3729,6 +6367,39 @@ class MemoryStore:
                 (*scope.ids, *scope.ids),
             )
             return {str(r["key"]) for r in await cur.fetchall()}
+
+    async def calendar_keys(self, guild_id: int, campaign_id: str) -> set[str]:
+        """The name keys of the campaign's calendar (#5364): its months, seasons, festivals and
+        weekdays and the extra day. The name finders leave them out, so "Summer" or "Midwinter" is
+        never offered as a new name. **Not** `known_keys`: that is "names DMbot holds", which lore
+        reads and the recap treat as entries; a calendar word is not one. A character or place
+        that shares a calendar word is added by hand (a known limit). Nothing for Days or a
+        definition that no longer reads."""
+        async with self._read(guild_id, campaign_id) as scope:
+            cur = await scope.conn.execute(
+                "SELECT calendar_kind, calendar_def FROM game_clocks"
+                " WHERE guild_id = %s AND campaign_id = %s",
+                scope.ids,
+            )
+            clock = await cur.fetchone()
+        if clock is None:
+            return set()
+        return {name_key(n) for n in calendar_names(clock["calendar_kind"], clock["calendar_def"])}
+
+    async def calendar_words(self, guild_id: int, campaign_id: str) -> list[str]:
+        """The campaign's calendar words as its calendar spells them ("Ches'tal", "Midwinter"), for
+        the name reader, which matches the lines' own spelling (#5378); `calendar_keys` is the same
+        set as name keys. Empty for Days, no clock, or a definition that no longer reads."""
+        async with self._read(guild_id, campaign_id) as scope:
+            cur = await scope.conn.execute(
+                "SELECT calendar_kind, calendar_def FROM game_clocks"
+                " WHERE guild_id = %s AND campaign_id = %s",
+                scope.ids,
+            )
+            clock = await cur.fetchone()
+        if clock is None:
+            return []
+        return sorted(set(calendar_names(clock["calendar_kind"], clock["calendar_def"])))
 
     async def refused_spellings(self, guild_id: int, campaign_id: str) -> set[tuple[str, str]]:
         """(entry id, `name_key`) of every other name the DM turned down: "No, two places" (#3037)
@@ -3749,13 +6420,22 @@ class MemoryStore:
         label: str,
         quote: str = "",
         inferred: str = "",
+        *,
+        kind: str,
     ) -> None:
         """Remember the upload a connection was kept from (#2946), so the graph's line panel can
         tell the DM. The label is the DM's own name for the upload, cut to the column's limit;
         a connection that has one keeps the first. `quote`: the reader's own quote for the line
         (cut to 240), for the DM's "Why?" on the line panel (#3606), shown to the DM alone.
         `inferred`: why DMbot inferred it (#2959 item 5), "" for a stated one, so the "Why?" never
-        reads an inference as the DM's own text. Nothing else about the upload is stored."""
+        reads an inference as the DM's own text. Nothing else about the upload is stored.
+
+        `kind` (#3742): `UPLOAD_OWN_WRITING` for the DM's own lore or backstory (the 📜 read,
+        confirmed as own writing), else `UPLOAD_UNKNOWN`. It has no default, so a caller that reads
+        any other material (a shared adventure) must say so: the graph-improvement poster posts a
+        lore quote only from the DM's own writing."""
+        if kind not in UPLOAD_KINDS:
+            raise ValueError(f"unknown upload kind {kind!r}")
         label = clean_text(label)[:120]
         # spaces collapsed; control and zero-width characters dropped (the database refuses a NUL)
         quote = " ".join(
@@ -3769,7 +6449,8 @@ class MemoryStore:
         async with self._db.guild(guild_id) as conn:
             await conn.execute(
                 "INSERT INTO memory_link_sources (guild_id, campaign_id, relation_id, label,"
-                " quote, created_at, inferred_reason) SELECT %s, %s, id, %s, %s, %s, %s"
+                " quote, created_at, inferred_reason, upload_kind)"
+                " SELECT %s, %s, id, %s, %s, %s, %s, %s"
                 " FROM memory_relations WHERE guild_id = %s AND campaign_id = %s AND id = %s"
                 " ON CONFLICT DO NOTHING",
                 (
@@ -3779,6 +6460,7 @@ class MemoryStore:
                     quote,
                     int(time.time()),
                     " ".join(inferred.split())[:80],
+                    kind,
                     guild_id,
                     campaign_id,
                     relation_id,
@@ -3793,24 +6475,35 @@ class MemoryStore:
         *,
         upload_key: str,
         label: str,
+        headings: Mapping[str, str] | None = None,
     ) -> int:
         """Remember the upload a read made these entries from (#3675 Part B), for the Names page's
         "found in this lore document" filter. `upload_key`: the website's lore upload id when there
         is one, else the label, so a re-read of the same upload is one row. The label is the DM's
         own name for the upload (it can name a private backstory), cut to the column's limit, and
-        is only ever given to the DM. Ids, the label and a time only. An entry that is gone by now
-        is left out quietly. Returns how many rows are new."""
+        is only ever given to the DM. `headings` (#5050): by entry id, the heading of the upload's
+        section the name was read under (`lore_knowledge.first_headings`), for the character
+        card's "In your lore: …, under '…'"; the DM's own words, so DM-only like the label; no key
+        when there was none. Ids, the label, a heading and a time only. An entry that is gone by
+        now is left out quietly. Returns how many rows are new."""
         # (`clean_text` refuses an empty text: no label records nothing, and no key is the label)
         label = clean_text(label)[:120] if label.strip() else ""
         upload_key = clean_text(upload_key)[:120] if upload_key.strip() else label
         ids = sorted(set(entity_ids))
         if not label or not ids:
             return 0
+        # (cut to the column's limit; a heading only ever comes from `Sections`, which keeps it
+        # under that, so this is a guard, not a rule)
+        heads = [
+            clean_text(h)[:SECTION_MAX] if (h := (headings or {}).get(i, "")).strip() else ""
+            for i in ids
+        ]
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
                 "INSERT INTO memory_name_sources (guild_id, campaign_id, entity_id, upload_key,"
-                " label, created_at) SELECT %s, %s, id, %s, %s, %s FROM memory_entities"
-                " WHERE guild_id = %s AND campaign_id = %s AND id = ANY (%s)"
+                " label, created_at, heading) SELECT %s, %s, e.id, %s, %s, %s, h.heading"
+                " FROM memory_entities e JOIN unnest(%s::text[], %s::text[]) AS h(id, heading)"
+                " ON h.id = e.id WHERE e.guild_id = %s AND e.campaign_id = %s"
                 " ON CONFLICT DO NOTHING",
                 (
                     guild_id,
@@ -3818,9 +6511,10 @@ class MemoryStore:
                     upload_key,
                     label,
                     int(time.time()),
+                    ids,
+                    heads,
                     guild_id,
                     campaign_id,
-                    ids,
                 ),
             )
             return int(cur.rowcount)
@@ -3831,6 +6525,16 @@ class MemoryStore:
         """(upload key, label) of each upload one entry was read from, earliest first, including
         what was read into entries merged into it (a merge leaves their rows where they were, so
         its Undo needs nothing here). A DM-only reader: the label can name a private backstory."""
+        return [
+            (k, label)
+            for k, label, _at in await self.name_uploads(guild_id, campaign_id, entity_id)
+        ]
+
+    async def name_uploads(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> list[tuple[str, str, int]]:
+        """`name_sources` with the time each upload was first read for this entry, for "where was
+        it said?" when the sentence itself is gone (#4554). Same DM-only rule."""
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
                 "WITH RECURSIVE family(id) AS ("
@@ -3843,7 +6547,40 @@ class MemoryStore:
                 " GROUP BY s.upload_key ORDER BY at, s.upload_key",
                 (entity_id, guild_id, campaign_id, guild_id, campaign_id),
             )
-            return [(str(r["upload_key"]), str(r["label"])) for r in await cur.fetchall()]
+            return [
+                (str(r["upload_key"]), str(r["label"]), int(r["at"])) for r in await cur.fetchall()
+            ]
+
+    async def lore_origin(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> tuple[str, str] | None:
+        """(the label, the heading or "") of the earliest upload one entry was read from, merged
+        entries' included as `name_uploads` follows them, for the character card's "In your lore:
+        *<label>*, under '<heading>'" (#5050); None when no upload made it. DM-only, like the
+        label."""
+        found = await self.lore_origin_at(guild_id, campaign_id, entity_id)
+        return None if found is None else (found[0], found[1])
+
+    async def lore_origin_at(
+        self, guild_id: int, campaign_id: str, entity_id: str
+    ) -> tuple[str, str, int] | None:
+        """`lore_origin`, and when that upload was read (Unix seconds), so the card can say which
+        came first, the lore or the table (#5050 ruling)."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "WITH RECURSIVE family(id) AS ("
+                " SELECT %s::text"
+                " UNION SELECT e.id FROM memory_entities e JOIN family f ON e.merged_into = f.id"
+                " WHERE e.guild_id = %s AND e.campaign_id = %s)"
+                " SELECT s.label, s.heading, s.created_at FROM memory_name_sources s JOIN family f"
+                " ON s.entity_id = f.id WHERE s.guild_id = %s AND s.campaign_id = %s"
+                " ORDER BY s.created_at, s.upload_key, (s.heading = ''), s.entity_id LIMIT 1",
+                (entity_id, guild_id, campaign_id, guild_id, campaign_id),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return None
+            return str(row["label"]), str(row["heading"]), int(row["created_at"])
 
     async def link_source(
         self, guild_id: int, campaign_id: str, relation_id: str
@@ -3942,6 +6679,8 @@ class MemoryStore:
             await self._confirm_group_memberships(w, entity_id)
             # (DMbot's guesses of who knows this name, waiting for this yes: #2959)
             await knowers.apply_waiting_guesses(w, entity_id)
+        if status == CONFIRMED:
+            await _rematch_pins(w, entity_id)
         await _forget_quotes(
             w, [entity_id] if status != PROPOSED and _note_cleared(current) else []
         )
@@ -4013,6 +6752,7 @@ class MemoryStore:
                     {
                         "id": new_id(), "type": kind, "name": part, "role": current["role"],
                         "description": current["description"], "status": PROPOSED,
+                        **{c: current[c] for c in dfrom.COLUMNS},  # (the same words: #5333)
                         "merged_into": None, "source": current["source"],
                         "created_at": w.now, "played_by": None,
                         "needs_look": False, "unique_item": None,
@@ -4257,6 +6997,7 @@ class MemoryStore:
                     {
                         "id": new_id(), "type": "character", "name": part, "role": "npc",
                         "description": current["description"], "status": PROPOSED,
+                        **{c: current[c] for c in dfrom.COLUMNS},  # (the same words: #5333)
                         "merged_into": None, "source": current["source"],
                         "created_at": w.now, "played_by": None,
                         "needs_look": False, "unique_item": None,
@@ -4303,6 +7044,7 @@ class MemoryStore:
         status: str = PROPOSED,
         secret: bool = False,
         used_by: str | None = None,
+        dm_chose_secret: bool = False,
     ) -> Written[Alias]:
         """Another way this entity is said or written. If it's already known, only a
         stronger status (from the DM) or secret=True is applied."""
@@ -4311,7 +7053,7 @@ class MemoryStore:
         check_status_change(None, status, source)
         text = clean_text(text)
         key = lookup_key(text)
-        async with self._write(guild_id, campaign_id, source) as w:
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             owner = await _entity_row(w, entity_id)
             if owner["type"] != PERSON and is_dm_word(text):
                 raise MemoryRuleError(DM_WORD_REFUSED)
@@ -4324,10 +7066,14 @@ class MemoryStore:
                 if old["kind"] == "old" and kind != "old":
                     upgrade = {**upgrade, "kind": kind}  # asked for by name: listened for again
                 row = await w.update(ALIASES, old["id"], upgrade) if upgrade else old
+                if row["status"] == CONFIRMED:  # (a kept other name: its map pin, #4670)
+                    await _rematch_pins(w, entity_id)
                 return Written(_alias(row), w.batch)
             row = await w.insert(
                 ALIASES, _new_alias(w, entity_id, text, kind, status, secret, used_by)
             )
+            if status == CONFIRMED:
+                await _rematch_pins(w, entity_id)
             return Written(_alias(row), w.batch)
 
     async def add_short_names(
@@ -4403,6 +7149,9 @@ class MemoryStore:
                 added.append(_alias(row))
             return Written(added, w.batch if added else None)
 
+    # `dm_chose_secret` on update_alias / update_relation / merge / merge_many (#4524): they change
+    # many things, so it defaults to False; the DM's own 🤫 buttons pass True. Making a public name
+    # or connection secret is otherwise held back and asked (`public_guard`), whatever the source.
     async def update_alias(
         self,
         guild_id: int,
@@ -4410,12 +7159,13 @@ class MemoryStore:
         alias_id: str,
         *,
         source: str,
+        dm_chose_secret: bool = False,
         status: str | None = None,
         secret: bool | None = None,
     ) -> Written[Alias]:
         """Confirm or reject an alias, or mark it DM-only ([🤫 Keep secret from players]).
         Only the DM confirms, or makes a secret visible again."""
-        async with self._write(guild_id, campaign_id, source) as w:
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             return Written(await self._change_alias(w, alias_id, source, status, secret), w.batch)
 
     async def make_name_not_secret(
@@ -4482,6 +7232,8 @@ class MemoryStore:
                     row["secret"]
                     and row["status"] == CONFIRMED
                     and row["predicate"] != threads_mod.LED_TO
+                    # (a clue's tie to a thread stays the DM's, whatever was said aloud: #4624)
+                    and row["predicate"] not in clues_mod.DM_ONLY_PREDICATES
                 ):
                     await w.update(RELATIONS, row["id"], {"secret": False})
                     shown += 1
@@ -4681,6 +7433,7 @@ class MemoryStore:
         source: str,
         dm_said_same: bool = False,
         confirm_keys: Collection[str] = (),
+        dm_chose_secret: bool = False,
     ) -> Written[Entity]:
         """Two entries are the same person or thing: move everything onto `keep_id`.
 
@@ -4694,7 +7447,7 @@ class MemoryStore:
             raise MemoryRuleError("That's the same entry.")
         if dm_said_same and source != DM:
             raise ValueError("Only a DM source can say two entries are the same")
-        async with self._write(guild_id, campaign_id, source) as w:
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             split: list[str] = []
             kept = await self._merge_in(
                 w,
@@ -4717,6 +7470,7 @@ class MemoryStore:
         other_ids: Sequence[str],
         *,
         source: str,
+        dm_chose_secret: bool = False,
     ) -> Written[Entity]:
         """Several entries are one: merge each of `other_ids` into `keep_id` in one write.
 
@@ -4731,7 +7485,7 @@ class MemoryStore:
             raise MemoryRuleError("Pick the other names to merge into the kept one.")
         if len(gone) > MERGE_MANY_MAX:
             raise MemoryRuleError(f"Merge up to {MERGE_MANY_MAX} names at a time.")
-        async with self._write(guild_id, campaign_id, source) as w:
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             split: list[str] = []  # (#4043: one per name said only in a split scene)
             for gone_id in gone:
                 # (a named entry is kept over an unnamed one, whichever way round: #2790)
@@ -4759,7 +7513,7 @@ class MemoryStore:
             row = await cur.fetchone()
             version = int(row["memory_version"]) if row else -1
             cur = await scope.conn.execute(
-                "SELECT e.id, e.name, (SELECT count(*) FROM memory_mentions m"
+                "SELECT e.id, e.name, e.type, (SELECT count(*) FROM memory_mentions m"
                 " WHERE m.guild_id = e.guild_id AND m.campaign_id = e.campaign_id"
                 " AND m.entity_id = e.id) AS heard FROM memory_entities e"
                 " WHERE e.guild_id = %s AND e.campaign_id = %s AND e.status = 'confirmed'"
@@ -4767,7 +7521,9 @@ class MemoryStore:
                 (*scope.ids, PERSON),
             )
             names = [
-                LookAlikeName(str(r["id"]), str(r["name"]), int(r["heard"]))
+                LookAlikeName(
+                    str(r["id"]), str(r["name"]), int(r["heard"]), family_of(str(r["type"]))
+                )  # (a story thread or deed is compared only within its own family, #4553)
                 for r in await cur.fetchall()
             ]
             cur = await scope.conn.execute(
@@ -4965,9 +7721,15 @@ class MemoryStore:
                 STATES, " AND closed_at IS NULL AND entity_id = %s", [unnamed_id]
             ):
                 await w.update(STATES, state["id"], {"closed_at": w.now})
-            kept = await self._merge_in(
-                w, named_id, unnamed_id, source=DM, dm_said_same=True, join_alias=alias_id
-            )
+            # (a join makes what moves secret so the players aren't told who the stranger was: it
+            # takes nothing they knew away, so the guard lets it through, #4524)
+            w.joining = True
+            try:
+                kept = await self._merge_in(
+                    w, named_id, unnamed_id, source=DM, dm_said_same=True, join_alias=alias_id
+                )
+            finally:
+                w.joining = False
             final = await w.get(ENTITIES, kept)
             assert final is not None
             return Written(_entity(final), w.batch)
@@ -5080,6 +7842,10 @@ class MemoryStore:
         gone = await _entity_row(w, gone_id)
         if keep["unnamed"] and not gone["unnamed"]:
             keep_id, gone_id, keep, gone = gone_id, keep_id, gone, keep
+        elif keep.get("described") and not gone.get("described") and not gone["unnamed"]:
+            # A description joined with a real name (#5173): the name is kept, whichever way round
+            # the merge was asked, as for an unnamed person, so the mark goes with the description
+            keep_id, gone_id, keep, gone = gone_id, keep_id, gone, keep
         elif (
             join_alias is None
             and keep["status"] == PROPOSED
@@ -5122,6 +7888,12 @@ class MemoryStore:
                 # and how big a place is, the same way (#4173)
                 **_merged_size(kept, gone),
                 **_merged_form(kept, gone),
+                # (a route's stated length goes with it, but only onto a route, #4255)
+                **(
+                    _merged_length(kept, gone)
+                    if _merged_form(kept, gone)["form"] == "route"
+                    else NO_LENGTH
+                ),
                 # A clue only some people know stays so if either was (#1649).
                 "audience_limited": kept["audience_limited"] or gone["audience_limited"],
                 # And so does an entry the players don't know yet (#2321).
@@ -5132,6 +7904,8 @@ class MemoryStore:
                 # named entry to every character who knew it (#3037).
                 merged["audience_limited"] = kept["audience_limited"]
                 merged["hidden_from_players"] = kept["hidden_from_players"]
+            elif not w.dm_chose_secret and w.undoes is None:
+                await _merged_stays_public(w, keep_id, gone_id, kept, gone, merged)
             if merged != {k: kept[k] for k in merged}:
                 await w.update(ENTITIES, keep_id, merged)
         if gone.get("setting"):  # the campaign's setting follows the place it is (#4173)
@@ -5155,7 +7929,25 @@ class MemoryStore:
         await map_fact_store.move_on_merge(  # land, climate, ruler (#4256)
             w, onto, str(kept["type"]), keep_id, gone_id
         )
+        await thread_parts.move_on_merge(  # a thread's parts (#4471)
+            w, keep_id, gone_id, onto.is_a(str(kept["type"]), "thread")
+        )
+        from dmbot.maps import positions as map_positions  # (maps builds on this module)
+
+        await map_positions.move_on_merge(w, keep_id, gone_id)  # its pins on maps (#4670)
+        if onto.is_a(str(kept["type"]), "thread"):
+            # The table's guesses at the thread merged away go on the kept one (#4655). Unlogged,
+            # like the link itself: an Undo of the merge leaves them on the kept thread.
+            await w.conn.execute(
+                "UPDATE memory_thread_guesses SET thread_id = %s"
+                " WHERE guild_id = %s AND campaign_id = %s AND thread_id = %s",
+                (keep_id, *w.ids, gone_id),
+            )
         await _move_plan_links(w, keep_id, gone_id)
+        # a kept hand-over from the one merged away is from the one kept now (#4170), as a waiting
+        # one is followed through `merged_into`; through `w`, so an Undo of the merge puts it back
+        for row in await w.select(RELATIONS, " AND hand_over_from = %s", [gone_id]):
+            await w.update(RELATIONS, row["id"], {"hand_over_from": keep_id})
         await states.move_states(w, onto, keep_id, kept["type"], gone_id)
         if confirm_keys and source != DM:
             raise ValueError("Only the DM confirms names")
@@ -6018,11 +8810,18 @@ class MemoryStore:
         directional: bool = False,
         decided: str | None = None,
         known_by: Sequence[str] = (),
+        backstory_of: str | None = None,
         keep_flags: bool = False,
+        dm_chose_secret: bool = False,
         by_hand: bool = False,
         knows_how: str = "",
         assumed: bool = False,
         route_state: str = "",
+        hand_over: str = "",
+        hand_over_from: str = "",
+        end_reason: str | None = None,
+        when_words: str = "",
+        when_from: str = "",
     ) -> Written[tuple[Relation, list[Flag]]]:
         """Store a fact, checked against the rules. Problems become flags for the DM to
         review; the fact is stored as given either way. A fact already known is only
@@ -6033,14 +8832,19 @@ class MemoryStore:
         holds it (#2457); the DM's to say, and kept in the order given. `keep_flags`: restating a
         fact that already exists never makes it secret (an upload never hides what the players
         were already shown, #3025); its status still upgrades as usual, and a new fact is made as
-        asked."""
-        async with self._write(guild_id, campaign_id, source) as w:
+        asked. `dm_chose_secret`: the DM's own
+        🤫 on the card (#4524), which may make an existing public one secret. `hand_over` and
+        `hand_over_from` (#4170): a kept hand-over, how and from whom; `end_reason`: a tie kept
+        already ended (with `to_session_at`) because a kept hand-over took it away."""
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             value = await self.add_relation_in(
                 w, subject_id, predicate, object_id, confidence=confidence, status=status,
                 detail=detail, from_session_at=from_session_at, to_session_at=to_session_at,
                 secret=secret, mention_ids=mention_ids, unrevealed=unrevealed,
                 directional=directional, decided=decided, keep_flags=keep_flags,
                 by_hand=by_hand, knows_how=knows_how, assumed=assumed, route_state=route_state,
+                hand_over=hand_over, hand_over_from=hand_over_from, end_reason=end_reason,
+                when_words=when_words, when_from=when_from,
             )  # fmt: skip
             if known_by and w.source == DM and (value[0].secret or value[0].unrevealed):
                 # The characters who know it from the start (#2935): the same change as the
@@ -6049,9 +8853,18 @@ class MemoryStore:
                 try:
                     # (a connection that already existed keeps the characters the DM chose)
                     held = (await knowers.connection_knowers(w, [value[0].id])).get(value[0].id, [])
+                    fresh = backstory_of is not None and not await knowers.holds(
+                        w, "connection", value[0].id, backstory_of
+                    )  # (only a row this write makes is the backstory's, #4795)
+                    # (`held` is player characters only: an NPC who knows it keeps knowing, #4972)
                     await knowers.set_connection_knowers(
-                        w, value[0].id, [*held, *(k for k in known_by if k not in held)]
+                        w,
+                        value[0].id,
+                        [*held, *(k for k in known_by if k not in held)],
+                        players_only=True,
                     )
+                    if fresh and backstory_of is not None and backstory_of in known_by:
+                        await knowers.mark_backstory(w, "connection", value[0].id, backstory_of)
                 except MemoryRuleError:
                     log.info("A connection's first knowers were refused")
             return Written(value, w.batch)
@@ -6082,6 +8895,15 @@ class MemoryStore:
         both_ways: bool | None = None,
         assumed: bool = False,
         route_state: str = "",
+        hand_over: str = "",
+        hand_over_from: str = "",
+        end_reason: str | None = None,
+        learned_game_time: int | None = None,
+        when_words: str = "",
+        when_from: str = "",
+        when_earliest: int | None = None,
+        when_latest: int | None = None,
+        when_in: str = "",
     ) -> tuple[Relation, list[Flag]]:
         """`add_relation` inside a write that is already open (#1301), with the same checks;
         the write's own source is the fact's source. The caller opened `w` for the right
@@ -6092,12 +8914,31 @@ class MemoryStore:
         the extractor's, whoever pressed the button). `knows_how` (#3881): on a `knows` only, how
         the two know each other ("met", "aware" or ""); restating a known one only ever moves it up,
         and "met" moves the other's existing `knows` back up too. `both_ways` (#4154): the DM's
-        direction for a new row (None: its kind's default), which also decides its stored order.
+        direction for a new row (None: its kind's default; stored as True for a campaign's own
+        two-way kind, #4388), which also decides its stored order.
         `assumed` (#4173 slice 3): a place's parent DMbot assumed from where the story was, kept
         held back, never flagged and never written over a stated parent; a stated parent written
         here replaces the place's assumed one (see `_replace_assumed`). `route_state` (#4173 slice
-        6d): on a `route_to` only, known (""), travelled or planned (`route_words`)."""
+        6d): on a `route_to` only, known (""), travelled or planned (`route_words`).
+        `hand_over`, `hand_over_from` and `end_reason`: see `add_relation` (#4170); a twin already
+        there gains the hand-over when it has none, and a twin is never ended here.
+        `learned_game_time` (#5362): the game minute the table learned it (`learned_at`), kept on a
+        visit only in this slice (fact_times.md, slice 2); any other kind keeps None. A twin that
+        has none gains it; one that has one keeps it (the first time it was learned).
+        `when_words` and `when_from` (#5398): when the visit happened, in the story's own words, and
+        who said it (`models.WHEN_FROMS`); `when_earliest`, `when_latest` and `when_in` are code's
+        reading of them (`timebot.when_words.read_when`, never the AI's). On a visit only, as the
+        learned time, and a twin with none gains them. Numbers that would put it after it was
+        learned (rule 3) are dropped and the words kept: never a time DMbot can't stand behind."""
         source = made_by or w.source
+        if bool(hand_over) != bool(hand_over_from) or (hand_over and hand_over not in END_REASONS):
+            raise ValueError("A hand-over is a reason and who it came from.")
+        if hand_over_from and not is_id(hand_over_from):
+            raise ValueError("Bad hand-over ID")
+        if end_reason is not None and (to_session_at is None or end_reason not in END_REASONS):
+            raise ValueError("An end reason goes with an end.")
+        if (hand_over or end_reason is not None) and predicate not in hand_over_mod.HELD:
+            raise MemoryRuleError("Only owning or holding something ends with a reason.")
         _check_choice(route_state, route_words.STATES, "route state")
         _check_choice(knows_how, KNOWS_HOWS, "how they know each other")
         if unrevealed and source != DM:
@@ -6115,6 +8956,10 @@ class MemoryStore:
             raise MemoryRuleError(TWO_ENTRIES)
         onto = await _load_ontology(w)
         pred = onto.active_predicate(predicate)
+        if both_ways is None and not pred.core and pred.symmetric:
+            # (a campaign's own two-way kind: its default is in its own table, which the card's
+            # words never read, so its row says it, as migration 0485 did for the older rows, #4388)
+            both_ways = True
         if pred.key == PLAYS:
             # Who plays a character is set on the character, then kept here (#1188).
             raise MemoryRuleError(SAY_WHO_PLAYS)
@@ -6125,10 +8970,64 @@ class MemoryStore:
             # and may not close a loop (#1679).
             secret = True
             await _check_led_to_live(w, None, subject_id, object_id)
+        if pred.key == clues_mod.CLUE_TO:
+            # (#4624) whatever the path, the DM's alone: only their own tie (`tie_clue`, by hand;
+            # never a reader's claim kept), always secret, one of two words, one live tie per clue
+            # and thread whatever its word
+            if source != DM or not by_hand:
+                raise MemoryRuleError(ONLY_DM_SAYS)
+            if await _live_clue_tie(w, subject_id, object_id):
+                raise MemoryRuleError(clues_mod.ALREADY_TIED)
+            secret = True
+            if detail.strip() and detail.strip().lower() not in clues_mod.WORDS:
+                raise MemoryRuleError(clues_mod.NOT_A_CLUE_WORD)
+            detail = clues_mod.word_of(detail)
+        if pred.key == threads_mod.BRANCH_OF:
+            # (#4471) whatever the path, one bigger thread at most and never a loop. Not secret
+            # (Supervisor's ruling): players see it as any connection, only when both threads are
+            # shown to them.
+            await _check_branch_live(w, None, subject_id, object_id)
         types = {
             subject_id: (await _entity_row(w, subject_id))["type"],
             object_id: (await _entity_row(w, object_id))["type"],
         }
+        # (#5362: only a visit carries when it was learned in this slice; other kinds wait for their
+        # own ruling, so their value is dropped here whoever passed it)
+        learned = (
+            learned_game_time
+            if whereabouts.is_visit(pred.key, detail, types[subject_id], types[object_id])
+            else None
+        )
+        if learned is not None and (isinstance(learned, bool) or learned < 0):
+            raise ValueError("A game time is a minute from Day 1.")
+        _check_choice(when_from, WHEN_FROMS, "when it happened")
+        is_visit = whereabouts.is_visit(pred.key, detail, types[subject_id], types[object_id])
+        happened_words = " ".join(when_words.split())[:WHEN_WORDS_MAX] if is_visit else ""
+        # (who said it goes with words, or alone for "seen": it happened as it was learned)
+        happened_from = when_from if is_visit and (happened_words or when_from == SEEN) else ""
+        span: tuple[int | None, int | None] = (when_earliest, when_latest)
+        happened_in = when_in
+        if not is_visit:
+            span, happened_in = (None, None), ""
+        elif happened_from == SEEN:
+            span, happened_in = (learned, learned), ""  # (it happened as the table learned it)
+        elif happened_words and span == (None, None) and not happened_in:
+            # code reads the words, never the AI (rule 2): a day said or counted back from when it
+            # was learned, or a season or moon time; anything else stays words, `when_from` ""
+            # (with the DM's marks, #5423: a season or moon time in a marked summer is a day)
+            got = when_words_mod.read_when(
+                happened_words, learned, await ClockStore._read_calendar(w.conn, *w.ids),
+                (await ClockStore._read_marks(w.conn, *w.ids))[0],
+            )  # fmt: skip
+            # (a season or moon time alone is a time said too: Supervisor's ruling 4 on #5398)
+            span, happened_in = (got.earliest, got.latest), got.when_in
+            happened_from = got.when_from or (when_words_mod.SAID if got.when_in else "")
+        if len(happened_in) > WHEN_WORDS_MAX:
+            happened_in = ""
+        if not when_fits(span[0], span[1], learned):
+            # (rule 3: nothing happened after it was learned; the words stay, the numbers go)
+            span, happened_in = (None, None), ""
+            happened_from = "" if happened_from != SEEN else happened_from
         if pred.key == route_words.ROUTE_TO:
             detail = route_words.canonical(detail)  # ("by road" and "highway" are one road)
         elif route_state:
@@ -6157,12 +9056,17 @@ class MemoryStore:
         # DM's choice (the upgrade below reads the caller's `secret`).
         new = Relation(
             new_id(), s, predicate, o, " ".join(detail.split()), confidence, status, source,
-            tuple(mention_ids), from_session_at, to_session_at, None, None,
+            # (the game day it happened, when code knows it: fact_times.md 2.2, #5398)
+            tuple(mention_ids), from_session_at, to_session_at, span[0], None,
             secret or pred.key == DISGUISED_AS, w.now,
             pred.version, unrevealed, directional, (decided or None),
             # (between two people only: a character "knows" a place or a secret, never "met" it)
             knows_how=knows_how if pred.key == KNOWS and _people(types.values()) else "",
             both_ways=both_ways, assumed=assumed, route_state=route_state,
+            end_reason=end_reason, hand_over=hand_over, hand_over_from=hand_over_from,
+            learned_game_time=learned,
+            when_words=happened_words, when_from=happened_from,
+            when_earliest=span[0], when_latest=span[1], when_in=happened_in,
         )  # fmt: skip
         existing = await _relations_touching(w, s, o)
         same = duplicate_of(
@@ -6188,6 +9092,38 @@ class MemoryStore:
             if live and new.knows_how == KNOWS_MET:
                 hidden = bool(upgrade.get("secret", same.secret)) or same.unrevealed
                 await _met_back(w, s, o, existing, hidden=hidden)
+            if hand_over and live and not same.hand_over and same.to_session_at is None:
+                # (a live twin kept by the sale's press now says how it came, #4170)
+                upgrade = {**upgrade, "hand_over": hand_over, "hand_over_from": hand_over_from}
+            if (
+                learned is not None
+                and live
+                and same.learned_game_time is None
+                and when_fits(same.when_earliest, same.when_latest, learned)  # (rule 3)
+            ):
+                # (a visit kept before the clock ran, or before #5362, learns when it was learned;
+                # one that has a time keeps the first)
+                upgrade = {**upgrade, "learned_game_time": learned}
+            if (
+                (happened_words or happened_from)
+                and live
+                and not (same.when_words or same.when_from)
+            ):
+                # (a visit kept again with words for when it happened, where it had none, #5398).
+                # The twin keeps the first learned time, so rule 3 is held to that one: a "two
+                # days ago" said later may be after it, and then only the words are kept
+                first = same.learned_game_time if same.learned_game_time is not None else learned
+                twin_span, twin_in, twin_from = span, happened_in, happened_from
+                if twin_from == SEEN:
+                    twin_span = (first, first)
+                elif not when_fits(twin_span[0], twin_span[1], first):
+                    twin_span, twin_in, twin_from = (None, None), "", ""
+                upgrade = {
+                    **upgrade, "when_words": happened_words, "when_from": twin_from,
+                    "when_earliest": twin_span[0], "when_latest": twin_span[1], "when_in": twin_in,
+                }  # fmt: skip
+                if same.from_game_time is None and twin_span[0] is not None:
+                    upgrade["from_game_time"] = twin_span[0]  # (a known day: 2.2)
             if same.assumed and not assumed and live and status == CONFIRMED:
                 # (stated and kept now: the guess was right; a mere proposal changes nothing)
                 upgrade = {**upgrade, "assumed": False}
@@ -6272,9 +9208,11 @@ class MemoryStore:
 
         Both ways is the row's own `both_ways` mark, stored only where it differs from its kind's
         default (`link_words.BOTH_WAYS`), so a kind's default can still change for every row that
-        never had one. Turning it round is the words change's own path (Supervisor's ruling): the
-        connection is written anew the other way, through every check a new connection gets (the
-        kinds of names each end may be, the travel and "led to" rules, flags), keeping who sees it
+        never had one; a campaign's own kind that reads both ways stores the DM's choice either way
+        (#4354: its default is in its own table, which the card's words never read). Turning it
+        round is the words change's own path (Supervisor's ruling): the connection is written
+        anew the other way, through every check a new connection gets (the kinds of names each
+        end may be, the travel and "led to" rules, flags), keeping who sees it
         and what is believed of it, and the old one is ended as a correction (rejected, never a
         "used to" line). A twin that already reads that way takes over, as for new words. A
         family role turns round with its names: "Mira is the niece of Aldric" turned is "Aldric
@@ -6292,10 +9230,18 @@ class MemoryStore:
             role = kin.role_of(detail) if predicate == link_words.KIN else None
             one_way_role = role is not None and kin.directional(role)
             directional = bool(current["directional"])
+            # A campaign's own kind that reads both ways (#4354) has that default in its own table
+            # (`is_symmetric`), which the card's `link_words` never reads: its row always carries
+            # the DM's choice, so the card, the search text and the website read the same way. An
+            # own kind that reads one way already reads one way everywhere with no mark.
+            own_kind = False
+            if predicate not in link_words.CORE_KEYS:
+                term = (await _load_ontology(w)).predicates.get(predicate)
+                own_kind = term is not None and not term.core and term.symmetric
             if first is None:
                 if one_way_role and directional:
                     raise MemoryRuleError(ROLE_ONE_WAY)
-                mark = None if predicate in link_words.BOTH_WAYS else True
+                mark = None if predicate in link_words.BOTH_WAYS and not own_kind else True
             else:
                 if first not in (subject, other):
                     raise MemoryRuleError(NOT_FOUND)
@@ -6304,7 +9250,7 @@ class MemoryStore:
                     # #2457, and needs no mark of its own)
                     directional, mark = True, None
                 else:
-                    mark = False if predicate in link_words.BOTH_WAYS else None
+                    mark = False if predicate in link_words.BOTH_WAYS or own_kind else None
             changes = {
                 k: v
                 for k, v in (("both_ways", mark), ("directional", directional))
@@ -6328,6 +9274,7 @@ class MemoryStore:
         relation_id: str,
         *,
         source: str,
+        dm_chose_secret: bool = False,
         status: str | None = None,
         to_session_at: int | None = None,
         secret: bool | None = None,
@@ -6338,7 +9285,7 @@ class MemoryStore:
         fact replaces it rather than overwriting it). `unrevealed=False` is the DM's 👁️ Reveal
         to players on a connection (#2404): both its ends must be shown to the players first.
         `end_reason` (#4115): why an `owns` or `carries` ends, given with `to_session_at`."""
-        async with self._write(guild_id, campaign_id, source) as w:
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             current = await w.get(RELATIONS, relation_id)
             if current is None:
                 raise MemoryRuleError(NOT_FOUND)
@@ -6405,6 +9352,15 @@ class MemoryStore:
                 # Confirming a "led to" link makes it live, so it gets the checks a new one gets
                 # (#2673): both ends confirmed, and no loop with the links already live.
                 await _check_led_to_live(
+                    w, relation_id, current["subject_id"], current["object_id"]
+                )
+            if (
+                current["predicate"] == threads_mod.BRANCH_OF
+                and changes.get("status") == CONFIRMED
+                and current["status"] != CONFIRMED
+                and changes.get("to_session_at", current["to_session_at"]) is None
+            ):  # (#4471: confirming a "branch of" makes it live, with a new one's checks)
+                await _check_branch_live(
                     w, relation_id, current["subject_id"], current["object_id"]
                 )
             row = await w.update(RELATIONS, relation_id, changes)
@@ -6524,14 +9480,17 @@ class MemoryStore:
         character_ids: Sequence[str],
         *,
         source: str,
+        dm_chose_secret: bool,
         players_only: bool = False,
+        listed: Collection[str] | None = None,
     ) -> Written[list[str]]:
         """ "Who knows this?" for a hidden connection (#2935): exactly these player characters know
-        it, or only the DM when none. One change, so Undo takes it back. Only the DM."""
-        async with self._write(guild_id, campaign_id, source) as w:
+        it, or only the DM when none. One change, so Undo takes it back. Only the DM. `listed`: the
+        characters the DM's list showed (`knowers.set_connection_knowers`, #4968)."""
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             await beliefs.perspective_ids(w)
             chosen = await knowers.set_connection_knowers(
-                w, relation_id, character_ids, players_only=players_only
+                w, relation_id, character_ids, players_only=players_only, listed=listed
             )
             return Written(chosen, w.batch)
 
@@ -6543,14 +9502,29 @@ class MemoryStore:
         character_ids: Sequence[str],
         *,
         source: str,
+        dm_chose_secret: bool,
         players_only: bool = False,
+        backstory_of: str | None = None,
+        adding: bool = False,
     ) -> Written[list[str]]:
         """ "Who knows this?" for a secret other name (#2935). Only the DM. `players_only`: the
-        list holds player characters only, so an NPC who knows it keeps knowing (#3197)."""
-        async with self._write(guild_id, campaign_id, source) as w:
+        list holds player characters only, so an NPC who knows it keeps knowing (#3197).
+        `backstory_of`: the name came from that character's backstory, so that character's row
+        is marked and never copied to another (#4795). `adding`: these characters learn it on top
+        of everyone who knows it already (an upload's first knower, #4977), never in their place."""
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
+            if adding:  # (read in the same write, so nobody told meanwhile is dropped)
+                held = (await knowers.alias_knowers(w, [alias_id])).get(alias_id, [])
+                character_ids = [*held, *(c for c in character_ids if c not in held)]
+                players_only = True
+            fresh = backstory_of is not None and not await knowers.holds(
+                w, "alias", alias_id, backstory_of
+            )
             chosen = await knowers.set_alias_knowers(
                 w, alias_id, character_ids, players_only=players_only
             )
+            if fresh and backstory_of is not None and backstory_of in chosen:
+                await knowers.mark_backstory(w, "alias", alias_id, backstory_of)
             return Written(chosen, w.batch)
 
     async def set_statement_knowers(
@@ -6562,12 +9536,13 @@ class MemoryStore:
         character_ids: Sequence[str] | Mapping[str, float],
         *,
         source: str,
+        dm_chose_secret: bool,
     ) -> Written[list[str]]:
         """Who knows an entry, a property, a connection or an other name (#2995, §9b): exactly
         these characters (player characters, NPCs) or groups, each sure (a list) or with a
         certainty from 0.0 to 1.0 (a mapping); none: only the DM. One change, so Undo takes
         it back. Only the DM."""
-        async with self._write(guild_id, campaign_id, source) as w:
+        async with self._write(guild_id, campaign_id, source, dm_chose_secret=dm_chose_secret) as w:
             chosen = await knowers.set_statement_knowers(w, kind, statement_id, character_ids)
             if kind == gate.CONNECTION and chosen:
                 # (the DM saying who knows DMbot's assumed place is the DM's word on it: #4173)
@@ -6575,6 +9550,103 @@ class MemoryStore:
                 if row is not None and row["assumed"]:
                     await w.update(RELATIONS, statement_id, {"assumed": False})
             return Written(chosen, w.batch)
+
+    async def set_visit_when(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        relation_id: str,
+        choice: visit_when_mod.VisitWhen,
+        *,
+        source: str,
+    ) -> Written[Relation]:
+        """📅 Change when (#5407, fact_times.md 2.7): the DM says when a kept visit happened: a game
+        day, as it was learned, not known, or (a season or moon time) a different one from the
+        others. Written with `when_from` "dm" (`visit_when.changes`), and the mover's visits are put
+        in order again in the same change, so one Undo takes both back. The replay runs even for
+        the DM's own word: this is the DM setting *when*, not the by-hand *place* that #4571 makes
+        newest. Only the DM, and only a confirmed "was last seen in" visit of this campaign; a day
+        after the table learned it is refused in plain words (rule 3). Returns the visit as it
+        now stands."""
+        if source != DM:
+            raise MemoryRuleError(ONLY_DM_SAYS)
+        async with self._write(guild_id, campaign_id, source) as w:
+            row = await w.get(RELATIONS, relation_id)
+            if row is None:
+                raise MemoryRuleError(NOT_A_VISIT)
+            rel = _relation(row)
+            kind = str((await _entity_row(w, rel.subject_id))["type"])
+            if (
+                rel.predicate != whereabouts.LOCATED
+                or rel.status != CONFIRMED
+                or kind == "item"
+                or not whereabouts._moves(kind)
+                or place_words.slot(rel.detail, kind)[0] != place_words.LAST_SEEN
+            ):
+                raise MemoryRuleError(NOT_A_VISIT)
+            await w.update(RELATIONS, rel.id, visit_when_mod.changes(rel, choice))
+            nesting = await states.place_nesting(w, await _load_ontology(w))
+            await _resettle(w, rel, kind, nesting.relation)
+            return Written(_relation(await w.get(RELATIONS, rel.id) or {}), w.batch)
+
+    async def redate_named(self, guild_id: int, campaign_id: str) -> int:
+        """The DM's marks changed (#5423, fact_times.md 2.4a; Supervisor's ruling on #5423, point
+        4): every kept visit told with a season or moon time is worked out again against the
+        marks as they are now, so a mark set after "the 2nd day of summer" was told places it, and
+        a mark cleared or undone takes it back to words. Only a told time moves (`when_from`
+        `said` or `worked_out`, with `when_in` and a learned minute): the DM's own (`dm`) and a seen
+        one never do (2.7). The movers it touched are put in order again (`_resettle`, rule 7
+        holds). One change, written as the DM's, since the DM changed the mark. Safe to call
+        again: a damaged marks value counts as none, so a visit a mark placed goes back to words
+        until the marks read again. Returns how many visits changed."""
+        async with self._write(guild_id, campaign_id, DM) as w:
+            rows = await w.select(
+                RELATIONS,
+                " AND predicate = %s AND status = %s AND when_in <> ''"
+                " AND when_from = ANY(%s) AND learned_game_time IS NOT NULL",
+                [whereabouts.LOCATED, CONFIRMED, [when_words_mod.SAID, when_words_mod.WORKED_OUT]],
+            )
+            if not rows:
+                return 0
+            calendar = await ClockStore._read_calendar(w.conn, *w.ids)
+            marks = (await ClockStore._read_marks(w.conn, *w.ids))[0]
+            moved: dict[str, Relation] = {}
+            changed = 0
+            for rel in map(_relation, rows):
+                got = when_words_mod.read_when(
+                    rel.when_words, rel.learned_game_time, calendar, marks
+                )
+                if not got.when_in:
+                    # (its words now read as something else, such as a date of a calendar set
+                    # since: that is no mark's to change, the reviewer; left as it is)
+                    continue
+                span = (got.earliest, got.latest)
+                if not when_fits(span[0], span[1], rel.learned_game_time):
+                    span = (None, None)  # (rule 3: nothing happened after it was learned)
+                # (as the keep path words it: worked out from a mark, else a named time said)
+                happened_from = (got.when_from if span[0] is not None else "") or (
+                    when_words_mod.SAID
+                )
+                # (`from_game_time` is the known day, 2.2, so an as-of reading sees it too)
+                now = (rel.when_earliest, rel.when_latest, rel.when_from, rel.from_game_time)
+                if now == (*span, happened_from, span[0]):
+                    continue
+                await w.update(
+                    RELATIONS, rel.id,
+                    {"when_earliest": span[0], "when_latest": span[1],
+                     "when_from": happened_from, "from_game_time": span[0]},
+                )  # fmt: skip
+                changed += 1
+                moved.setdefault(rel.subject_id, rel)
+            if moved:
+                nesting = await states.place_nesting(w, await _load_ontology(w))
+                for rel in moved.values():
+                    kind = str((await _entity_row(w, rel.subject_id))["type"])
+                    current = _relation(await w.get(RELATIONS, rel.id) or {})
+                    await _resettle(w, current, kind, nesting.relation)
+            # (counts only, never a word of the story)
+            log.info("Re-dated %d of %d visit(s) after a mark", changed, len(rows))
+            return changed
 
     async def learn_statement(
         self,
@@ -6585,14 +9657,23 @@ class MemoryStore:
         character_id: str,
         *,
         source: str,
+        heard_in: tuple[int | None, Sequence[str]] | None = None,
     ) -> Written[bool]:
         """One character learns one statement (#2996): the DM keeps a "who learned what"
         proposal. One row at that character's own point of view, sure; nobody else changes. Once
         kept, the gate shows the statement (and the entries it names) to that character's player.
-        One change, so one Undo. Only the DM. Returns whether anything changed."""
+        One change, so one Undo. Only the DM. Returns whether anything changed.
+
+        `heard_in` (#5412, fact_times slice 6): the proposal's session and lines, so the row
+        carries when this character learned it: that session, and the clock at its first line
+        still there by its speaker's group (`learned_at`, as a fact's own time)."""
         async with self._write(guild_id, campaign_id, source) as w:
             await _not_assumed(w, kind, statement_id)
-            changed = await knowers.learn(w, kind, statement_id, character_id)
+            when = None
+            if heard_in is not None:
+                session_at, lines = heard_in
+                when = knowers.Learned(session_at, await learned_at(w, session_at, lines))
+            changed = await knowers.learn(w, kind, statement_id, character_id, when)
             return Written(changed, w.batch)
 
     async def learn_statements(
@@ -6603,17 +9684,24 @@ class MemoryStore:
         pairs: Sequence[tuple[str, str]],
         *,
         source: str,
+        backstory: bool = False,
     ) -> Written[int]:
         """Several (statement, character) pairs learned at once (#3963 b: a backstory section's
         names, by their own character), each as `learn_statement`, in ONE change, so one Undo
         takes them all back. A pair that is refused (a name gone meanwhile) is skipped and the
-        rest are kept. Only the DM. Returns how many changed."""
+        rest are kept. Only the DM. Returns how many changed. `backstory`: each character learns
+        it from its own backstory, so a row this makes is marked and never copied (#4795)."""
         async with self._write(guild_id, campaign_id, source) as w:
             changed = 0
             for statement_id, character_id in pairs:
                 try:  # (`learn` checks before it writes: a refused one leaves the others)
                     await _not_assumed(w, kind, statement_id)
+                    fresh = backstory and not await knowers.holds(
+                        w, kind, statement_id, character_id
+                    )
                     changed += int(await knowers.learn(w, kind, statement_id, character_id))
+                    if fresh:
+                        await knowers.mark_backstory(w, kind, statement_id, character_id)
                 except MemoryRuleError:
                     continue
             return Written(changed, w.batch if changed else None)
@@ -6643,6 +9731,50 @@ class MemoryStore:
             await told.take_back(w, alias_id, character_id)
             return Written(True, w.batch)
 
+    async def add_common_knowledge(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        kind: str,
+        statement_ids: Sequence[str],
+        certainty: float = 1.0,
+        *,
+        source: str,
+    ) -> Written[int]:
+        """Common knowledge (#4537): these statements are known to every character, now or later
+        (`knowers.add_common`). Written by a World read and a smart guess's "world" statements;
+        only adds, one change with its own Undo. Returns how many rows it added or raised."""
+        async with self._write(guild_id, campaign_id, source) as w:
+            added = await knowers.add_common(w, kind, statement_ids, certainty)
+            return Written(added, w.batch)
+
+    async def remove_common_knowledge(
+        self, guild_id: int, campaign_id: str, kind: str, statement_ids: Sequence[str]
+    ) -> Written[int]:
+        """The DM takes common knowledge back (#4537 slice 1b: another answer on "Who knows this?"):
+        their own choice, one change with its own Undo. Returns how many rows went."""
+        async with self._write(guild_id, campaign_id, DM, dm_chose_secret=True) as w:
+            gone = await knowers.remove_common(w, kind, statement_ids)
+            return Written(gone, w.batch)
+
+    async def common_knowledge(
+        self, guild_id: int, campaign_id: str, kind: str, statement_ids: Sequence[str]
+    ) -> set[str]:
+        """Which of these statements are common knowledge (#4537), for the DM's own page."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            return await knowers.common_of(scope, kind, statement_ids)
+
+    async def entries_shown(
+        self, guild_id: int, campaign_id: str, entity_ids: Sequence[str]
+    ) -> set[str]:
+        """Which of these entries the players are shown (`knowers.entry_shown`, the gate's rule):
+        🌍 Common knowledge is refused for anything that hangs off one they aren't (#4537)."""
+        if not entity_ids:
+            return set()
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            rows = await scope.select(ENTITIES, " AND id = ANY(%s)", [list(entity_ids)])
+        return {str(r["id"]) for r in rows if knowers.entry_shown(r)}
+
     async def mark_guess(
         self,
         guild_id: int,
@@ -6652,12 +9784,15 @@ class MemoryStore:
         certainty: float,
         *,
         source: str,
+        made_since: int,
     ) -> int:
         """Record that the player characters who know these statements know them as a guess
         (`certainty`, below 1.0), not as the DM's word (#2959). It changes only the certainty of
-        rows that exist: who knows what is the old flags' business until the readers move."""
+        rows that exist, and only those written from `made_since` (the caller's own keep, which ran
+        in an earlier write: #4524): who knows what is the old flags' business until the readers
+        move."""
         async with self._write(guild_id, campaign_id, source) as w:
-            return await knowers.mark_guess(w, kind, statement_ids, certainty)
+            return await knowers.mark_guess(w, kind, statement_ids, certainty, made_since)
 
     async def statement_knowers(
         self, guild_id: int, campaign_id: str, kind: str, statement_ids: Sequence[str]
@@ -6672,6 +9807,58 @@ class MemoryStore:
         """What this viewer may know of the campaign: the one gate (#2995)."""
         async with self._read(guild_id, campaign_id, snapshot=True) as scope:
             return await gate.visible_to(scope, viewer)
+
+    async def entries_shown_to_table(self, guild_id: int, campaign_id: str) -> frozenset[str]:
+        """The entries the table holds now (`gate.table_viewer` with no live session: the current
+        party, or common knowledge only with nobody in it; Supervisor's ruling M on #4537): what
+        a keep may treat as "shown to the players" (#4823). Reads only (§9 rule 6)."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            return await gate.entries_for(scope, await gate.table_viewer(scope))
+
+    async def entries_seen_by(
+        self, guild_id: int, campaign_id: str, user_id: int
+    ) -> frozenset[str]:
+        """The one answer to "what does this person (not a DM) hold" for the names lists, cards and
+        files built from the lookup (party knowledge slice 5b, #4537; Supervisor's rulings O and P):
+        what their own player characters know, each character's own entry included, and with no
+        character in this campaign, common knowledge only (failing closed, ruling M). Who plays a
+        character is read here, from the database, never from the request. Reads only (§9 rule 6).
+        Not for a DM, who sees everything."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            mine = frozenset(await knowers.characters_of(scope, user_id))
+            viewer = gate.Viewer.player(mine) if mine else gate.Viewer.the_world()
+            return await gate.entries_for(scope, viewer) | mine
+
+    async def kept_newer_visit(
+        self, guild_id: int, campaign_id: str, mover_id: str
+    ) -> tuple[Relation, Relation] | None:
+        """For the DM's card only (#5417, fact_times.md 8, answer 2): (the visit the players see as
+        last known, the newer one kept from them), by `whereabouts.kept_newer`, or None. Reads
+        only; never for a player's view."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            mover = await scope.get(ENTITIES, mover_id, lock=False)
+            if mover is None:
+                return None
+            rows = await scope.select(
+                RELATIONS, " AND subject_id = %s AND predicate = %s AND status = %s",
+                [mover_id, whereabouts.LOCATED, CONFIRMED],
+            )  # fmt: skip
+            visits = [_relation(r) for r in rows]
+            if sum(1 for v in visits if v.secret or v.unrevealed) == 0:
+                return None  # (nothing kept from the players: the common case, one read)
+            lines = await _first_lines(scope, visits)
+            return whereabouts.kept_newer(visits, str(mover["type"]), lines.get)
+
+    async def own_learned_times(
+        self, guild_id: int, campaign_id: str, user_id: int, relation_ids: Sequence[str]
+    ) -> dict[str, int | None]:
+        """For a player (not a DM): when their own characters learned each of these connections,
+        where that was not with the table (#5412: told later, caught up, joined): the game minute,
+        or None when it wasn't told. A connection they learned with the table is left out, so its
+        own learned time stands. Who plays a character is read here, never from the request."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            mine = await knowers.characters_of(scope, user_id)
+            return await knowers.own_learned(scope, mine, relation_ids)
 
     async def connection_knowers(
         self, guild_id: int, campaign_id: str, relation_ids: Sequence[str]
@@ -6877,9 +10064,18 @@ class MemoryStore:
             new = _relation(moved)
         if current["secret"] and not new.secret:
             new = _relation(await w.update(RELATIONS, new.id, {"secret": True}))
+        if (
+            current.get("length_words") is not None
+            and new.predicate == route_words.ROUTE_TO
+            and new.length_words is None
+        ):
+            # a route's stated length follows it to its new words or its turn (#4255)
+            new = _relation(await w.update(RELATIONS, new.id, _length_of(current)))
         # and who knows it (#2935): the list follows the statement to its new row, so new words or
         # a turn never quietly tell nobody or everybody (#4154, the reviewer's finding)
         await knowers.move_rows(w, "relation_id", relation_id, new.id)
+        # and a road's condition (#4258), as its length does
+        await map_fact_store.move_road(w, relation_id, new.id)
         check_status_change(current["status"], REJECTED, w.source)
         await w.update(RELATIONS, relation_id, {"status": REJECTED})
         return new
@@ -6940,6 +10136,29 @@ class MemoryStore:
 
     # ---- mentions and corrections -------------------------------------------------------
 
+    async def replace_session_heard(
+        self, guild_id: int, campaign_id: str, session_started_at: int, heard: Sequence[Heard]
+    ) -> int:
+        """Put a session's counts of names said in the place of what was kept, in one transaction
+        (#3172 item d's correction pass): running it twice gives the same rows, and a failure
+        leaves the old counts. No rows (every line was retold) leaves the session with none.
+        How many rows were written. Observations, not edits, as `add_session_heard`."""
+        _check_time(session_started_at)
+        rows = [
+            h
+            for h in heard
+            if is_id(h.entity_id) and 0 < h.times <= 2**31 - 1 and 0 < h.speaker_id <= INT64_MAX
+        ]
+        async with self._db.guild(guild_id) as conn:
+            await conn.execute(
+                "DELETE FROM memory_heard WHERE guild_id = %s AND campaign_id = %s"
+                " AND session_started_at = %s",
+                (guild_id, campaign_id, session_started_at),
+            )
+            if not rows:
+                return 0
+            return await self._insert_heard(conn, guild_id, campaign_id, session_started_at, rows)
+
     async def add_session_heard(
         self, guild_id: int, campaign_id: str, session_started_at: int, heard: Sequence[Heard]
     ) -> int:
@@ -6960,30 +10179,42 @@ class MemoryStore:
         if not rows:
             return 0
         async with self._db.guild(guild_id) as conn:
-            cur = await conn.execute(
-                "INSERT INTO memory_heard"
-                " (guild_id, campaign_id, entity_id, session_started_at, speaker_id, times)"
-                " SELECT %s, %s, coalesce(e.merged_into, e.id), %s, h.speaker_id,"
-                " sum(h.times)"
-                " FROM unnest(%s::text[], %s::bigint[], %s::int[])"
-                " AS h(entity_id, speaker_id, times)"
-                " JOIN memory_entities e ON e.guild_id = %s AND e.campaign_id = %s"
-                " AND e.id = h.entity_id AND e.status IN ('proposed', 'confirmed', 'merged')"
-                " GROUP BY 3, 5"
-                " ON CONFLICT (guild_id, campaign_id, session_started_at, entity_id, speaker_id)"
-                " DO UPDATE SET times = memory_heard.times + EXCLUDED.times",
-                (
-                    guild_id,
-                    campaign_id,
-                    session_started_at,
-                    [h.entity_id for h in rows],
-                    [h.speaker_id for h in rows],
-                    [h.times for h in rows],
-                    guild_id,
-                    campaign_id,
-                ),
-            )
-            return cur.rowcount
+            return await self._insert_heard(conn, guild_id, campaign_id, session_started_at, rows)
+
+    async def _insert_heard(
+        self,
+        conn: Conn,
+        guild_id: int,
+        campaign_id: str,
+        session_started_at: int,
+        rows: Sequence[Heard],
+    ) -> int:
+        """The insert both writers share: a name merged meanwhile counts for the one it was
+        merged into, a removed one is skipped."""
+        cur = await conn.execute(
+            "INSERT INTO memory_heard"
+            " (guild_id, campaign_id, entity_id, session_started_at, speaker_id, times)"
+            " SELECT %s, %s, coalesce(e.merged_into, e.id), %s, h.speaker_id,"
+            " sum(h.times)"
+            " FROM unnest(%s::text[], %s::bigint[], %s::int[])"
+            " AS h(entity_id, speaker_id, times)"
+            " JOIN memory_entities e ON e.guild_id = %s AND e.campaign_id = %s"
+            " AND e.id = h.entity_id AND e.status IN ('proposed', 'confirmed', 'merged')"
+            " GROUP BY 3, 5"
+            " ON CONFLICT (guild_id, campaign_id, session_started_at, entity_id, speaker_id)"
+            " DO UPDATE SET times = memory_heard.times + EXCLUDED.times",
+            (
+                guild_id,
+                campaign_id,
+                session_started_at,
+                [h.entity_id for h in rows],
+                [h.speaker_id for h in rows],
+                [h.times for h in rows],
+                guild_id,
+                campaign_id,
+            ),
+        )
+        return cur.rowcount
 
     # `memory_mentions` holds pointers, never words (#2329): the after-session name scan keeps
     # where a suggested name was said (a line reference and the place in it, `memory/places.py`),
@@ -7114,6 +10345,7 @@ class MemoryStore:
                     "type": "concept",
                     "name": name,
                     "description": "Typed by the DM for a misheard word",
+                    **dfrom.columns(None),  # (DMbot's own words: no one's to quote, #5333)
                     "status": PROPOSED,
                     "merged_into": None,
                     "source": DM,
@@ -7312,7 +10544,13 @@ class MemoryStore:
     # ---- undo -------------------------------------------------------------------------
 
     async def join_by_ai(
-        self, guild_id: int, campaign_id: str, keep_id: str, gone_id: str
+        self,
+        guild_id: int,
+        campaign_id: str,
+        keep_id: str,
+        gone_id: str,
+        *,
+        any_kind: bool = False,
     ) -> Written[Entity]:
         """DMbot's own answer to "Who is this?" (#3602): a waiting name is another name of a
         confirmed entry of the same kind. The DM never said it, so this is the one narrow case
@@ -7323,11 +10561,15 @@ class MemoryStore:
         different kinds; never a split, a merge of two confirmed entries or a removal. All of it
         is read again inside the write, at the moment of use. The moved names stay *waiting* (no
         `confirm_keys`), so players, the recap and table answers do not use the spelling until the
-        DM confirms it; it is one change, so one Undo takes it all back."""
+        DM confirms it; it is one change, so one Undo takes it all back.
+
+        `any_kind`: a name of two or more words that is the known one but for a final "s" (#5215,
+        slice 2): its waiting kind is only the reader's guess, so a different kind doesn't refuse
+        it. Every other limit holds."""
         async with self._write(guild_id, campaign_id, WHO_SOURCE) as w:
             keep = await _entity_row(w, keep_id)
             gone = await _entity_row(w, gone_id)
-            why = await _ai_join_refusal(w, keep, gone)
+            why = await _ai_join_refusal(w, keep, gone, any_kind=any_kind)
             if why:
                 raise MemoryRuleError(why)
             kept = await self._merge_in(
@@ -7392,8 +10634,12 @@ class MemoryStore:
         try:
             async with self._write(guild_id, campaign_id, source, undoes=batch) as w:
                 await undo_batch(w, batch)
+                await secret_questions_mod.undo(w, batch)
+                await join_questions_mod.undo(w, batch)
                 await _recheck_led_to_after_undo(w, batch)
                 await _settle_kinds_after_undo(w, batch)
+                await _reopen_claims_after_undo(w, batch)
+                await _reopen_after_hand_over_undo(w, batch)
                 if after is not None:
                     await after(w)
                 return Written(None, w.batch)
@@ -7444,6 +10690,11 @@ class MemoryStore:
             ]
             if not ended and _is_a_reveal(rows):  # 👁️ Show to players on a held-back one (#2404)
                 ended = rows
+            if not ended and _is_a_length_change(rows):  # the DM's 🛣️ Length (#4255)
+                ended = rows
+            when_row = None if ended else _visit_when_change(rows)  # 📅 Change when (#5407)
+            if when_row is not None:
+                ended = [when_row]
             if len(ended) != 1 or any(r["source"] != DM for r in rows):
                 raise MemoryRuleError(NOT_FOUND)  # only a removal, rewording or reveal by the DM
             for r in rows:  # a secret is not even mentioned, old or not
@@ -7458,7 +10709,7 @@ class MemoryStore:
             if back is None:
                 raise MemoryRuleError(NOT_FOUND)
             restored = _relation(back)
-            if restored.status == CONFIRMED and restored.to_session_at is None:
+            if when_row is None and restored.status == CONFIRMED and restored.to_session_at is None:
                 # The DM took a removal back: an item has one current whereabouts (#3375), and
                 # what the DM brings back counts as the newest word.
                 restored, _ = await _settle_whereabouts(w, restored, by_hand=True)
@@ -7566,7 +10817,8 @@ async def _move_rule_links(w: Changes, to_character: bool, keep_id: str, gone_id
 async def _move_story_languages(w: Changes, to_character: bool, keep_id: str, gone_id: str) -> None:
     """A merged entry's languages from the story (#4229) go with it, unless the kept entry is not a
     character (only a character knows languages), has a sheet (the sheet is the source of truth) or
-    already knows that language (then the DM's word wins over DMbot's read). What isn't moved stays
+    already has a row for that language. Then the strongest word is kept: the DM's yes over the DM's
+    no (#4362) over DMbot's read, whichever entry it was on. What isn't moved stays
     behind on the merged entry, unseen. The sheet moves later in a merge, so a kept entry may hold
     story rows and a sheet at once: "Who understands this?" then reads only the sheet. One read of
     both entries' rows, so a merge with none costs one statement."""
@@ -7579,8 +10831,12 @@ async def _move_story_languages(w: Changes, to_character: bool, keep_id: str, go
         have = mine.get(row["name_key"])
         if have is None:
             await w.update(STORY_LANGUAGES, row["id"], {"entity_id": keep_id})
-        elif have["given_by"] == "read" and row["given_by"] == DM:
+        elif row["given_by"] == DM and have["given_by"] != DM:
+            # (the DM's word wins over DMbot's read, and over the DM's own no on the other entry)
             await w.update(STORY_LANGUAGES, have["id"], {"given_by": DM})
+        elif row["given_by"] == LANGUAGE_NOT and have["given_by"] == "read":
+            # (the DM said no on the merged entry: DMbot's read of it on the kept one goes, #4362)
+            await w.update(STORY_LANGUAGES, have["id"], {"given_by": LANGUAGE_NOT})
 
 
 async def _move_plan_links(w: Changes, keep_id: str, gone_id: str) -> None:
@@ -7846,6 +11102,43 @@ async def _sync_plays(w: Changes, character_id: str) -> None:
         await w.insert(RELATIONS, _relation_row(link))
 
 
+# Why `add_names` would refuse one name, by a fixed label (#5056): the lore read checks each name
+# with `name_refusal` first and leaves out only the one that fails, counted, where one refused
+# name used to make the whole call raise and lose every name of the upload.
+REFUSED_SPELLING, REFUSED_NAME, REFUSED_KIND, REFUSED_ROLE = "spelling", "name", "kind", "role"
+
+
+def name_refusal(onto: Ontology, n: NewName) -> str:
+    """ "" when `add_names` takes this name, else the fixed label of the rule it breaks: the same
+    checks, in the same order, as `_add_names` makes for each name (its spellings cleaned, the
+    name rule, its kind active in the campaign, its role, a player character still waiting).
+    Pure: no database. A name `add_names` would only leave out (its key in use) passes here; one
+    whose key is in use *and* has a bad other spelling is counted here as "spelling" though
+    `add_names` would have skipped it quietly (nothing is stored either way). Not covered, as the
+    lore read never sends them: the batch's own checks (source, status, `more`'s spellings)."""
+    try:
+        for t in (n.name, *n.others, *n.secrets):
+            lookup_key(clean_text(t))
+    except MemoryRuleError:
+        return REFUSED_SPELLING
+    try:
+        check_named(n.type, n.name)
+    except MemoryRuleError:
+        return REFUSED_NAME
+    try:
+        kind, role = resolve_kind(n.type, n.role)
+        onto.active_type(kind)
+    except MemoryRuleError:
+        return REFUSED_KIND
+    try:
+        _check_role(onto, kind, role, None)
+    except MemoryRuleError:
+        return REFUSED_ROLE
+    if role == PLAYER_CHARACTER and n.status != PROPOSED:
+        return REFUSED_ROLE
+    return ""
+
+
 def _check_role(onto: Ontology, type_key: str, role: str | None, played_by: int | None) -> None:
     """A role belongs to a character, one at a time; only a player character is played by
     someone (#1034)."""
@@ -7914,6 +11207,14 @@ def _note_cleared(row: dict[str, Any]) -> dict[str, Any]:
     return {"description": ""} if waiting else {}  # (a decided entry's later note is the DM's)
 
 
+# (the quote blanked with its mark, #5333: no words have no source, as the row itself now holds,
+# so an Undo across the blanking finds the row as the log says)
+_BLANK_NOTE: LiteralString = (
+    "jsonb_build_object('description', ''::text, 'description_from', NULL,"
+    " 'description_upload_kind', NULL, 'description_speakers', NULL)"
+)
+
+
 async def _forget_quotes(w: Changes, entity_ids: Sequence[str]) -> None:
     """Blank the quote in the change log too (`before` and `after` of those entries), so an
     entry decided on keeps nothing of the DM's text there either. An Undo of the decision then
@@ -7923,9 +11224,9 @@ async def _forget_quotes(w: Changes, entity_ids: Sequence[str]) -> None:
     await w.conn.execute(
         "UPDATE memory_changes SET"
         " before = CASE WHEN before ->> 'source' = %s AND before ->> 'status' = 'proposed'"
-        " THEN before || jsonb_build_object('description', ''::text) ELSE before END,"
+        f" THEN before || {_BLANK_NOTE} ELSE before END,"
         " after = CASE WHEN after ->> 'source' = %s AND after ->> 'status' = 'proposed'"
-        " THEN after || jsonb_build_object('description', ''::text) ELSE after END"
+        f" THEN after || {_BLANK_NOTE} ELSE after END"
         " WHERE guild_id = %s AND campaign_id = %s AND table_name = 'memory_entities'"
         " AND row_id = ANY(%s)",
         (BACKGROUND_SOURCE, BACKGROUND_SOURCE, *w.ids, list(entity_ids)),
@@ -7974,6 +11275,43 @@ def _is_a_reveal(rows: list[dict[str, Any]]) -> bool:
     changed_keys = {k for k in {*before, *after} if before.get(k) != after.get(k)}
     # (a reveal of DMbot's assumed place also clears its mark: still the DM's reveal, #4173)
     return bool(changed_keys) and changed_keys <= {"secret", "unrevealed", "assumed"}
+
+
+def _is_a_length_change(rows: list[dict[str, Any]]) -> bool:
+    """One route changed in place, and only in its stated length (#4255): the DM's 🛣️ Length or ✅
+    Length is right, which the card's Undo takes back."""
+    if len(rows) != 1 or rows[0]["op"] != "update":
+        return False
+    before, after = rows[0]["before"] or {}, rows[0]["after"] or {}
+    changed_keys = {k for k in {*before, *after} if before.get(k) != after.get(k)}
+    return bool(changed_keys) and all(k.startswith("length_") for k in changed_keys)
+
+
+_WHEN_KEYS = (
+    "when_",
+    "from_game_time",
+    "detail",
+    "to_session_at",
+    "end_reason",
+)  # (Change when also writes the known day, #5429)
+
+
+def _visit_when_change(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The visit the DM's 📅 Change when (#5407) changed, when `rows` are exactly that: updates
+    only, and only to the `when_*` columns of the visit and to the words and end of the mover's
+    other visits that the replay then put right. None otherwise. The card's Undo takes it all back
+    (`undo_connection`), the replay with it."""
+    if not rows or any(r["op"] != "update" for r in rows):
+        return None
+    visit = None
+    for r in rows:
+        before, after = r["before"] or {}, r["after"] or {}
+        keys = {k for k in {*before, *after} if before.get(k) != after.get(k)}
+        if not keys or not all(k.startswith(_WHEN_KEYS) for k in keys):
+            return None
+        if visit is None and any(k.startswith("when_") for k in keys):
+            visit = r
+    return visit
 
 
 async def _let_go_of_anchored(w: Changes, anchor_id: str) -> None:
@@ -8148,22 +11486,66 @@ async def split_scene(
         return None
     if not await _ever_split(w):
         return None  # (the party was never split: the common case, one read)
-    numbers = sorted({int(n) for n in lines if str(n).isascii() and str(n).isdecimal()})
-    rows = []
-    if numbers:
-        cur = await w.conn.execute(
-            "SELECT x.started_ms / 1000 AS at FROM ("
-            "  SELECT l.started_ms, row_number() OVER (ORDER BY l.started_ms, l.id) AS n"
-            "  FROM transcript_lines l JOIN transcript_sessions s"
-            "   ON s.id = l.session_id AND s.guild_id = l.guild_id"
-            "  WHERE s.guild_id = %s AND s.campaign_id = %s AND s.started_at = %s) x"
-            " WHERE x.n = ANY(%s)",
-            (w.guild_id, w.campaign_id, session_started_at, numbers),
-        )
-        rows = await cur.fetchall()
+    rows = await _cited_lines(w, session_started_at, lines)
     if not rows:
         return () if await _split_during_session(w, session_started_at) else None
     return await _scene_at(w, sorted({int(r["at"]) for r in rows}), speaker_ids)
+
+
+async def _cited_lines(
+    w: Scope, session_started_at: int, lines: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The claim's cited lines that are still there, in the order said: each one's moment (`at`,
+    Unix seconds) and speaker (`user_id`). `lines` are 1-based, as `extractor.readable` numbers the
+    session's lines (by `started_ms`, then id); one rule for `split_scene` and `learned_at`."""
+    numbers = sorted({int(n) for n in lines if str(n).isascii() and str(n).isdecimal()})
+    if not numbers:
+        return []
+    cur = await w.conn.execute(
+        "SELECT x.started_ms / 1000 AS at, x.user_id FROM ("
+        "  SELECT l.started_ms, l.user_id,"
+        "   row_number() OVER (ORDER BY l.started_ms, l.id) AS n"
+        "  FROM transcript_lines l JOIN transcript_sessions s"
+        "   ON s.id = l.session_id AND s.guild_id = l.guild_id"
+        "  WHERE s.guild_id = %s AND s.campaign_id = %s AND s.started_at = %s) x"
+        " WHERE x.n = ANY(%s) ORDER BY x.n",
+        (w.guild_id, w.campaign_id, session_started_at, numbers),
+    )
+    return list(await cur.fetchall())
+
+
+async def _imported(w: Scope, session_started_at: int) -> bool:
+    """Whether this campaign's session that began then was imported (`session_imports`)."""
+    cur = await w.conn.execute(
+        "SELECT 1 FROM session_imports i JOIN transcript_sessions s"
+        " ON s.id = i.session_id AND s.guild_id = i.guild_id"
+        " WHERE s.guild_id = %s AND s.campaign_id = %s AND s.started_at = %s LIMIT 1",
+        (w.guild_id, w.campaign_id, session_started_at),
+    )
+    return await cur.fetchone() is not None
+
+
+async def learned_at(w: Scope, session_started_at: int | None, lines: Sequence[str]) -> int | None:
+    """The game minute the table learned a claim (#5362, fact_times.md 2.1): the clock at its first
+    cited line that is still there (`_cited_lines`). When the party was split, the clock of the
+    group that line's own speaker was in (`group_of_speakers`): never another line's speaker, whose
+    group may not have heard it. None when that can't be told (the DM spoke it, nobody placed), and
+    for no session, no line, or no clock row at or before the line: "not known", never a guess (rule
+    1). An imported session is always not known: its lines carry the dates the DM chose, and a live
+    clock that happened to run then would order and bound its facts on a coincidence (the Expert,
+    on #5362; unlike `split_scene`, which reads the clock there on purpose, #4034)."""
+    if session_started_at is None or await _imported(w, session_started_at):
+        return None
+    rows = await _cited_lines(w, session_started_at, lines)
+    if not rows:
+        return None
+    at, speaker = int(rows[0]["at"]), rows[0]["user_id"]
+    group = (
+        await group_of_speakers(w.conn, w.guild_id, w.campaign_id, [int(speaker)], at)
+        if speaker is not None
+        else None
+    )
+    return await game_time_at(w.conn, w.guild_id, w.campaign_id, at, group)
 
 
 async def split_scene_at_ms(
@@ -8456,6 +11838,53 @@ def _companion_problem(subject: dict[str, Any], target: dict[str, Any], source: 
     return COMPANION_TARGET
 
 
+def companion_refusal(message: str) -> str | None:
+    """A companion refusal, which the card shows with what to press, or None for any other
+    refusal (#5164: "couldn't keep that one" alone left the DM guessing; the ux-critic kept it to
+    the rule's one sentence, since the card above already says what "travels with" means)."""
+    return (
+        message
+        if message in (COMPANION_NOT_NPC, COMPANION_PARTY_SOURCE, COMPANION_TARGET)
+        else None
+    )
+
+
+# The three companion refusals as short codes (#5165 part 3): the website's queue records the code
+# in the answer row and the answer read turns it back into the store's own sentence, so the page
+# never shows a raw exception and never has its own copy of the words.
+COMPANION_CODES = {
+    "not_npc": COMPANION_NOT_NPC,
+    "party_source": COMPANION_PARTY_SOURCE,
+    "target": COMPANION_TARGET,
+}
+
+
+def companion_code(message: str) -> str | None:
+    """Which companion refusal this is (`not_npc`, `party_source` or `target`), or None for any
+    other refusal."""
+    return next((code for code, words in COMPANION_CODES.items() if words == message), None)
+
+
+def companion_end(entity: Entity) -> dict[str, Any]:
+    """An entry as the companion check reads it (#5164)."""
+    return {"type": entity.type, "role": entity.role, "party": entity.party}
+
+
+def companion_order(
+    first: Mapping[str, Any], second: Mapping[str, Any], source: str
+) -> bool | None:
+    """Which way round a companion link (`travels_with`) between these two may be kept, the one
+    check every path that offers one runs before asking the DM (#5164), so nothing the store would
+    refuse is ever asked: False as given, True turned round (the player character was named first),
+    None neither way (two player characters are both in the party: no companion link at all).
+    Each end is a row's `type`, `role` and `party`; `source` is who would write it."""
+    if _companion_problem(dict(first), dict(second), source) is None:
+        return False
+    if _companion_problem(dict(second), dict(first), source) is None:
+        return True
+    return None
+
+
 async def _check_travels_with(w: Changes, source: str, subject_id: str, object_id: str) -> None:
     problem = _companion_problem(
         await _entity_row(w, subject_id), await _entity_row(w, object_id), source
@@ -8482,6 +11911,28 @@ async def _recheck_companions(w: Changes, entity_ids: Collection[str]) -> None:
         )
         if problem is not None:
             raise MemoryRuleError(f"A companion still travels with that. {problem}")
+
+
+async def _leave_in(w: Changes, entity_id: str, ended: str) -> party_record.Span:
+    """The card's "Left the party" inside an open write: the stretch closes (the only call that
+    closes one, §11), and a goodbye or death question still waiting is answered by it."""
+    try:
+        span = await party_record.close_span(w, entity_id, ended)
+    except party_record.PartyError as exc:
+        raise MemoryRuleError(str(exc)) from exc
+    await _answer_staying(w, entity_id, join_questions_mod.LEFT)
+    return span
+
+
+async def _answer_staying(w: Changes, entity_id: str, status: str) -> None:
+    """A goodbye or death question still waiting for this character is answered by this change
+    (the card's "Left the party" answers it too, #4537 slice 6a): its Undo asks again."""
+    await w.conn.execute(
+        "UPDATE memory_join_questions SET status = %s, answered_at = %s, answered_batch = %s"
+        " WHERE guild_id = %s AND campaign_id = %s AND entity_id = %s AND status = 'waiting'"
+        " AND kind IN ('leave', 'died')",
+        (status, w.now, w.batch, *w.ids, entity_id),
+    )
 
 
 async def _entity_row(w: Scope, entity_id: str, *, allow_rejected: bool = False) -> dict[str, Any]:
@@ -8523,18 +11974,16 @@ async def _threads(scope: Scope, stalled_after: int) -> list[threads_mod.ThreadI
             [sorted({f["subject_id"] for f in facts} | {f["object_id"] for f in facts})],
         )
     }
+    # When each was last touched and how many known sessions started since: one SQL function
+    # (0575) that the website's Threads panel calls too, so the two can't disagree (#3696, ruling
+    # (a)); the rule itself stays `threads.is_stalled`.
     cur = await scope.conn.execute(
-        "SELECT entity_id, session_started_at FROM memory_heard"
-        " WHERE guild_id = %s AND campaign_id = %s",
-        scope.ids,
+        "SELECT entity_id, touched_at, quiet FROM dmbot_thread_quiet(%s, %s, %s)",
+        (*scope.ids, ids),
     )
-    heard: dict[str, set[int]] = {}
-    sessions: set[int] = set()
-    for h in await cur.fetchall():
-        sessions.add(int(h["session_started_at"]))
-        if h["entity_id"] in by_id:
-            heard.setdefault(h["entity_id"], set()).add(int(h["session_started_at"]))
-    known = sorted(sessions)
+    counted = {
+        str(q["entity_id"]): (int(q["touched_at"]), int(q["quiet"])) for q in await cur.fetchall()
+    }
     out: list[threads_mod.ThreadInfo] = []
     for r in sorted(rows, key=lambda e: (name_key(e["name"]), e["id"])):
         history = tuple(by_id[r["id"]])
@@ -8573,14 +12022,7 @@ async def _threads(scope: Scope, stalled_after: int) -> list[threads_mod.ThreadI
         )
         by = tuple(others[f["subject_id"]] for f in mine if f["predicate"] == "promised_by")
         to = tuple(others[f["subject_id"]] for f in mine if f["predicate"] == "promised_to")
-        touch = threads_mod.last_touch(
-            r["created_at"],
-            history,
-            [f["from_session_at"] for f in mine],
-            [f["created_at"] for f in mine],
-            heard.get(r["id"], ()),
-        )
-        quiet = threads_mod.sessions_since(touch, known)
+        touch, quiet = counted[r["id"]]
         state = next((s for s in reversed(history) if s.closed_at is None), None)
         now = state.condition if state is not None else None
         out.append(
@@ -8615,6 +12057,9 @@ async def _move_standing(w: Changes, keep_id: str, gone_id: str) -> None:
         )
         for r in rows:
             a = keep_id if r[held] == gone_id else r[held]
+            if table is ATTITUDES and r[aimed] is None:
+                await _move_bias(w, r, a)
+                continue
             b = keep_id if r[aimed] == gone_id else r[aimed]
             taken = await w.select(
                 table, f" AND closed_at IS NULL AND {held} = %s AND {aimed} = %s", [a, b]
@@ -8623,6 +12068,35 @@ async def _move_standing(w: Changes, keep_id: str, gone_id: str) -> None:
                 await w.update(table, r["id"], {"closed_at": w.now})
             else:
                 await w.update(table, r["id"], {held: a, aimed: b})
+
+
+async def _move_bias(w: Changes, row: dict[str, Any], keep_id: str) -> None:
+    """A bias toward a lineage or a culture (#4229 slice 4) moves with its holder's merge. The
+    kept holder's own row for that target wins, open or closed (a feeling the DM turned down there
+    never comes back through a merge), except that the DM's own beats DMbot's open read. A kept
+    entry that can't hold a bias (a person) closes it."""
+    kept = await w.get(ENTITIES, keep_id)
+    onto = await _load_ontology(w)
+    if kept is None or not biases.may_hold(onto, str(kept["type"])):
+        await w.update(ATTITUDES, row["id"], {"closed_at": w.now})
+        return
+    target = "toward_lineage" if row["toward_lineage"] else "toward_culture_id"
+    theirs = await w.select(
+        ATTITUDES, f" AND holder_id = %s AND {target} = %s", [keep_id, row[target]]
+    )
+    open_read = [t for t in theirs if t["closed_at"] is None and t["status"] == biases.READ]
+    if (
+        row["status"] == biases.CONFIRMED
+        and open_read
+        and len(open_read) == len([t for t in theirs if t["closed_at"] is None])
+    ):
+        for t in open_read:
+            await w.update(ATTITUDES, t["id"], {"closed_at": w.now})
+        await w.update(ATTITUDES, row["id"], {"holder_id": keep_id})
+    elif theirs:
+        await w.update(ATTITUDES, row["id"], {"closed_at": w.now})
+    else:
+        await w.update(ATTITUDES, row["id"], {"holder_id": keep_id})
 
 
 ONLY_PLAYERS_DO = "Only a player character or the party does a deed."
@@ -8641,7 +12115,11 @@ async def _standing_index(
         [[standing.MEMBER_OF, standing.LOCATED_IN, standing.OF_PEOPLE]],
     )
     impressions = await scope.select(IMPRESSIONS, " AND closed_at IS NULL")
-    attitudes = await scope.select(ATTITUDES, " AND closed_at IS NULL")
+    # (toward an entry and the DM's: a bias toward a lineage or a culture, and DMbot's read of one,
+    # are not on the ladders, #4229 slice 4)
+    attitudes = await scope.select(
+        ATTITUDES, " AND closed_at IS NULL AND toward_id IS NOT NULL AND status = 'confirmed'"
+    )
     deeds = await _deed_rows(scope, {e["id"]: e for e in entities})
     return standing.Index(
         (
@@ -8816,15 +12294,80 @@ async def _settle_whereabouts(
         # a place inside another is one place (the inn and its town), a bigger place elsewhere is
         # a move (#4173 slice 5): the mover rule asks
         relation = (await states.place_nesting(w, await _load_ontology(w))).relation
+    lines: dict[str, int] = {}
+    visit = place_words.slot(rel.detail, kinds[rel.subject_id])[0] == place_words.LAST_SEEN
+    if relation is not None and visit:
+        # (only the mover's own sightings: the lines that order two visits in one session)
+        seen = [rel, *(r for r in others if r.predicate == whereabouts.LOCATED
+                       and r.subject_id == rel.subject_id)]  # fmt: skip
+        lines = await _first_lines(w, seen)
+        if w.said_line is not None and w.said_line[0] == rel.from_session_at:
+            lines.setdefault(rel.id, w.said_line[1])  # (the claim being kept: its own fact)
     settled = whereabouts.settle(
         rel, kinds[rel.subject_id], kinds[rel.object_id], others, by_hand=by_hand, now=w.now,
-        relation=relation,
+        relation=relation, line_of=lines.get,
     )  # fmt: skip
     if settled.new_changes:
         rel = _relation(await w.update(RELATIONS, rel.id, dict(settled.new_changes)))
     for ended_id, changes in settled.ends.items():
         await w.update(RELATIONS, ended_id, dict(changes))
-    return rel, set(settled.ends)
+    ended = set(settled.ends)
+    # (never for the DM's own by-hand place: it is the newest when made, #4571, and a replay would
+    # rank it as an upload's)
+    if relation is not None and visit and rel.status == CONFIRMED and not by_hand:
+        # the mover's visits in the order they happened, replayed once in this same change
+        # (fact_times.md 2.5 and 7, slice 4): a late visit with an earlier time moves nobody
+        # back, and one whose time puts it later is where they were last seen
+        replayed = await _resettle(w, rel, kinds[rel.subject_id], relation)
+        ended |= {i for i, changes in replayed.items() if changes.get("to_session_at")}
+        if rel.id in replayed:
+            rel = _relation(await w.get(RELATIONS, rel.id) or {})
+    return rel, ended
+
+
+async def _resettle(
+    w: Changes, current: Relation, kind: str, relation: Callable[[str, str], str]
+) -> dict[str, dict[str, Any]]:
+    """`resettle(mover)` (fact_times.md 7, slice 4): the mover's confirmed visits reopened and
+    settled again by `whereabouts.visit_order` (`whereabouts.replay_visits`), in the caller's change
+    so one Undo takes it back. Returns the changes written (none when the order stands)."""
+    rows = await w.select(
+        RELATIONS, " AND subject_id = %s AND predicate = %s AND status = %s",
+        [current.subject_id, whereabouts.LOCATED, CONFIRMED],
+    )  # fmt: skip
+    visits = [
+        r for r in map(_relation, rows)
+        if place_words.slot(r.detail, kind)[0] == place_words.LAST_SEEN
+    ]  # fmt: skip
+    # (no visit with a time: #4571's order already stands, and the replay leaves it untouched)
+    if len(visits) < 2 or not any(whereabouts.has_time(v) for v in visits):
+        return {}
+    lines = await _first_lines(w, visits)
+    if w.said_line is not None and w.said_line[0] == current.from_session_at:
+        lines.setdefault(current.id, w.said_line[1])  # (the claim being kept: no claim row yet)
+    changes = whereabouts.replay_visits(visits, kind, relation=relation, line_of=lines.get)
+    for visit_id, change in changes.items():
+        await w.update(RELATIONS, visit_id, change)
+    return changes
+
+
+async def _first_lines(w: Scope, facts: Sequence[Relation]) -> dict[str, int]:
+    """The first transcript line of the claim that made each of these facts, in the fact's own
+    session, to order two visits said in one session (#4530). Numbers only, never words; a claim
+    whose lines went with a speaker's consent has none, and nothing orders it."""
+    session = {f.id: f.from_session_at for f in facts if f.from_session_at is not None}
+    if not session:
+        return {}
+    rows = await w.select(CLAIMS, " AND fact_id = ANY(%s)", [sorted(session)])
+    first: dict[str, int] = {}
+    for r in rows:
+        fact = str(r["fact_id"])
+        if r["session_started_at"] != session.get(fact):
+            continue  # (the same fact said in another session: its lines count there)
+        numbers = [int(n) for n in r["lines"] or () if str(n).isdigit()]
+        if numbers:
+            first[fact] = min([*numbers, first.get(fact, min(numbers))])
+    return first
 
 
 async def _not_assumed(w: Changes, kind: str, statement_id: str) -> None:
@@ -8975,6 +12518,39 @@ async def flag_kept(w: Changes, relation_id: str) -> list[Flag]:
     return await _flag_problems(w, onto, fact, subject["type"], obj["type"], existing)
 
 
+async def _followed(w: Changes, entity_id: str) -> str | None:
+    """The kept entry an id stands for now: itself, or the one it was merged into (a short chain is
+    followed); None when it is gone, turned down, or a name the DM hasn't kept yet. A kept thread
+    never confirms a connection to a waiting name (a connection to one waits on it elsewhere,
+    `auto_accept.ON_A_NAME`; the reviewer's point on #4453): the card says it is left out."""
+    seen: set[str] = set()
+    while entity_id not in seen:
+        seen.add(entity_id)
+        row = await w.get(ENTITIES, entity_id, lock=False)
+        if row is None:
+            return None
+        if not row.get("merged_into"):
+            return entity_id if row["status"] == CONFIRMED else None
+        entity_id = str(row["merged_into"])
+    return None
+
+
+async def _rematch_pins(w: Changes, entity_id: str) -> None:
+    """A place kept now: a map's unmatched pin with its name is tied to it (#4670, Supervisor's
+    ruling 2: a waiting name is never a pin's target, so it is tied when kept)."""
+    from dmbot.maps import positions as map_positions  # (maps builds on this module)
+
+    cur = await w.conn.execute(  # (no unmatched pin in the campaign: nothing more is read)
+        "SELECT 1 FROM map_features WHERE guild_id = %s AND campaign_id = %s AND place_id IS NULL"
+        " AND relation_id IS NULL AND fact_id IS NULL LIMIT 1",
+        w.ids,
+    )
+    if await cur.fetchone() is None:
+        return
+    onto = await _load_ontology(w)
+    await map_positions.rematch_in(w, entity_id, lambda kind: onto.is_a(kind, "place"))
+
+
 async def _delete_relation(w: Changes, relation_id: str) -> None:
     for flag in await w.select(
         FLAGS, " AND (relation_id = %s OR other_id = %s)", [relation_id, relation_id]
@@ -9028,7 +12604,9 @@ def _split_counts(split: Sequence[str]) -> tuple[int, int]:
     return (split.count("group"), split.count("unknown"))
 
 
-async def _ai_join_refusal(w: Changes, keep: dict[str, Any], gone: dict[str, Any]) -> str:
+async def _ai_join_refusal(
+    w: Changes, keep: dict[str, Any], gone: dict[str, Any], *, any_kind: bool = False
+) -> str:
     """ "" when DMbot may join `gone` (a waiting name) onto `keep` (a confirmed entry) by itself,
     else the refusal (one fixed sentence: it names no entry, so no secret can leak through it).
     A waiting name read from a session is normally still hidden from the players, so that flag is
@@ -9049,7 +12627,42 @@ async def _ai_join_refusal(w: Changes, keep: dict[str, Any], gone: dict[str, Any
             return AI_JOIN_REFUSED
     if keep["hidden_from_players"]:
         return AI_JOIN_REFUSED
-    if keep["type"] != gone["type"] or keep["role"] != gone["role"]:
+    if (keep["type"] != gone["type"] and not any_kind) or keep["role"] != gone["role"]:
+        return AI_JOIN_REFUSED  # (any_kind: the waiting kind is the reader's guess, #5215)
+    if any_kind:
+        # (only a name that is the kept one but for a final "s", read again now: a rename since
+        # the caller looked never crosses kinds on a stale decision)
+        from dmbot.memory.s_join import join_target  # (late: s_join imports scan)
+
+        names = await w.select(
+            ALIASES, " AND entity_id = %s AND status = 'confirmed' AND NOT secret", [keep["id"]]
+        )
+        fits = [(keep["id"], str(a["text"]), str(keep["name"])) for a in names]
+        if join_target(str(gone["name"]), fits) != keep["id"]:
+            return AI_JOIN_REFUSED
+    # The DM took a join onto this entry back (↩️ Undo, "Not the same"): DMbot never makes it again
+    # by itself, for that name or any spelling of it that differs by a final "s" (the same fold
+    # key, #5215 slice 3: "Explorers League" after "Explorer League" was undone). The DM can still
+    # say "same" on its card.
+    from dmbot.memory.s_join import fold_key  # (late: s_join imports scan)
+
+    undone = await w.conn.execute(
+        "SELECT c.row_id, COALESCE(e.name, c.after->>'name', '') AS name FROM memory_changes c"
+        " LEFT JOIN memory_entities e ON e.guild_id = c.guild_id AND e.campaign_id = c.campaign_id"
+        " AND e.id = c.row_id"
+        " WHERE c.guild_id = %s AND c.campaign_id = %s"
+        " AND c.source = %s AND c.table_name = 'memory_entities' AND c.op = 'update'"
+        " AND c.after->>'merged_into' = %s AND EXISTS (SELECT 1 FROM"
+        " memory_changes u WHERE u.guild_id = c.guild_id AND u.campaign_id = c.campaign_id"
+        " AND u.undoes = c.batch)",
+        (*w.ids, WHO_SOURCE, keep["id"]),
+    )
+    turned_down = await undone.fetchall()
+    group = fold_key(str(gone["name"]))
+    if any(
+        str(r["row_id"]) == str(gone["id"]) or fold_key(str(r["name"])) == group
+        for r in turned_down
+    ):
         return AI_JOIN_REFUSED
     if await name_scene(w, gone) is not None:
         return AI_JOIN_REFUSED  # said only in a split scene: who knows it is the DM's (#4043)
@@ -9096,6 +12709,15 @@ async def _move_aliases(
     keep_aliases = {a["key"]: a for a in await w.select(ALIASES, " AND entity_id = %s", [keep_id])}
     moving: list[str] = []
     confirming: list[str] = []
+    both = {
+        str(r["id"]): r for r in await w.select(ENTITIES, " AND id = ANY(%s)", [[keep_id, gone_id]])
+    }
+    # (the kept entry's main name, which everyone sees: a secret copy of it is refused below)
+    main_key = lookup_key(both[keep_id]["name"]) if keep_id in both else None
+    # (a name the players saw on the entry that goes, and the twin it meets is the DM's secret:
+    # kept secret, and asked, #4524; not for a join, which keeps who the stranger was)
+    asks = not (join or secret or w.dm_chose_secret or w.joining or w.undoes is not None)
+    gone_shown = gone_id in both and knowers.entry_shown(both[gone_id])
     for alias in await w.select(ALIASES, " AND entity_id = %s", [gone_id]):
         said = alias["key"] in confirm
         twin = keep_aliases.get(alias["key"])
@@ -9103,11 +12725,33 @@ async def _move_aliases(
             (confirming if said and alias["status"] != CONFIRMED else moving).append(alias["id"])
             continue
         status = CONFIRMED if said else alias["status"]
+        if alias["secret"] and not join and twin["key"] == main_key:
+            # The other entry's name was a secret one: the main name everyone sees must never be.
+            # Refused here, before the #4524 guard could keep it public and let the merge tell the
+            # players who the secret name was (`_merge_in` checks the same after the move).
+            raise MemoryRuleError("A secret name can't be the main name.")
         # (a join: the name Ken already had keeps its own flag, and whoever knew the copy that
         # goes knows his)
         upgrade = _upgrade(twin, status, alias["secret"] and not join, DM)
-        if join:
-            await knowers.move_rows(w, "alias_id", alias["id"], twin["id"])
+        # (a secret copy that would make a public twin secret is held by the guard in
+        # `Changes.update` and asked, #4524)
+        if asks and gone_shown and knowers.alias_shown(alias) and twin["secret"]:
+            # The players knew this name on the entry that goes, and it is the DM's own secret
+            # name of the kept one (a disguise): it stays secret, the DM's earlier choice, and is
+            # asked "Keep it secret / Let them know" (Supervisor's review of #4545). Whoever knew
+            # the copy that goes is carried over asleep under the question, so nobody sees it on
+            # the kept entry before the answer; the older per-name list has no sleep mark, so its
+            # rows go with the copy (a Let them know shows the name to everyone anyway).
+            question = await secret_questions_mod.ask_reveal(w, twin["id"])
+            await knowers.move_rows(w, "alias_id", alias["id"], twin["id"], asleep=question)
+            await w.delete(ALIASES, alias["id"])
+            if upgrade:
+                await w.update(ALIASES, twin["id"], upgrade)
+            continue
+        # (whoever knew the copy that goes knows the twin, in both lists: a join's rule, and
+        # #4524's for a merge)
+        await knowers.move_rows(w, "alias_id", alias["id"], twin["id"])
+        await knowers.move_alias_list(w, alias["id"], twin["id"])
         await w.delete(ALIASES, alias["id"])
         if upgrade:
             await w.update(ALIASES, twin["id"], upgrade)
@@ -9128,14 +12772,152 @@ async def _move_aliases(
     await w.update_where(ALIASES, {"used_by": keep_id}, " AND used_by = %s", [gone_id])
 
 
-async def _live_led_to(w: Changes, *, skip: str | None = None) -> list[tuple[str, str]]:
-    """The (from, to) pairs of the campaign's live "led to" links (confirmed, not ended)."""
+async def _keep_read_part(
+    w: Changes, onto: Ontology, thread_id: str, part: thread_read.ReadPart
+) -> None:
+    """One of a kept suggestion's parts (#4500), written as the DM's keep with its source 'lore'.
+    Its giver is followed through a merge, and dropped when gone, not kept yet, or no longer a
+    person or group; a part the thread already has, or one that no longer fits a part's rules, is
+    left out (counted in the log), so one stale line never fails the DM's keep. Catching here is
+    safe inside the write: `thread_parts.add` checks everything before its one insert, so a refusal
+    leaves nothing half written (keep it that way)."""
+    who = await _followed(w, part.who_id) if part.who_id else None
+    for attempt in (who, None) if who else (None,):
+        try:
+            await thread_parts.add(
+                w, onto, thread_id, part.kind, part.words, state=part.state, who_id=attempt,
+                due=part.due, terms=part.terms, limit_kind=part.limit_kind,
+                source=thread_parts.LORE,
+            )  # fmt: skip
+            return
+        except (MemoryRuleError, ValueError) as exc:
+            if str(exc) == thread_parts.SAME_PART:
+                return  # (the thread has it already)
+            if attempt is None:
+                log.info(
+                    "A read story-thread part was left out on keeping (%s)", type(exc).__name__
+                )
+                return
+
+
+async def _guess_place_goes(w: Changes, row: Mapping[str, Any]) -> dict[str, Any]:
+    """A place DMbot made only for its guess at the setting goes with the guess (Supervisor's
+    review of #4299, and the ruling on #4291 for the DM's own pick): the bot never keeps a place
+    the DM didn't ask for. Rejected, so it leaves every list, with its declined mark kept, so the
+    "never again" check still finds it; Undo brings it back as a guess. Only while it is still
+    hidden and nothing points at it: no connection, and no land, climate, ruler or culture (a map
+    fact, #4495), open or closed, the DM's or one of DMbot's World notes, as a connection of
+    either counts. The
+    change to add, or nothing."""
+    if row.get("source") != SETTING_GUESS_SOURCE or not row.get("hidden_from_players"):
+        return {}
+    tied = await w.select(
+        RELATIONS,
+        " AND status <> 'rejected' AND (subject_id = %s OR object_id = %s)",
+        [row["id"], row["id"]],
+    )
+    if tied or await map_fact_store.ties_place(w, row["id"]):
+        return {}
+    return {"status": REJECTED}
+
+
+async def _live_led_to(
+    w: Changes, *, skip: str | None = None, predicate: str = threads_mod.LED_TO
+) -> list[tuple[str, str]]:
+    """The (from, to) pairs of the campaign's live "led to" links (confirmed, not ended), or of
+    another chain kind's (`branch_of`, #4471)."""
     live = await w.select(
         RELATIONS,
-        " AND predicate = 'led_to' AND status = 'confirmed' AND to_session_at IS NULL",
-        [],
+        " AND predicate = %s AND status = 'confirmed' AND to_session_at IS NULL",
+        [predicate],
     )
     return [(r["subject_id"], r["object_id"]) for r in live if r["id"] != skip]
+
+
+async def _kin_ties(w: Changes, row: Mapping[str, Any]) -> int:
+    """How many stated ties an unnamed relative has to its character (#4636 part 1): waiting
+    ones the text states (not worked out, assumed or a hand-over) and connections in the graph,
+    not turned down. With none, its relation comes from its label alone, so it stays a question
+    (Supervisor's ruling: a reading is never kept)."""
+    anchor_id = row.get("unnamed_anchor")
+    if not anchor_id:
+        return 0
+    pair = (*w.ids, row["id"], anchor_id, anchor_id, row["id"])
+    between = (
+        " WHERE guild_id = %s AND campaign_id = %s"
+        " AND ((subject_id = %s AND object_id = %s) OR (subject_id = %s AND object_id = %s))"
+    )
+    cur = await w.conn.execute(
+        "SELECT (SELECT count(*) FROM backstory_links" + between + " AND inferred_reason = ''"
+        " AND NOT assumed AND hand_over = '') + (SELECT count(*) FROM memory_relations"
+        + between
+        + " AND status <> 'rejected') AS n",
+        (*pair, *pair),
+    )
+    found = await cur.fetchone()
+    return int(found["n"]) if found is not None else 0
+
+
+async def _kin_hidden(w: Changes, row: Mapping[str, Any]) -> bool:
+    """An unnamed relative kept with its character (#4636 part 1) is hidden from players unless
+    every tie between the two is one the players are shown, or would be once kept: it is never
+    more visible than the tie that makes it (Supervisor's condition), so naming it later shows
+    nothing the tie hides. Shown means, for a kept connection, confirmed and neither secret nor
+    unrevealed (`knowers.relation_shown`); for one still waiting, what keeping it leaves shown
+    (`backstory_keep.kept_unrevealed`): not secret, said to be known by everyone (`world`) and not
+    one character's own backstory (`known_by`). A plain backstory ("Brewner has a daughter") is
+    known by its character only, so the relative stays hidden. Hidden too when its character is,
+    or when no tie or no character is found: nothing says the players may know of it."""
+    anchor_id = row.get("unnamed_anchor")
+    if not anchor_id:
+        return True
+    anchor = await w.get(ENTITIES, str(anchor_id))
+    if anchor is None or anchor["hidden_from_players"] or anchor["audience_limited"]:
+        return True
+    pair = (*w.ids, row["id"], anchor_id, anchor_id, row["id"])
+    between = (
+        " WHERE guild_id = %s AND campaign_id = %s"
+        " AND ((subject_id = %s AND object_id = %s) OR (subject_id = %s AND object_id = %s))"
+    )
+    ties, shown = 0, True
+    for query in (
+        "SELECT count(*) AS n, bool_and(status = 'confirmed' AND NOT secret AND NOT unrevealed)"
+        " AS shown FROM memory_relations" + between + " AND status <> 'rejected'",
+        "SELECT count(*) AS n, bool_and(NOT secret AND world <> 0 AND known_by = '')"
+        " AS shown FROM backstory_links" + between,
+    ):
+        cur = await w.conn.execute(query, pair)
+        found = await cur.fetchone()
+        if found is not None and found["n"]:
+            ties += int(found["n"])
+            shown = shown and bool(found["shown"])
+    return not (ties and shown)
+
+
+async def _reopen_claims_after_undo(w: Changes, batch: int) -> None:
+    """A kept claim whose fact this Undo took away waits again (#4636 part 2). Claims are not in
+    the change log, so the Undo cannot put them back itself: keeping a name keeps the DM's own
+    words about it in the same change, and the name's Undo, from any screen, takes those facts
+    too, so their questions come back with it. A fact is taken away when the batch made it (its
+    row is gone now) or when it turned a connection already there into a kept one (a waiting one
+    from an upload, a turned-down twin), which the Undo has put back to what it was. A connection
+    the batch only changed, and that is still kept after the Undo, stands, and so does its claim.
+    A claim's own Undo already does this (`ClaimStore.reopen_in`, which only touches a kept
+    claim, so twice is the same as once). A redo (Undo of this Undo) brings the fact back but
+    leaves its question waiting: saying yes to it again is harmless."""
+    from dmbot.memory.claims import ClaimStore  # (claims builds on this module)
+
+    cur = await w.conn.execute(
+        "SELECT c.id FROM memory_claims c WHERE c.guild_id = %s AND c.campaign_id = %s"
+        " AND c.status = %s AND EXISTS (SELECT 1 FROM memory_changes m"
+        " WHERE m.guild_id = c.guild_id AND m.campaign_id = c.campaign_id AND m.batch = %s"
+        " AND m.row_id = c.fact_id AND (m.op = 'insert' OR (m.table_name = 'memory_relations'"
+        " AND NOT EXISTS (SELECT 1 FROM memory_relations r WHERE r.guild_id = c.guild_id"
+        " AND r.campaign_id = c.campaign_id AND r.id = c.fact_id AND r.status = 'confirmed'))))",
+        (*w.ids, CLAIM_CONFIRMED, batch),
+    )
+    for row in await cur.fetchall():
+        await ClaimStore.reopen_in(w, str(row["id"]))
 
 
 async def _settle_kinds_after_undo(w: Changes, batch: int) -> None:
@@ -9161,6 +12943,36 @@ async def _settle_kinds_after_undo(w: Changes, batch: int) -> None:
         await states.settle_kind(w, onto, group, type_key)
 
 
+async def _reopen_after_hand_over_undo(w: Changes, batch: int) -> None:
+    """An Undo that takes back a kept hand-over (#4170; Supervisor's condition) opens again the
+    seller's ties kept AFTER it and stored already ended because of it: those ends were written in
+    their own keeps, so the batch alone would leave them ended. The ties it ended when it was kept
+    come back with the batch itself. Read from the hand-over as the batch wrote it: an insert, or a
+    twin that gained the hand-over. Each reopening is logged in this Undo, so a redo ends them
+    again."""
+    cur = await w.conn.execute(
+        "SELECT made_at, before, after FROM memory_changes WHERE guild_id = %s AND campaign_id = %s"
+        " AND batch = %s AND table_name = %s AND COALESCE(after->>'hand_over', '') <> ''"
+        " AND COALESCE(before->>'hand_over', '') = ''",
+        (*w.ids, batch, RELATIONS.name),
+    )
+    for change in await cur.fetchall():
+        sale = change["after"]
+        kinds = list(
+            hand_over_mod.HELD
+            if sale["hand_over"] in hand_over_mod.SALES
+            else [whereabouts.CARRIES]
+        )
+        for row in await w.select(
+            RELATIONS,
+            " AND subject_id = %s AND object_id = %s AND predicate = ANY(%s) AND end_reason = %s"
+            " AND to_session_at IS NOT NULL AND created_at >= %s AND status <> 'rejected'",
+            [sale["hand_over_from"], sale["object_id"], kinds, sale["hand_over"],
+             change["made_at"]],
+        ):  # fmt: skip
+            await w.update(RELATIONS, row["id"], {"to_session_at": None, "end_reason": None})
+
+
 async def _recheck_led_to_after_undo(w: Changes, batch: int) -> None:
     """An Undo puts rows back as they were, without the checks a new change meets. If it made a
     "led to" link live again (a rejected link the DM brought back), that link gets the loop check
@@ -9168,8 +12980,9 @@ async def _recheck_led_to_after_undo(w: Changes, batch: int) -> None:
     whole undo (nothing is written, as for any other change since)."""
     cur = await w.conn.execute(
         "SELECT DISTINCT row_id FROM memory_changes WHERE guild_id = %s AND campaign_id = %s"
-        " AND batch = %s AND table_name = %s AND (after->>'predicate' = 'led_to'"
-        " OR before->>'predicate' = 'led_to')",
+        " AND batch = %s AND table_name = %s"
+        " AND (after->>'predicate' IN ('led_to', 'branch_of')"
+        " OR before->>'predicate' IN ('led_to', 'branch_of'))",
         (*w.ids, batch, RELATIONS.name),
     )
     ids = [r["row_id"] for r in await cur.fetchall()]
@@ -9177,6 +12990,13 @@ async def _recheck_led_to_after_undo(w: Changes, batch: int) -> None:
         return
     for row in await w.select(RELATIONS, " AND id = ANY(%s)", [ids]):
         link = _relation(row)
+        if _live_branch_link(link):  # (#4471: a branch link brought back gets its checks too)
+            try:
+                await _check_branch_live(w, link.id, link.subject_id, link.object_id)
+            except MemoryRuleError as refused:
+                raise MemoryRuleError(
+                    UNDO_BRANCH if str(refused) in (BRANCH_LOOP, BRANCH_ONE) else CHANGED_SINCE
+                ) from None
         if _live_led_to_link(link):
             try:
                 await _check_led_to_live(w, link.id, link.subject_id, link.object_id)
@@ -9199,12 +13019,92 @@ async def _check_led_to_live(w: Changes, relation_id: str | None, start: str, en
         raise MemoryRuleError(LED_TO_LOOP)
 
 
+async def _live_clue_tie(w: Changes, clue_id: str, thread_id: str) -> dict[str, Any] | None:
+    """The live `clue_to` from a clue to a thread, if any (#4624)."""
+    rows = await w.select(
+        RELATIONS,
+        " AND predicate = 'clue_to' AND status = 'confirmed' AND to_session_at IS NULL"
+        " AND subject_id = %s AND object_id = %s",
+        [clue_id, thread_id],
+    )
+    return rows[0] if rows else None
+
+
+async def _take_off_branch(w: Changes, thread_id: str) -> bool:
+    """A thread's live "branch of" link is taken off (rejected, logged), for a move or "not a
+    branch of anything" (#4471). True when there was one."""
+    rows = await w.select(
+        RELATIONS,
+        " AND predicate = 'branch_of' AND status = 'confirmed' AND to_session_at IS NULL"
+        " AND subject_id = %s",
+        [thread_id],
+    )
+    for r in rows:
+        await w.update(RELATIONS, str(r["id"]), {"status": "rejected"})
+    return bool(rows)
+
+
+async def _check_branch_live(w: Changes, relation_id: str | None, branch: str, bigger: str) -> None:
+    """A "branch of" link about to become live (#4471, quests design §6a; `relation_id`: itself,
+    left out; None for one not made yet): both ends kept threads, the branch a branch of nothing
+    else, and no loop. The one place these rules live, as `_check_led_to_live` is for "led to"."""
+    onto = await _load_ontology(w)
+    for name in (branch, bigger):
+        row = await _entity_row(w, name)
+        if row["status"] != CONFIRMED:
+            raise MemoryRuleError(LED_TO_CONFIRM)
+        if not onto.is_a(row["type"], "thread"):
+            raise MemoryRuleError(BRANCH_KINDS)
+    live = await _live_led_to(w, skip=relation_id, predicate=threads_mod.BRANCH_OF)
+    if (branch, bigger) in live:
+        return  # (the same link again: nothing new, as for "led to"; the reviewer on #4471)
+    if any(a == branch for a, _ in live):
+        raise MemoryRuleError(BRANCH_ONE)
+    if threads_mod.would_loop(live, branch, bigger):
+        raise MemoryRuleError(BRANCH_LOOP)
+
+
+def _live_branch_link(link: Relation) -> bool:
+    return (
+        link.predicate == threads_mod.BRANCH_OF
+        and link.status == CONFIRMED
+        and link.to_session_at is None
+    )
+
+
 def _live_led_to_link(link: Relation) -> bool:
     return (
         link.predicate == threads_mod.LED_TO
         and link.status == CONFIRMED
         and link.to_session_at is None
     )
+
+
+async def _refuse_branch_merge(
+    w: Changes,
+    keep_id: str,
+    gone_id: str,
+    gone_rows: Sequence[Mapping[str, Any]],
+    state: Mapping[str, Relation],
+) -> None:
+    """(#4471, quests design §6a) Moving the other thread's "branch of" links onto the kept one
+    must not give it two bigger threads or make a loop of branches. Refused before anything is
+    written, and the DM decides which link goes; what was so before this merge doesn't block it.
+    Reads nothing more when neither has a branch link."""
+    if not any(r["predicate"] == threads_mod.BRANCH_OF for r in gone_rows) and not any(
+        _live_branch_link(f) and keep_id in (f.subject_id, f.object_id) for f in state.values()
+    ):
+        return
+    pairs = await _live_led_to(w, predicate=threads_mod.BRANCH_OF)
+    moved = [(keep_id if a == gone_id else a, keep_id if b == gone_id else b) for a, b in pairs]
+    moved = [(a, b) for a, b in moved if a != b]
+    bigger = {b for a, b in moved if a == keep_id}
+    already = any(len({b for a, b in pairs if a == n}) > 1 for n in (keep_id, gone_id))
+    looped = threads_mod.loops_through(moved, keep_id) and not (
+        threads_mod.loops_through(pairs, keep_id) or threads_mod.loops_through(pairs, gone_id)
+    )
+    if (len(bigger) > 1 and not already) or looped:
+        raise MemoryRuleError(MERGE_BRANCH)
 
 
 async def _refuse_led_to_loop(
@@ -9259,6 +13159,7 @@ async def _move_relations(
     ends = {keep_id, gone_id} | {r["subject_id"] for r in rows} | {r["object_id"] for r in rows}
     state = {r.id: r for r in await _relations_touching(w, *ends)}  # as the walk sees them
     await _refuse_led_to_loop(w, keep_id, gone_id, rows, state)
+    await _refuse_branch_merge(w, keep_id, gone_id, rows, state)  # (#4471)
     # Which facts touch each entry, kept up to date as facts move or go, so each fact
     # is checked against its neighbours only (not every fact in `state`), in `state`'s
     # order so the same twin is found as before (#342 review).
@@ -9338,6 +13239,10 @@ async def _move_relations(
                 upgrade = {**upgrade, "assumed": False}
                 if twin.unrevealed and not moved.unrevealed:
                     upgrade["unrevealed"] = False
+            if twin.predicate == route_words.ROUTE_TO:  # the DM's length over DMbot's read (#4255)
+                length = _merged_length(_relation_row(twin), _relation_row(moved))
+                if length != _length_of(_relation_row(twin)):
+                    upgrade = {**upgrade, **length}
             gone_rows.append(moved.id)
             folded[moved.id] = twin.id
             forget(moved)
@@ -9404,6 +13309,8 @@ async def _move_relations(
                 # kept from the players, keep the DM's own list). Only a fact the players were
                 # shown, folding into one they were not, hands over nothing.
                 await knowers.move_rows(w, "relation_id", relation_id, folded[relation_id])
+            # a road's condition goes to its twin too (#4258), as its length does
+            await map_fact_store.move_road(w, relation_id, folded[relation_id])
         await _delete_relation(w, relation_id)
     # A place that now has a stated parent keeps no assumed one (#4173 slice 3: a merge of a place
     # with a guess and one with a stated parent)
@@ -9677,3 +13584,54 @@ async def _met_done(
         "DELETE FROM memory_met WHERE guild_id = %s AND campaign_id = %s AND id = %s",
         (*w.ids, row["id"]),
     )
+
+
+async def _make_entity(
+    w: Any,
+    *,
+    type: str,
+    name: str,
+    source: str,
+    status: str,
+    description: str,
+    played_by: int | None,
+    role: str | None,
+    hidden_from_players: bool,
+    session_started_at: int | None,
+    described: str | None = None,
+) -> Any:
+    """The writes that make a new entry (and its first alias), inside the caller's write: shared by
+    `add_entity` and `link_new_event` so an entry and what hangs on it can be one change."""
+    await _check_player(w, played_by)
+    onto = await _load_ontology(w)
+    onto.active_type(type)
+    _check_role(onto, type, role, played_by)
+    row = await w.insert(
+        ENTITIES,
+        {
+            "id": new_id(),
+            "type": type,
+            "name": name,
+            "description": description.strip(),
+            # (#5333: the DM's own words; any other maker's are DMbot's fixed words, unknown)
+            **dfrom.columns(dfrom.BY_DM if source == DM else None),
+            "status": status,
+            "merged_into": None,
+            "source": source,
+            "created_at": w.now,
+            "played_by": played_by,
+            "role": role,
+            "needs_look": False,
+            "unique_item": None,
+            "hidden_from_players": hidden_from_players,
+            "described": described,
+        },
+    )
+    await w.insert(ALIASES, _new_alias(w, row["id"], name, "full", status, False, None))
+    if session_started_at is not None:
+        await record_name_session(w, str(row["id"]), session_started_at)
+    if role == PLAYER_CHARACTER and played_by is not None:
+        await _sync_plays(w, row["id"])
+    if status == CONFIRMED:  # (added already kept: a map's pin with its name, #4670)
+        await _rematch_pins(w, str(row["id"]))
+    return row

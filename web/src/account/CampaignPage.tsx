@@ -7,6 +7,7 @@
 import { useEffect, useState } from "preact/hooks";
 
 import { campaignPage as words } from "../content/campaign-page";
+import { CHANNEL_SCOPE_LIVE } from "../content/channel-scope-switch";
 import { SHEETS_LIVE } from "../content/sheets-switch";
 import { type AccountApi, ApiError, type Campaign, type CampaignPage } from "./api";
 import CampaignFacts from "./CampaignFacts";
@@ -19,6 +20,7 @@ import { campaignBackupWords } from "../content/campaign-backup";
 import { CAMPAIGN_DELETE_LIVE } from "../content/campaign-delete";
 import { rememberDeleted } from "./deleted-notice";
 import LazyPanel from "./LazyPanel";
+import { RULE_LOOKUP_LIVE } from "../content/rule-lookup-switch";
 
 /** The campaign in the address: `/account/campaigns/<server>.<campaign>`. */
 export function campaignRefFromPath(path: string): string | null {
@@ -138,6 +140,13 @@ export default function CampaignPageView({ api, path }: { api: AccountApi; path:
         <LazyPanel load={() => import("./Sheets")} what="the character sheets" props={{ api, campaignRef: ref }} />
       )}
       {isDm && <CampaignSettings key={ref} api={api} campaignRef={ref} page={page} />}
+      {/* A player has no Settings tab, so reads who can see the campaign's channels here (#3894); a game master has it in Settings. */}
+      {!isDm && page.role === "player" && CHANNEL_SCOPE_LIVE && ref && api.channelScope && (
+        <LazyPanel key={`scope-${ref}`} load={() => import("./ChannelScopePanel")} what="who can see the channels" props={{ api, campaignRef: ref }} />
+      )}
+      {isDm && RULE_LOOKUP_LIVE && ref && api.ruleLookup && (
+        <LazyPanel key={ref} load={() => import("./RuleLookup")} what="look up a rule" props={{ api, campaignRef: ref }} />
+      )}
       {/* A backup of its own (#3148): before this, the only way to one on the website was inside Delete.
           A game master's waits for /me to say the plan is not Try It; a player's /me plan is their own, not the
           campaign's, so DMbot answers for them ("This campaign's plan can't make a backup."). */}

@@ -6,7 +6,12 @@ Pure: no Discord, no database."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NamedTuple
+
+from dmbot.timebot import when_words
+from dmbot.timebot.calendar import Calendar
+from dmbot.timebot.marks import Mark
 
 LIVES, WORKS, KEPT, FROM, LAST_SEEN = "lives", "works", "kept", "from", "last_seen"
 
@@ -33,6 +38,9 @@ _WAYS: dict[str, Way] = {
     "grew up in": Way(FROM), "was born in": Way(FROM),
     "was last seen in": Way(LAST_SEEN), "last seen in": Way(LAST_SEEN),
     "last seen": Way(LAST_SEEN), "visited": Way(LAST_SEEN),  # a visit is one moment (#3244)
+    # A visit is an event, and stays true (#4530): the readers say "went to"; the newest visit is
+    # where they were last seen, and every older one is history, "was in".
+    "went to": Way(LAST_SEEN), "was seen in": Way(LAST_SEEN), "was in": Way(LAST_SEEN, True),
 }  # fmt: skip
 # The words as they read from the first name, in the present and the past.
 _FORWARD = {
@@ -40,7 +48,7 @@ _FORWARD = {
     WORKS: ("works in", "worked in"),
     KEPT: ("is kept in", "was kept in"),
     FROM: ("comes from", "comes from"),  # where someone began never ends, so it has no past
-    LAST_SEEN: ("was last seen in", "was last seen in"),
+    LAST_SEEN: ("was last seen in", "was in"),  # (an older visit is history, #4530)
 }
 # The same from the place's side: (words before the name, words after it), present then past
 # ("Aldmoor is home to Tavin", "Aldmoor is where Tavin was last seen"). The past stays past here
@@ -51,7 +59,7 @@ _BACK = {
     WORKS: (("is the workplace of", ""), ("was the workplace of", "")),
     KEPT: (("holds", ""), ("held", "")),
     FROM: (("is where", "comes from"), ("is where", "comes from")),
-    LAST_SEEN: (("is where", "was last seen"), ("is where", "was last seen")),
+    LAST_SEEN: (("is where", "was last seen"), ("is where", "was once")),
 }
 # How a place tie reads in a node's summary: (when the node is the subject, when it is the object),
 # before any word is known and after ("lives there", "where they live").
@@ -60,7 +68,10 @@ _SUMMARY = {
     WORKS: (("works there", "where they work"), ("worked there", "where they worked")),
     KEPT: (("is kept there", "where it is kept"), ("was kept there", "where it was kept")),
     FROM: (("comes from there", "where they come from"),) * 2,
-    LAST_SEEN: (("was last seen there", "where they were last seen"),) * 2,
+    LAST_SEEN: (
+        ("was last seen there", "where they were last seen"),
+        ("was there", "where they were"),
+    ),
 }
 # With no word said and no kind known the summary claims nothing about when or how.
 _SUMMARY_PLAIN = ("tied to it", "tied to this place")
@@ -72,7 +83,15 @@ _MOBILE = frozenset({
 
 
 # The wordings a reader is told to use (the keys of `_FORWARD`, present and past, no repeats).
-WORDS_OFFERED = tuple(dict.fromkeys(w for pair in _FORWARD.values() for w in pair))
+# The words the lore reader is offered, chosen on purpose: a visit is "went to" (#4530), never
+# "was last seen in" (where someone is now) or "was in" (history is worked out, never read).
+WORDS_OFFERED = (
+    "lives in", "lived in", "works in", "worked in", "is kept in", "was kept in", "comes from",
+    "went to",
+)  # fmt: skip
+# Visit words new with #4530: they are a place word only for something that moves (a shrine "was
+# in" Old Town is a place inside a place, a battle "was in" Phandalin an event's place).
+_VISIT_ONLY = frozenset({"went to", "was seen in", "was in"})
 
 
 def is_mobile(kind: str) -> bool:
@@ -87,12 +106,18 @@ def way_for(detail: str, kind: str) -> Way | None:
     way = way_of(detail)
     if kind in _ITEM_KINDS:
         return Way(KEPT, way.past if way is not None else False)
+    if way is not None and kind and not is_mobile(kind) and _plain(detail) in _VISIT_ONLY:
+        return None  # (not a visit: a place's or an event's own place, as before #4530)
     return way
 
 
 def way_of(detail: str) -> Way | None:
     """The way a connection's detail says, or None when it says none."""
-    return _WAYS.get(" ".join(detail.replace("_", " ").split()).casefold())
+    return _WAYS.get(_plain(detail))
+
+
+def _plain(detail: str) -> str:
+    return " ".join(detail.replace("_", " ").split()).casefold()
 
 
 def slot(detail: str, kind: str = "") -> tuple[str, bool]:
@@ -103,6 +128,121 @@ def slot(detail: str, kind: str = "") -> tuple[str, bool]:
     has only one of those."""
     way = way_for(detail, kind)
     return (way.key, way.past) if way is not None else (LAST_SEEN, False)
+
+
+def is_visit(words: str) -> bool:
+    """Whether these words say a visit ("went to", "was last seen in", "visited"), the present
+    sighting, never a past "was in" (#4530)."""
+    way = way_of(words)
+    return way is not None and way.key == LAST_SEEN and not way.past
+
+
+def visit_question(subject: str, place: str, details: str, when: str) -> str:
+    """The question about a visit, in Supervisor's words (#4530): whether it happened, with when,
+    never where someone is now. `when`: "session of 15 Nov", "in <upload label>", or "" for no time.
+    The names come in already escaped for Discord."""
+    extra = f" ({details})" if details else ""
+    if not when:
+        return f"🗺️ **{subject}** was in **{place}**{extra} at some point?"
+    return f"🗺️ **{subject}** went to **{place}**{extra}: {when}?"
+
+
+# When a visit happened, as code worked it out from the reader's words (#5398, fact_times.md 2.4):
+# a day said ("Day 2", or a date of the campaign's calendar), a day counted back from when it was
+# learned ("two days ago"), or a season or moon time with no day ("the 2nd day of summer").
+SAID, WORKED_OUT, NAMED = "said", "worked_out", "named"
+
+
+class Happened(NamedTuple):
+    """When a visit happened, ready for the card: `kind` (SAID, WORKED_OUT or NAMED) and `day`, the
+    day in the campaign's calendar words, or the named time in the story's own words."""
+
+    kind: str
+    day: str
+
+
+def happened_of(
+    words: str,
+    seen: bool,
+    learned: int | None,
+    calendar: Calendar,
+    marks: Iterable[Mark] = (),
+) -> Happened | None:
+    """When a waiting visit happened, for its card (#5431, fact_times.md 2.6): the day its words say
+    or work out to (with the DM's marks, 2.4a), in the campaign's calendar words; else the season
+    or moon time in the story's own words; else None. Nothing for a visit the table saw (its learned
+    day says it) or one with no words. The one rule both Discord's card (`ClaimStore.visit_times`)
+    and the website's (`web/waiting_visits`) use, so they never say different things. A day the
+    calendar can't word gives None: a card never stops for a calendar."""
+    if not words or seen:
+        return None
+    got = when_words.read_when(words, learned, calendar, marks)
+    if got.when_from in (when_words.SAID, when_words.WORKED_OUT) and got.earliest is not None:
+        try:
+            day = calendar.words(got.earliest)
+        except ValueError:
+            return None
+        return Happened(got.when_from, day) if day else None
+    if got.when_in:
+        return Happened(NAMED, words)
+    return None
+
+
+def visit_card(
+    subject: str,
+    place: str,
+    details: str,
+    session: str,
+    *,
+    seen: bool = False,
+    words: str = "",
+    learned: str = "",
+    happened: Happened | None = None,
+) -> str:
+    """The question about a visit, in the words of fact_times.md 2.6 (#5398): whether it happened,
+    with when, never where someone is now. `session`: "session of 15 Nov", or "" for none;
+    `seen`: it happened as the table watched; `words`: the lines' own time words; `learned`: the
+    game day the table learned it, in the campaign's calendar words ("" with no clock: the day parts
+    are left out and the session's date stands alone, as in #4571); `happened`: the day code worked
+    out from the words. The names and words come in already escaped for Discord."""
+    at = f"**{subject}** was in **{place}**{f' ({details})' if details else ''}"
+    in_session = f"in the {session}" if session else ""
+    if seen:
+        went = f"**{subject}** went to **{place}**{f' ({details})' if details else ''}"
+        if learned:
+            return f"🗺️ {went} on **{learned}**{f' ({session})' if session else ''}?"
+        return f"🗺️ {went}{f': {session}' if session else ''}?"
+    if happened is not None and happened.kind == SAID:
+        told = f" ({session})" if session else ""
+        if learned:
+            return f"🗺️ {at} on **{happened.day}**? The party learned it on {learned}{told}."
+        return f"🗺️ {at} on **{happened.day}**?" + (
+            f" The party learned it {in_session}." if session else ""
+        )
+    if happened is not None and happened.kind == WORKED_OUT and learned:
+        return f'🗺️ {at} about **{happened.day}** ("{words}", said on {learned})?'
+    if happened is not None and happened.kind == NAMED:
+        # (the story's own words, never a day; a preposition the reader copied stays outside the
+        # bold and none is added: "on **the 2nd day of summer**", "**last winter**")
+        lead, rest = _preposition(happened.day)
+        named = f"{lead} **{rest}**" if lead else f"**{rest}**"
+        return f"🗺️ {at} {named}?" + (f" Said {in_session}." if session else "")
+    if words:
+        return f"🗺️ {at} **{words}**?" + (f" Said {in_session}." if session else "")
+    return f"🗺️ {at} at some point?" + (f" Learned {in_session}." if session else "")
+
+
+_LEADS = ("on", "in", "during", "at", "by", "since", "until")
+
+
+def _preposition(words: str) -> tuple[str, str]:
+    """("on", "the 2nd day of summer") for "on the 2nd day of summer" or "the 2nd day of summer";
+    ("", words) for words with no leading preposition ("last winter")."""
+    first, _, rest = words.partition(" ")
+    if first.casefold() in _LEADS and rest:
+        return first, rest
+    # ("the 2nd day of summer" said bare is on that day; "last winter" needs nothing)
+    return ("on", words) if first.casefold() == "the" else ("", words)
 
 
 def canonical(text: str, kind: str = "") -> str | None:

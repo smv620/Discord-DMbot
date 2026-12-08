@@ -291,3 +291,9 @@ a {
 .site-search-panel[hidden] { display: none; }
 .site-search-panel input { box-sizing: border-box; width: 100%; min-height: var(--tap); padding: 0 var(--space-3); border: 1px solid var(--control-edge); border-radius: var(--radius); font: inherit; color: var(--text); background: var(--surface); }
 .site-search-result p { margin: 0; overflow-wrap: anywhere; }
+
+/* A table wider than the phone scrolls inside its own box, never the page (#3671's Costs tables): keyboard users reach it through its tab stop. */
+.scroll-x {
+  max-width: 100%;
+  overflow-x: auto;
+}

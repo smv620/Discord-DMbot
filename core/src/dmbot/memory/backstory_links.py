@@ -22,9 +22,10 @@ from psycopg.types.json import Jsonb
 
 from dmbot.db import Database
 from dmbot.memory import reputation_words, route_words
+from dmbot.memory.models import BACKGROUND_SOURCE, WHEN_WORDS_MAX, is_id
 from dmbot.memory.models import END_REASONS as HAND_OVERS
-from dmbot.memory.models import is_id
 from dmbot.memory.pronouns import is_pronoun
+from dmbot.memory.store import TRAVELS_WITH, companion_order
 
 MAX_WAITING = 300  # per campaign: a hostile text cannot grow the table
 MAX_WHICH = 50  # "Which Mara?" questions waiting per campaign
@@ -83,6 +84,9 @@ class NewLink:
     # DMbot inferred it, with why (#2959 item 5): "" for a connection the text states. Never kept
     # without the DM's press (the sure step and Keep all leave it out).
     inferred: str = ""
+    # The reader is sure of it (#4636 part 3): only ever on a worked-out `in` from a list naming
+    # the place as one of a region's; the sure step may keep such a one (`auto_accept`).
+    inferred_sure: bool = False
     # DMbot's guess of which NPCs and groups know it (#2959 slice 3): entry id to certainty, below
     # 1.0, written as knowers only once it is kept. Empty when DMBOT_STORY_NPC_GUESS is off.
     npc_guesses: Mapping[str, float] = field(default_factory=dict)
@@ -92,6 +96,8 @@ class NewLink:
     # A place's parent DMbot assumed from where the story was (#4173 slice 3): never a question,
     # kept by itself once both places are kept (`backstory_keep.keep_assumed`).
     assumed: bool = False
+    # When a visit happened, in the text's own words, checked against the quote (#5398), else ""
+    when_said: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +118,7 @@ class NewWhich:
     decided: str = ""
     known_by: str = ""  # as on `NewLink`
     world: int = 0  # as on `NewLink`
+    when_said: str = ""  # as on `NewLink`: a visit's time words, kept through the pick (#5402)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +172,17 @@ class Waiting:
     hand_over_name: str = ""
     hand_over: str = ""
     assumed: bool = False  # DMbot assumed it (#4173 slice 3): never one of the DM's questions
+    inferred_sure: bool = False  # as on `NewLink` (#4636 part 3)
+    # `secret` only because an end is a clue only some people know: the DM's own "only some know
+    # this" carried to the card (its 👥 Some know, hand-over and secret-name rules), never into the
+    # kept row, whose view is the gate's (Supervisor's ruling (a) on #4823)
+    clue_end: bool = False
+    when_said: str = ""  # a visit's time words from the text (#5398), else ""
+
+    @property
+    def own_secret(self) -> bool:
+        """The connection's own secret, as the upload or the DM made it: what a kept row stores."""
+        return self.secret and not self.clue_end
 
 
 def _hand_over(link: NewLink) -> tuple[str, str]:
@@ -242,15 +260,16 @@ class BackstoryLinks:
                     "INSERT INTO backstory_links (guild_id, campaign_id, subject_id, predicate,"
                     " object_id, quote, secret, detail, truth, created_at, upload, decided,"
                     " known_by, world, inferred_reason, npc_guesses, hand_over_from, hand_over,"
-                    " assumed)"
+                    " assumed, inferred_sure, when_said)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                    " %s, %s)"
+                    " %s, %s, %s, %s)"
                     " ON CONFLICT DO NOTHING",  # (a pair already waiting keeps its first check)
                     (guild_id, campaign_id, link.subject_id, link.predicate, link.object_id,
                      link.quote[:QUOTE_MAX], link.secret, link.detail, link.truth, now,
                      link.upload[:UPLOAD_MAX], link.decided[:DECIDED_MAX], link.known_by[:ID_MAX],
                      int(link.world), link.inferred[:INFERRED_MAX],
-                     Jsonb(_guesses(link.npc_guesses)), *_hand_over(link), link.assumed),
+                     Jsonb(_guesses(link.npc_guesses)), *_hand_over(link), link.assumed,
+                     bool(link.inferred and link.inferred_sure), link.when_said[:WHEN_WORDS_MAX]),
                 )  # fmt: skip
                 added += cur.rowcount
                 if cur.rowcount == 0 and link.truth and not link.inferred:
@@ -295,7 +314,8 @@ class BackstoryLinks:
                 if cur.rowcount == 0 and not link.inferred:
                     # already waiting as DMbot's inference: a text that states it makes it stated
                     await conn.execute(
-                        "UPDATE backstory_links SET inferred_reason = '' WHERE guild_id = %s"
+                        "UPDATE backstory_links SET inferred_reason = '', inferred_sure = false"
+                        " WHERE guild_id = %s"
                         " AND campaign_id = %s AND subject_id = %s AND predicate = %s"
                         " AND object_id = %s AND means = %s AND inferred_reason <> ''",
                         (
@@ -362,12 +382,14 @@ class BackstoryLinks:
                 cur = await conn.execute(
                     "INSERT INTO backstory_which (guild_id, campaign_id, other_id,"
                     " other_is_subject, predicate, word, candidates, quote, secret, detail, truth,"
-                    " upload, created_at, decided, known_by, world) VALUES (%s, %s, %s, %s, %s, %s,"
-                    " %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                    " upload, created_at, decided, known_by, world, when_said) VALUES (%s, %s, %s,"
+                    " %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT DO NOTHING",
                     (guild_id, campaign_id, w.other_id, w.other_is_subject, w.predicate,
                      w.word[:80], candidates,
                      w.quote[:QUOTE_MAX], w.secret, w.detail, w.truth, w.upload[:UPLOAD_MAX], now,
-                     w.decided[:DECIDED_MAX], w.known_by[:ID_MAX], int(w.world)),
+                     w.decided[:DECIDED_MAX], w.known_by[:ID_MAX], int(w.world),
+                     w.when_said[:WHEN_WORDS_MAX]),
                 )  # fmt: skip
                 added += cur.rowcount
         return added
@@ -444,7 +466,8 @@ class BackstoryLinks:
             await self._lock(conn, campaign_id)
             cur = await conn.execute(
                 "SELECT other_id, other_is_subject, predicate, candidates, quote, secret, detail,"
-                " truth, upload, created_at, decided, known_by, world FROM backstory_which"
+                " truth, upload, created_at, decided, known_by, world, when_said"
+                " FROM backstory_which"
                 " WHERE guild_id = %s AND campaign_id = %s AND id = %s",
                 (guild_id, campaign_id, which_id),
             )
@@ -453,7 +476,7 @@ class BackstoryLinks:
                 return GONE
             if entity_id is not None:
                 entities = await self._entities(
-                    conn, guild_id, campaign_id, {entity_id, *row["candidates"]}
+                    conn, guild_id, campaign_id, {entity_id, row["other_id"], *row["candidates"]}
                 )
                 ends = {self._end(entities, c) for c in row["candidates"]}
                 end = self._end(entities, entity_id)
@@ -482,17 +505,33 @@ class BackstoryLinks:
                         if row["other_is_subject"]
                         else (end, row["other_id"])
                     )
+                    if row["predicate"] == TRAVELS_WITH:
+                        # The DM picked one end; the link is still DMbot's offer, so it goes
+                        # through the store's one check (#5164): turned when named the wrong way
+                        # round, dropped (the question answered) when it can never be kept.
+                        x, y = self._end(entities, a), self._end(entities, b)
+                        order = (
+                            companion_order(entities[x], entities[y], BACKGROUND_SOURCE)
+                            if x is not None and y is not None
+                            else None
+                        )
+                        if order is None:
+                            a = b = ""
+                        elif order:
+                            a, b = b, a
+                if end != row["other_id"] and a:
                     # The note says who decided now: after the DM's pick, "DMbot wasn't sure" would
                     # read as if it were still open (only a connection DMbot checked has a note).
                     decided = (DECIDED_ELSE if outside else DECIDED_BY_DM) if row["decided"] else ""
                     await conn.execute(
                         "INSERT INTO backstory_links (guild_id, campaign_id, subject_id, predicate,"
                         " object_id, quote, secret, detail, truth, created_at, upload, decided,"
-                        " known_by, world) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                        " %s, %s) ON CONFLICT DO NOTHING",
+                        " known_by, world, when_said) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s,"
+                        " %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
                         (guild_id, campaign_id, a, row["predicate"], b, row["quote"],
                          row["secret"], row["detail"], row["truth"], row["created_at"],
-                         row["upload"], decided, row["known_by"], int(row["world"])),
+                         row["upload"], decided, row["known_by"], int(row["world"]),
+                         row["when_said"]),  # (its time words go on with the pick, #5402)
                     )  # fmt: skip
             await conn.execute(
                 "DELETE FROM backstory_which WHERE guild_id = %s AND campaign_id = %s AND id = %s",
@@ -518,7 +557,7 @@ class BackstoryLinks:
             cur = await conn.execute(
                 "SELECT id, subject_id, predicate, object_id, quote, secret, detail, truth,"
                 " created_at, upload, told, decided, known_by, world, inferred_reason, npc_guesses,"
-                " hand_over_from, hand_over, assumed"
+                " hand_over_from, hand_over, assumed, inferred_sure, when_said"
                 " FROM backstory_links"
                 " WHERE guild_id = %s AND campaign_id = %s AND assumed = %s"
                 " ORDER BY created_at, subject_id, predicate, object_id",
@@ -574,9 +613,10 @@ class BackstoryLinks:
                     prev = None
                 if prev is not None:  # (asked once that one is a confirmed name too)
                     ready = ready and entities[prev]["status"] == "confirmed"
-                # A clue only some people know makes it secret. A name merely not shown to the
-                # players yet (#2321; every new name starts so, #2404) does not: a backstory
-                # connection is kept unrevealed instead, and cannot be shown before both names are.
+                # A clue only some people know makes it secret on the DM's card: the DM's own
+                # "only some know this" switch (Supervisor's ruling (a) on #4823). The kept row's
+                # view is the gate's (`own_secret`, `backstory_keep.shown_entry_ids`). A name merely
+                # not shown to the players yet (#2321, #2404) does not: kept unrevealed instead.
                 hidden = any(entities[x]["audience_limited"] for x in (a, b))
                 out.append(
                     Waiting(
@@ -588,6 +628,8 @@ class BackstoryLinks:
                         _guesses(r["npc_guesses"]), prev or "",
                         str(entities[prev]["name"]) if prev else "",
                         str(r["hand_over"]) if prev else "", bool(r["assumed"]),
+                        bool(r["inferred_sure"]), hidden and not r["secret"],
+                        str(r["when_said"] or ""),
                     )
                 )  # fmt: skip
             # Deletes first, then inserts: a moved row may land on a key a dropped row had.
@@ -598,9 +640,9 @@ class BackstoryLinks:
                     "INSERT INTO backstory_links (guild_id, campaign_id, subject_id,"
                     " predicate, object_id, quote, secret, detail, truth, created_at, id, upload,"
                     " told, decided, known_by, world, inferred_reason, npc_guesses,"
-                    " hand_over_from, hand_over, assumed)"
+                    " hand_over_from, hand_over, assumed, inferred_sure, when_said)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                    " %s, %s, %s, %s)"
+                    " %s, %s, %s, %s, %s, %s)"
                     # (a stated one moved by a merge onto a key DMbot's assumption holds takes it
                     # over: the DM's question is never lost to a guess, #4173 slice 3)
                     " ON CONFLICT (guild_id, campaign_id, subject_id, predicate, object_id, means)"
@@ -611,7 +653,7 @@ class BackstoryLinks:
                      r["detail"], r["truth"], r["created_at"], r["id"], r["upload"], r["told"],
                      r["decided"], r["known_by"], int(r["world"]), r["inferred_reason"],
                      Jsonb(_guesses(r["npc_guesses"])), r["hand_over_from"], r["hand_over"],
-                     r["assumed"]),
+                     r["assumed"], r["inferred_sure"], r["when_said"]),
                 )  # fmt: skip
         return out
 
@@ -696,6 +738,48 @@ class BackstoryLinks:
                 (guild_id, campaign_id, list(ids)),
             )
 
+    async def campaigns_waiting(self, guild_id: int) -> list[str]:
+        """The campaigns of this server that have a connection waiting (for the refresh of what
+        each would replace, #4441): ids only."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT DISTINCT campaign_id FROM backstory_links WHERE guild_id = %s"
+                " AND NOT assumed ORDER BY campaign_id",
+                (guild_id,),
+            )
+            return [str(r["campaign_id"]) for r in await cur.fetchall()]
+
+    async def set_replaces(
+        self, guild_id: int, campaign_id: str, wanted: Mapping[str, Sequence[Mapping[str, Any]]]
+    ) -> int:
+        """Store, on each waiting row, what a keep would replace (`[{predicate, detail, hidden}]`,
+        empty for none), and when it last changed. Rows already as wanted are left alone. How many
+        rows changed. The website's card reads it through the waiting door as `now`; words and
+        flags only, never a name or a quote."""
+        changed = 0
+        now = int(self._clock())
+        async with self._db.guild(guild_id) as conn:
+            await self._lock(conn, campaign_id)
+            for row_id, items in wanted.items():
+                body = Jsonb(
+                    [
+                        {
+                            "predicate": str(i["predicate"]),
+                            "detail": str(i["detail"]),
+                            "hidden": bool(i["hidden"]),
+                        }
+                        for i in items[:20]
+                    ]
+                )
+                cur = await conn.execute(
+                    "UPDATE backstory_links SET replaces = %s::jsonb, replaces_at = %s"
+                    " WHERE guild_id = %s AND campaign_id = %s AND id = %s"
+                    " AND replaces IS DISTINCT FROM %s::jsonb",
+                    (body, now, guild_id, campaign_id, row_id, body),
+                )
+                changed += cur.rowcount
+        return changed
+
     async def remove(self, guild_id: int, campaign_id: str, link: Waiting) -> None:
         async with self._db.guild(guild_id) as conn:
             await self._lock(conn, campaign_id)
@@ -738,8 +822,8 @@ class BackstoryLinks:
             if not want:
                 break
             cur = await conn.execute(
-                "SELECT id, name, status, merged_into, hidden_from_players, audience_limited"
-                " FROM memory_entities"
+                "SELECT id, name, status, merged_into, hidden_from_players, audience_limited,"
+                " type, role, party FROM memory_entities"
                 " WHERE guild_id = %s AND campaign_id = %s AND id = ANY(%s)",
                 (guild_id, campaign_id, list(want)),
             )

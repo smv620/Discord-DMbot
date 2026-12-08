@@ -14,6 +14,8 @@ import { mapReadLine } from "./webReading";
 import { kindWords, webPage as words } from "../content/web-words";
 import { kindStyle } from "./webKinds";
 import NodeSummary from "./NodeSummary";
+import NodeTraits from "./NodeTraits";
+import { NODE_TRAITS_LIVE } from "../content/node-traits-switch";
 import type { AccountApi, IconChoice, WebEdge, WebNode } from "./api";
 import {
   MAX_SIM_NAMES,
@@ -32,7 +34,9 @@ import {
   type LayoutMode,
   type SimNode,
 } from "./webForce";
+import { ADVENTURE_LIVE } from "../content/adventure-switch";
 import { PC_ICONS_LIVE } from "../content/pc-icons-switch";
+import { QUEST_SHEET_LIVE } from "../content/quest-sheet-switch";
 import { pcIconWords } from "../content/pc-icon-words";
 import LazyPanel from "./LazyPanel";
 import { DEFAULT_LOOK, readMode, readPlaces, saveMode, savePlaces, type GraphLook } from "./webPrefs";
@@ -66,9 +70,10 @@ export function lineWidthOf(count: number, on: boolean, chosen: boolean): { stro
 const NUDGE = 24; // how far an arrow key moves the name it is on
 
 /** Who knows a line, from its connections (#3809): "all" when every one is fully revealed, "dm" when every one is hidden from
- * every player, else "some". A connection from an older API has no `who`: it counts as "all" unless it is secret. */
+ * every player, else "some". A connection from an older API has no `who`: it counts as "all" unless it is secret. A 🌍 common
+ * knowledge connection (#4559) is known to everyone, so it counts as "all". */
 function knowOf(edge: WebEdge): "all" | "some" | "dm" {
-  const each = edge.links.map((l) => l.who ?? (l.secret ? "dm" : "all"));
+  const each = edge.links.map((l) => (l.who === "common" ? "all" : (l.who ?? (l.secret ? "dm" : "all"))));
   if (each.every((w) => w === "all")) return "all";
   if (each.every((w) => w === "dm")) return "dm";
   return "some";
@@ -217,7 +222,7 @@ export default function WebMap({
   /** A connection in a name's panel was pressed: open its pair with that connection open. */
   onJump?: ((a: string, b: string, linkId: string) => void) | undefined;
   /** Choose a player character's icon (#3622): a plain-words problem, or null when it was saved. */
-  onIcon?: ((id: string, choice: IconChoice) => Promise<string | null>) | undefined;
+  onIcon?: ((id: string, choice: IconChoice, picture?: number) => Promise<string | null>) | undefined;
   /** The id of the character whose last icon change can be taken back, and the Undo itself. */
   iconUndo?: { id: string; now: IconChoice; undo: () => Promise<string | null> } | null;
   /** How the viewer likes the map drawn (#3620): spacing, sizes and line width. Today's look when missing. */
@@ -614,7 +619,7 @@ export default function WebMap({
             secret: l.secret,
             ...(l.knowWord ? { knowWord: l.knowWord } : {}),
             belief: l.belief,
-            text: words.linkText(byId.get(x.a)?.name ?? "", byId.get(x.b)?.name ?? "", l.words, l.direction),
+            text: words.linkText(byId.get(x.a)?.name ?? "", byId.get(x.b)?.name ?? "", l.words, l.direction, l.pairWords),
           })),
         )
     : [];
@@ -717,7 +722,7 @@ export default function WebMap({
             const tip =
               edge.links.length > 1
                 ? [
-                    ...ordered.slice(0, TIP_LINKS).map((l, i) => `${theory && i === 0 ? `${words.theoryMark} ` : ""}${words.linkText(aName, bName, l.words, l.direction)}`),
+                    ...ordered.slice(0, TIP_LINKS).map((l, i) => `${theory && i === 0 ? `${words.theoryMark} ` : ""}${words.linkText(aName, bName, l.words, l.direction, l.pairWords)}`),
                     ...(ordered.length > TIP_LINKS ? [words.plusMore(ordered.length - TIP_LINKS)] : []),
                   ].join("\n")
                 : text;
@@ -860,10 +865,18 @@ export default function WebMap({
               key={detail.id}
               load={() => import("./PcIconRow")}
               what="the icon choices"
-              props={{ node: detail, onChoose: (choice: IconChoice) => onIcon(detail.id, choice), undo: iconUndo?.id === detail.id && iconUndo.now === (detail.iconChoice ?? "default"), onUndo: iconUndo?.undo ?? (async () => null) }}
+              props={{ node: detail, api, refId, onChoose: (choice: IconChoice, picture?: number) => onIcon(detail.id, choice, picture), undo: iconUndo?.id === detail.id && iconUndo.now === (detail.iconChoice ?? "default"), onUndo: iconUndo?.undo ?? (async () => null) }}
             />
           )}
+          {/* The DM says which entry of their adventure this name is (#3694 slice G2): the adventure's calls load only when it is opened. */}
+          {ADVENTURE_LIVE && canEdit && api?.adventureApi && (
+            <LazyPanel key={`adv-${detail.id}`} load={() => import("./AdventureLink")} what="the adventure link" props={{ api, refId, entity: { id: detail.id, name: detail.name } }} />
+          )}
           {api && <NodeSummary key={detail.id} api={api} refId={refId} id={detail.id} />}
+          {/* The lineage and class of a character (#3925): the DM's view only, and only for a character's own node. */}
+          {canEdit && NODE_TRAITS_LIVE && api?.nodeTraits && (detail.kind === "npc" || detail.kind === "player_character") && (
+            <NodeTraits key={detail.id} api={api} refId={refId} id={detail.id} />
+          )}
           {(detail.quests?.length ?? 0) > 1 && <p class="small">{words.alsoIn(detail.quests!.slice(1).map((q) => q.name).join(", "))}</p>}
           {sideLines.length === 0 ? (
             <p class="small">{words.sideNone}</p>
@@ -889,6 +902,14 @@ export default function WebMap({
           )}
           {onPair && canEdit && (
             <LazyPanel load={() => import("./WebPairing")} what="the joining" props={{ kind: "button" as const, name: "", onPair, id: detail.id }} />
+          )}
+          {QUEST_SHEET_LIVE && canEdit && detail.kind === "thread" && api && api.threadCard !== undefined && (
+            <LazyPanel
+              key={detail.id}
+              load={() => import("./QuestSheet")}
+              what="the quest sheet"
+              props={{ api, refId, thread: { id: detail.id, name: detail.name }, onSelect: (id: string) => setPicked(id) }}
+            />
           )}
           <button
             type="button"

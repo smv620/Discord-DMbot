@@ -47,6 +47,12 @@ STORY_MODE = "story_mode"  # the Shared story switch (#3078)
 DNDBEYOND_INVITE = "dndbeyond_invite"  # the DM's D&D Beyond invite link (#3095)
 PAUSE = "pause"  # pause or unpause the campaign, owner only (#3062)
 RULESETS = "rulesets"  # the main rules and what to use if they miss, "2024/2014" (#3112)
+MAP_CHECKS = "map_checks"  # "Map checks", on/off (#4687)
+RULES_CARDS = "rules_cards"  # "Rules cards", on/off (#5155)
+ASK_BEFORE_ADDING = "ask_before_adding"  # "Ask me before adding", on/off (#5155)
+CHANNELS_VISIBILITY = "channels_visibility"  # "Who can see this campaign's channels" (#3894)
+CHANNEL_PERSON = "channel_person"  # one person added to or taken off that list (#3894)
+MAX_BY_HAND = 25  # the list's limit, Discord's (`dm_screen/channel_sync_ui.MAX_BY_HAND`)
 SHARE_IMPROVE = "share_improve"  # "Share this campaign's story to improve DMbot", on/off (#3741)
 PERSON_ID_MAX = 19  # digits in a Discord id
 VISIBILITIES = ("private", "peek", "open")
@@ -151,6 +157,42 @@ class Host(Protocol):
         """ "Share this campaign's story to improve DMbot" on or off (#3741). Off deletes every
         waiting graph check and every report not yet posted. Raises `CampaignError` when the
         campaign is gone."""
+        ...
+
+    async def apply_rules_cards(self, campaign: Campaign, on: bool) -> None:
+        """ "Rules cards" on or off (#5155): the bot's own `set_rules_cards`, the one Discord's
+        button calls, so a running session follows from now on. Raises `CampaignError` when the
+        campaign is gone."""
+        ...
+
+    async def apply_ask_before_adding(self, campaign: Campaign, on: bool) -> None:
+        """ "Ask me before adding" on or off (#5155): the store's own call, the one Discord's
+        button makes. Raises `CampaignError` when the campaign is gone."""
+        ...
+
+    async def apply_channels_visibility(self, campaign: Campaign, choice: str) -> str:
+        """Who can see the campaign's channels (#3894): the store's own call, then the channels put
+        in step as Discord's card does. Returns the plain cause when the channels could not be
+        changed yet ("" when they are right); the choice stays saved. Raises `CampaignError` when
+        the campaign is gone."""
+        ...
+
+    async def apply_channel_person(
+        self, campaign: Campaign, user_id: int, add: bool, asker_id: int
+    ) -> str:
+        """One person added to or taken off the list of those who see the campaign's channels
+        (#3894), as Discord's 👥 list does it, then the channels put in step. Returns the plain
+        cause when they could not be changed yet (""). The caller has checked an added person is in
+        the server and not a bot and the list has room."""
+        ...
+
+    async def channel_people_by_hand(self, campaign: Campaign) -> list[int]:
+        """The members a DM added by hand to those who see the campaign's channels."""
+        ...
+
+    async def apply_map_checks(self, campaign: Campaign, on: bool) -> None:
+        """ "Map checks" on or off (#4687): the store's own call, the one Discord's button makes.
+        Raises `CampaignError` when the campaign is gone."""
         ...
 
     async def optional_overrides(self, campaign: Campaign) -> dict[str, bool]:
@@ -258,6 +300,36 @@ async def apply(host: Host, guild_id: int, item: Setting) -> Outcome:
         return await _invite(host, campaign, item)
     if item.setting == PAUSE:
         return await _pause(host, campaign, item)
+    if item.setting == MAP_CHECKS:
+        if item.value not in ("on", "off"):
+            return Outcome(BAD_VALUE)
+        try:
+            await host.apply_map_checks(campaign, item.value == "on")
+        except CampaignError:
+            return Outcome(NOT_FOUND)  # the campaign went while the choice was being saved
+        return Outcome()
+    if item.setting in (RULES_CARDS, ASK_BEFORE_ADDING):
+        if item.value not in ("on", "off"):
+            return Outcome(BAD_VALUE)
+        apply = (
+            host.apply_rules_cards if item.setting == RULES_CARDS else host.apply_ask_before_adding
+        )
+        try:
+            await apply(campaign, item.value == "on")
+        except CampaignError:
+            return Outcome(NOT_FOUND)  # the campaign went while the choice was being saved
+        return Outcome()
+    if item.setting == CHANNELS_VISIBILITY:
+        if item.value not in ("people", "everyone"):
+            return Outcome(BAD_VALUE)
+        try:
+            problem = await host.apply_channels_visibility(campaign, item.value)
+        except CampaignError:
+            return Outcome(NOT_FOUND)  # the campaign went while the choice was being saved
+        # Saved either way; a cause the bot could not change the channels yet is said as a note
+        return Outcome(note=_not_yet(problem))
+    if item.setting == CHANNEL_PERSON:
+        return await _channel_person(host, campaign, item)
     if item.setting == SHARE_IMPROVE:
         if item.value not in ("on", "off"):
             return Outcome(BAD_VALUE)
@@ -279,7 +351,7 @@ async def apply(host: Host, guild_id: int, item: Setting) -> Outcome:
                 return Outcome(BAD_VALUE)
             if item.value != campaign.dm_screen_level:
                 await host.apply_level(campaign, item.value)
-            return Outcome(note=messages.level_changed(item.value))  # (the line the screen gets)
+            return Outcome(note=messages.level_changed(item.value))  # (the line the note gets)
         if item.setting == RETENTION:
             if item.value not in RETENTION_CHOICES:
                 return Outcome(BAD_VALUE)
@@ -462,6 +534,48 @@ async def _co_dm(host: Host, campaign: Campaign, item: Setting) -> Outcome:
     )
     extra = ("" if done.told else game_masters.NOT_TOLD) + done.late
     return Outcome(note=(first + extra.replace("\n", " ")).strip())
+
+
+def _not_yet(problem: str) -> str:
+    """The note for a saved choice whose channels could not be changed yet: Discord's own words
+    (`channel_sync_ui._problem_line`), without its bold or its "tap again" (the page has no tap)."""
+    if not problem:
+        return ""
+    return f"Saved, but the channels haven't changed yet. {problem}".replace("**", "")
+
+
+async def _channel_person(host: Host, campaign: Campaign, item: Setting) -> Outcome:
+    """One person added to or taken off the list of those who see the campaign's channels (#3894),
+    by the rules of Discord's 👥 list: a person in the server, never a bot, at most `MAX_BY_HAND`
+    people. Only ids are logged. Words are Discord's own (`channel_sync_ui`), reused by the page as
+    plain text."""
+    if (
+        item.turn_on is None
+        or not item.value.isascii()
+        or not item.value.isdigit()
+        or len(item.value) > PERSON_ID_MAX
+    ):
+        return Outcome(BAD_VALUE)
+    person, add = int(item.value), item.turn_on
+    if person < 1 or person >= 2**63:  # (the database's id range)
+        return Outcome(BAD_VALUE)
+    if add:
+        # (Discord could not be asked: the error escapes and the choice can be sent again)
+        member = await host.find_member(campaign.guild_id, person)
+        if member is None:
+            return Outcome(REFUSED, "That person isn't in this server.")
+        if member.bot:
+            return Outcome(REFUSED, "Bots can't be added. Pick a person.")
+        by_hand = await host.channel_people_by_hand(campaign)
+        if len(by_hand) >= MAX_BY_HAND and person not in by_hand:
+            return Outcome(
+                REFUSED, f"The list is full ({MAX_BY_HAND} people). Remove someone first."
+            )
+    try:
+        problem = await host.apply_channel_person(campaign, person, add, item.user_id)
+    except CampaignError:
+        return Outcome(NOT_FOUND)  # the campaign went while the choice was being saved
+    return Outcome(note=_not_yet(problem))
 
 
 async def run_one(host: Host, store: SettingStore, guild_id: int, item: Setting) -> bool:

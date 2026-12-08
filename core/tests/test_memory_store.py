@@ -17,7 +17,7 @@ from psycopg import errors as pg_errors
 from dmbot.campaigns import CampaignError, CampaignStore
 from dmbot.campaigns.store import decode_backup, encode_backup
 from dmbot.memory import evidence, importance_rank, knowers
-from dmbot.memory._changes import ALIASES, ALL, TOLD, Changes, scoped_select
+from dmbot.memory._changes import ALIASES, ALL, THREAD_GUESSES, TOLD, Changes, scoped_select
 from dmbot.memory._changes import ENTITIES as ENTITIES_TABLE
 from dmbot.memory._changes import FLAGS as FLAGS_TABLE
 from dmbot.memory.backup import MemorySection
@@ -140,7 +140,14 @@ class Isolation(MemoryTest):
         await self.memory.add_alias(GUILD_A, self.c, a, "Bell", kind="nickname", source="dm")
         # and a character who knows a secret other name (#2935)
         shade = await self.memory.add_alias(
-            GUILD_A, self.c, a, "Shade", kind="title", secret=True, source="dm"
+            GUILD_A,
+            self.c,
+            a,
+            "Shade",
+            kind="title",
+            secret=True,
+            source="dm",
+            dm_chose_secret=True,
         )
         view = await self.add(
             "Tavin", type="character", role="player_character", played_by=DM, status="confirmed"
@@ -191,11 +198,15 @@ class Isolation(MemoryTest):
             prompt_version="deeds-1", model="m",
         )  # fmt: skip
         # and a character who knows an entry exists (#2995)
-        await self.memory.set_statement_knowers(GUILD_A, self.c, "entry", b, [view], source="dm")
+        await self.memory.set_statement_knowers(
+            GUILD_A, self.c, "entry", b, [view], source="dm", dm_chose_secret=True
+        )
         await self.relate(a, "located_in", b)  # flagged: Cerric isn't a place
         known = await self.relate(a, "knows", b, status="confirmed")  # and its beliefs (#2409)
         # and the upload a kept connection came from (#2946)
-        await self.memory.record_link_source(GUILD_A, self.c, known.value[0].id, "Upload, 1 Jan")
+        await self.memory.record_link_source(
+            GUILD_A, self.c, known.value[0].id, "Upload, 1 Jan", kind="own_writing"
+        )
         clue = await self.add("A map", type="clue")
         async with self.memory._write(GUILD_A, self.c, "dm") as w:  # and what it stands on (#2662)
             await evidence.add_in(
@@ -293,6 +304,13 @@ class Isolation(MemoryTest):
                 " session_started_at) VALUES (%s, %s, %s, 77)",
                 (GUILD_A, self.c, a),
             )
+        # and a character's card sentence and first mention (#5050): DMbot's words, ids and times
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute(
+                "INSERT INTO memory_card_summaries (guild_id, campaign_id, entity_id, who)"
+                " VALUES (%s, %s, %s, 'A halfling innkeeper.')",
+                (GUILD_A, self.c, a),
+            )
         # and a being met in play that nobody named yet (#3172 slice 5), on its session
         async with self.db.guild(GUILD_A) as conn:
             await conn.execute(
@@ -330,12 +348,47 @@ class Isolation(MemoryTest):
         # and a place's climate (#4256)
         dale = await self.add("Icewind Dale", type="place", status="confirmed")
         await self.memory.set_map_fact(GUILD_A, self.c, dale, "climate", "cold", source="dm")
+        # and the weather already noted there (#4748), judged against that climate
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute(
+                "INSERT INTO memory_weather_notes (guild_id, campaign_id, id, place_id, kind,"
+                " climate_id, climate, created_at) SELECT guild_id, campaign_id, %s, entity_id,"
+                " 'heat', id, value, 1 FROM memory_map_facts WHERE guild_id = %s"
+                " AND campaign_id = %s AND entity_id = %s AND layer = 'climate'",
+                (new_id(), GUILD_A, self.c, dale),
+            )
+        # and a named culture on it (#4257 slice 3b)
+        await self.memory.set_map_fact(
+            GUILD_A, self.c, dale, "culture", "other", how="strong", words="Reghed", source="dm"
+        )
+        # and a story thread's part (#4471)
+        quest = await self.add("The Missing Heir", type="quest", status="confirmed")
+        await self.memory.add_thread_part(
+            GUILD_A, self.c, quest, "objective", "find the heir", source="dm"
+        )
+        # and a table's guess on it (#4655): a theory in a character's view, tied to the quest
+        async with self.memory._write(GUILD_A, self.c, "dm") as w:
+            await w.insert(
+                THREAD_GUESSES,
+                {
+                    "id": new_id(),
+                    "thread_id": quest,
+                    "belief_id": await _a_belief(w, GUILD_A, self.c),
+                    "created_at": 1,
+                },
+            )
         # and where the story is (#4173 slice 4): ids only
         async with self.db.guild(GUILD_A) as conn:
             await conn.execute(
                 "INSERT INTO memory_story_chain (guild_id, campaign_id, chain, rank, entity_id,"
                 " updated_at) VALUES (%s, %s, 'main', 0, %s, 5)",
                 (GUILD_A, self.c, dale),
+            )
+            # and a join question about a character who joined the party (#4537 slice 2b)
+            await conn.execute(
+                "INSERT INTO memory_join_questions (guild_id, campaign_id, id, entity_id,"
+                " created_at) VALUES (%s, %s, %s, %s, 5)",
+                (GUILD_A, self.c, new_id(), view),
             )
         return a, b
 
@@ -477,6 +530,7 @@ class Entities(MemoryTest):
             secret=True,
             status=CONFIRMED,
             source="dm",
+            dm_chose_secret=True,
         )
         self.assertEqual((secret.value.secret, secret.value.status), (True, CONFIRMED))
         quieter = await self.memory.add_alias(
@@ -485,7 +539,12 @@ class Entities(MemoryTest):
         self.assertEqual((quieter.value.secret, quieter.value.status), (True, CONFIRMED))
         with self.assertRaisesRegex(MemoryRuleError, "Only the DM"):
             await self.memory.update_alias(
-                GUILD_A, self.c, first.value.id, secret=False, source="entitybot"
+                GUILD_A,
+                self.c,
+                first.value.id,
+                secret=False,
+                source="entitybot",
+                dm_chose_secret=True,
             )
 
     async def test_rejected_alias_stays_rejected_unless_the_dm_says_it(self) -> None:
@@ -506,7 +565,14 @@ class Entities(MemoryTest):
     async def test_secret_aliases_are_hidden_unless_asked(self) -> None:
         a = await self.add("Belleros")
         await self.memory.add_alias(
-            GUILD_A, self.c, a, "the hooded stranger", kind="title", secret=True, source="dm"
+            GUILD_A,
+            self.c,
+            a,
+            "the hooded stranger",
+            kind="title",
+            secret=True,
+            source="dm",
+            dm_chose_secret=True,
         )
         self.assertEqual([x.text for x in await self.memory.aliases(GUILD_A, self.c)], ["Belleros"])
         everything = await self.memory.aliases(GUILD_A, self.c, include_secret=True)
@@ -584,6 +650,12 @@ class Merging(MemoryTest):
 
 
 class Rules(MemoryTest):
+    async def relate(self, a: str, pred: str, b: str, **kw: Any) -> Written[Any]:
+        # (the clashes here are two homes: two sightings are two visits, never flagged, #4530)
+        if pred == "located_in":
+            kw.setdefault("detail", "lives in")
+        return await super().relate(a, pred, b, **kw)
+
     async def test_two_birthplaces_are_flagged_not_refused(self) -> None:
         await self.memory.add_predicate(
             GUILD_A,
@@ -639,8 +711,10 @@ class Rules(MemoryTest):
             await self.add("Brynwater", type="place"),
             await self.add("Thornewick", type="place"),
         )
-        first = await self.relate(cerric, "located_in", p1)
-        clash = await self.relate(cerric, "located_in", p2, source="cleaner", confidence=0.5)
+        first = await self.relate(cerric, "located_in", p1, detail="lives in")  # (homes, #4530)
+        clash = await self.relate(
+            cerric, "located_in", p2, source="cleaner", confidence=0.5, detail="lives in"
+        )
         fireball = await self.add("Fireball", type="concept")
         wrong = await self.relate(cerric, "member_of", fireball, source="cleaner", confidence=0.4)
         self.assertEqual([f.kind for f in clash.value[1]], [TOO_MANY])
@@ -664,8 +738,10 @@ class Rules(MemoryTest):
         cerric = await self.add("Cerric")
         town = await self.add("Bryn Shander", type="place")
         same_town = await self.add("Bryn", type="place")
-        await self.relate(cerric, "located_in", town)
-        await self.relate(cerric, "located_in", same_town, source="cleaner", confidence=0.5)
+        await self.relate(cerric, "located_in", town, detail="lives in")  # (homes, #4530)
+        await self.relate(
+            cerric, "located_in", same_town, source="cleaner", confidence=0.5, detail="lives in"
+        )
         fireball = await self.add("Fireball", type="concept")
         await self.relate(cerric, "member_of", fireball, source="cleaner", confidence=0.4)
         await self.memory.merge(GUILD_A, self.c, town, same_town, source="dm")
@@ -682,8 +758,10 @@ class Rules(MemoryTest):
             await self.add("Brynwater", type="place"),
             await self.add("Thornewick", type="place"),
         )
-        own = await self.relate(cerric, "located_in", p1)
-        await self.relate(twin, "located_in", p2, source="cleaner", confidence=0.5)
+        own = await self.relate(cerric, "located_in", p1, detail="lives in")  # (homes, #4530)
+        await self.relate(
+            twin, "located_in", p2, source="cleaner", confidence=0.5, detail="lives in"
+        )
         merged = await self.memory.merge(GUILD_A, self.c, cerric, twin, source="dm")
         self.assertEqual([f.kind for f in await self.memory.flags(GUILD_A, self.c)], [TOO_MANY])
         await self.memory.update_relation(  # the other fact, not one the merge moved
@@ -759,10 +837,24 @@ class Rules(MemoryTest):
             p1 = await self.add("Brynwater", type="place", campaign=campaign)
             p2 = await self.add("Thornewick", type="place", campaign=campaign)
             first = await self.memory.add_relation(
-                GUILD_A, campaign, cerric, "located_in", p1, source="dm", confidence=1.0
+                GUILD_A,
+                campaign,
+                cerric,
+                "located_in",
+                p1,
+                source="dm",
+                confidence=1.0,
+                detail="lives in",
             )
             await self.memory.add_relation(
-                GUILD_A, campaign, cerric, "located_in", p2, source="cleaner", confidence=0.5
+                GUILD_A,
+                campaign,
+                cerric,
+                "located_in",
+                p2,
+                source="cleaner",
+                confidence=0.5,
+                detail="lives in",
             )
             await self.memory.update_relation(
                 GUILD_A, campaign, first.value[0].id, status=REJECTED, source="dm"
@@ -898,10 +990,24 @@ class Rules(MemoryTest):
             await self.memory.add_entity(GUILD_A, other, type="place", name="Inn", source="dm")
         ).value.id
         first = await self.memory.add_relation(
-            GUILD_A, other, a, "located_in", town, source="dm", confidence=1.0
+            GUILD_A,
+            other,
+            a,
+            "located_in",
+            town,
+            source="dm",
+            confidence=1.0,
+            detail="lives in",
         )
         await self.memory.add_relation(
-            GUILD_A, other, a, "located_in", inn, source="cleaner", confidence=0.5
+            GUILD_A,
+            other,
+            a,
+            "located_in",
+            inn,
+            source="cleaner",
+            confidence=0.5,
+            detail="lives in",
         )
         await self.memory.update_relation(
             GUILD_A, other, first.value[0].id, status=REJECTED, source="dm"
@@ -1024,7 +1130,14 @@ class Undo(MemoryTest):
     async def test_a_typed_name_already_known_or_secret_is_refused(self) -> None:
         a = await self.add("Belleros")
         await self.memory.add_alias(
-            GUILD_A, self.c, a, "the Veiled One", kind="title", source="dm", secret=True
+            GUILD_A,
+            self.c,
+            a,
+            "the Veiled One",
+            kind="title",
+            source="dm",
+            secret=True,
+            dm_chose_secret=True,
         )
         before = await self.snapshot()
         for typed in ["Belleros", "the veiled one"]:
@@ -1043,7 +1156,9 @@ class Undo(MemoryTest):
         steps: list[Step] = [
             lambda: self.memory.add_entity(GUILD_A, self.c, type="npc", name="X", source="dm"),
             lambda: self.memory.add_alias(GUILD_A, self.c, a, "Belle", kind="short", source="dm"),
-            lambda: self.memory.update_alias(GUILD_A, self.c, bel.id, secret=True, source="dm"),
+            lambda: self.memory.update_alias(
+                GUILD_A, self.c, bel.id, secret=True, source="dm", dm_chose_secret=True
+            ),
             lambda: self.memory.set_entity_status(GUILD_A, self.c, a, CONFIRMED, source="dm"),
             lambda: self.relate(a, "enemy_of", b, source="cleaner", confidence=0.3),
             lambda: self.memory.update_relation(
@@ -1054,6 +1169,7 @@ class Undo(MemoryTest):
                 to_session_at=500,
                 secret=True,
                 source="dm",
+                dm_chose_secret=True,
             ),
             lambda: self.memory.resolve_flag(GUILD_A, self.c, flag.id, source="dm"),
             lambda: self.memory.add_correction(
@@ -1100,7 +1216,14 @@ class Undo(MemoryTest):
         cerric, tamsin = await self.add("Cerric"), await self.add("Tamsin")
         await self.memory.add_alias(GUILD_A, self.c, keep, "Bel", kind="short", source="dm")
         await self.memory.add_alias(
-            GUILD_A, self.c, gone, "bel", kind="short", secret=True, source="dm"
+            GUILD_A,
+            self.c,
+            gone,
+            "bel",
+            kind="short",
+            secret=True,
+            source="dm",
+            dm_chose_secret=True,
         )  # same key on both: one is folded away
         await self.memory.add_alias(
             GUILD_A, self.c, cerric, "Cer", kind="short", used_by=gone, source="dm"
@@ -1166,8 +1289,12 @@ class Undo(MemoryTest):
         # before the people who hang off a merged entry were moved with it, #2790: one statement;
         # 60 before who-knows moved with it, #2995: one read for the whole list.)
         # (62 before a merged entry's languages from the story moved with it, #4229: one read;
-        # 63 before a place's land, climate and ruler moved with it, #4256: one read)
-        self.assertLess(merge_statements, 64)
+        # 63 before a place's land, climate and ruler moved with it, #4256: one read; 64 before a
+        # thread's parts moved with it, #4471: one read; 65 before a merge read the kept entry to
+        # refuse a secret main name before the #4524 guard could hold it, #4524: one read; 66
+        # before a place's pins on maps moved with it, #4670: one read; 67 before a kept
+        # hand-over's "from whom" moved with it, #4170: one read)
+        self.assertLess(merge_statements, 68)
         self.assertLess(undo_statements, 60)
         self.assertEqual(await self.snapshot(), before)  # undo split them again exactly
         # Still one log row per changed row, so undo and redo work as before.
@@ -1223,7 +1350,14 @@ class Undo(MemoryTest):
             await self.relate(keep, "ally_of", friend, source="cleaner", confidence=0.5)
             await self.relate(gone, "ally_of", friend, secret=True)  # folded, upgrades keep's
             await self.memory.add_alias(
-                GUILD_A, self.c, gone, f"Nick {n}", kind="short", secret=True, source="dm"
+                GUILD_A,
+                self.c,
+                gone,
+                f"Nick {n}",
+                kind="short",
+                secret=True,
+                source="dm",
+                dm_chose_secret=True,
             )
             await self.memory.add_alias(
                 GUILD_A, self.c, keep, f"Nick {n}", kind="short", source="dm"
@@ -1290,9 +1424,9 @@ class Undo(MemoryTest):
             assert merged.batch is not None
             await self.memory.undo(GUILD_A, self.c, merged.batch, source="dm")
         self.assertLess(
-            merge_statements, 63
+            merge_statements, 65
         )  # (60 with #2790: one statement for the people who hang off a merge; 61 with #4229; 62
-        # with #4256's places)
+        # with #4256's places; 63 with #4670's pins on maps; 64 with #4170's hand-overs)
         self.assertLess(statements, 60)
         self.assertEqual(await self.snapshot(), before)
 
@@ -1513,7 +1647,7 @@ class Lists(MemoryTest):
         bel = await self.add("Belleros", status=CONFIRMED)
         await self.memory.add_alias(
             GUILD_A, self.c, bel, "the hooded stranger", kind="title", source="dm",
-            status=CONFIRMED, secret=True,
+            status=CONFIRMED, secret=True, dm_chose_secret=True,
         )  # fmt: skip
         bel_alias = (
             await self.memory.add_alias(GUILD_A, self.c, bel, "Bel", kind="short", source="dm")
@@ -1790,8 +1924,11 @@ class Lists(MemoryTest):
         # Names, then entries: a few runs, not row by row. Undo checks each table that links to an
         # entry before it deletes one (DEPENDENTS), so a new linked table adds a few to this (it
         # was 30 before beliefs, #2409: the perspectives and the manipulated-by link).
-        # (35 with #4229's story languages; 37 with #4256's places: one read per kind written)
-        self.assertLess(statements, 38)
+        # (35 with #4229's story languages; 37 with #4256's places: one read per kind written;
+        # 38 with #4346's maps, which name the place they cover; 41 with #4471's thread parts,
+        # which name their thread, who gave them and what they point at; 42 with #4670's pins,
+        # which name their place)
+        self.assertLess(statements, 43)
         self.assertEqual(await self.snapshot(), before)
 
     async def test_a_2000_line_list_saves_faster_than_row_by_row(self) -> None:
@@ -1832,7 +1969,14 @@ class Backups(MemoryTest):
         a, b = await self.add("Belleros"), await self.add("Bell")
         place = await self.add("Sorrowmere", type="place")
         await self.memory.add_alias(
-            GUILD_A, self.c, a, "the hooded stranger", kind="title", secret=True, source="dm"
+            GUILD_A,
+            self.c,
+            a,
+            "the hooded stranger",
+            kind="title",
+            secret=True,
+            source="dm",
+            dm_chose_secret=True,
         )
         await self.relate(a, "born_in", place)
         await self.relate(a, "located_in", b, source="cleaner", confidence=0.25)  # flagged
@@ -1850,7 +1994,14 @@ class Backups(MemoryTest):
     async def test_an_older_plain_backup_keeps_its_secret_names(self) -> None:
         a = await self.add("Belleros")
         await self.memory.add_alias(
-            GUILD_A, self.c, a, "the hooded stranger", kind="title", secret=True, source="dm"
+            GUILD_A,
+            self.c,
+            a,
+            "the hooded stranger",
+            kind="title",
+            secret=True,
+            source="dm",
+            dm_chose_secret=True,
         )
         backup = await self.campaigns.export(GUILD_A, self.c)
         backup["version"] = 1  # made before #164: plain JSON, no compression
@@ -2101,7 +2252,7 @@ class Renaming(MemoryTest):
         )
         await self.memory.add_alias(
             GUILD_A, self.c, b, "Beleros", kind="nickname", source="dm", status=CONFIRMED,
-            secret=True,
+            secret=True, dm_chose_secret=True,
         )  # fmt: skip
         await self.memory.rename_entity(GUILD_A, self.c, a, "Belleros", source="dm")
         self.assertEqual(await self.keys(a), {"belleros": CONFIRMED})
@@ -2186,7 +2337,7 @@ class Renaming(MemoryTest):
         a = await self.add("Belleros", status=CONFIRMED)
         await self.memory.add_alias(
             GUILD_A, self.c, a, "the hooded stranger", kind="title", source="dm",
-            status=CONFIRMED, secret=True,
+            status=CONFIRMED, secret=True, dm_chose_secret=True,
         )  # fmt: skip
         stranger = await self.add("the hooded stranger", status=CONFIRMED)
         before = await self.snapshot()
@@ -2218,6 +2369,7 @@ class Renaming(MemoryTest):
             source="dm",
             status=CONFIRMED,
             secret=True,
+            dm_chose_secret=True,
         )
         with self.assertRaises(MemoryRuleError):
             await self.memory.rename_entity(GUILD_A, self.c, a, "The Hooded Stranger", source="dm")
@@ -2282,7 +2434,14 @@ class LookupInPostgres(MemoryTest):
         gone = await self.add("Bellamy")
         await self.memory.set_entity_status(GUILD_A, self.c, gone, REJECTED, source="dm")
         await self.memory.add_alias(
-            GUILD_A, self.c, a, "the hooded stranger", kind="title", secret=True, source="dm"
+            GUILD_A,
+            self.c,
+            a,
+            "the hooded stranger",
+            kind="title",
+            secret=True,
+            source="dm",
+            dm_chose_secret=True,
         )
         await self.relate(a, "ally_of", b)
         await self.relate(a, "enemy_of", b, secret=True)
@@ -2386,6 +2545,7 @@ class MergeMatchesTheOldWalk(MemoryTest):
                             GUILD_A, campaign, owner, f"Nick {n}", kind="short", source="dm",
                             secret=rng.random() < 0.3,
                             status=CONFIRMED if rng.random() < 0.3 else PROPOSED,
+                            dm_chose_secret=True,
                         )
                     )  # fmt: skip
         for n in range(3):
@@ -2461,6 +2621,10 @@ class MergeMatchesTheOldWalk(MemoryTest):
         snap["memory_beliefs"] = sorted(
             (kinds[b["perspective_id"]], b["relation_id"], b["confidence"], b["status"])
             for b in snap.pop("memory_beliefs")
+        )
+        # (a 🤫 question's id is its own random one, #4524: compared by what it asks)
+        snap["secret_questions"] = sorted(
+            (q["item_id"], q["change_key"], q["status"]) for q in snap.pop("secret_questions")
         )
         return snap
 
@@ -2653,3 +2817,15 @@ class Pruning(MemoryTest):
         self.now += 1
         self.assertGreater(await memory.prune_changes(GUILD_A, self.c), 0)
         self.assertEqual(await self.batches(), set())
+
+
+async def _a_belief(w: Any, guild: int, campaign: str) -> str:
+    """Any belief of the campaign (the fill made some, #2409), for a row that hangs off one."""
+    cur = await w.conn.execute(
+        "SELECT id FROM memory_beliefs WHERE guild_id = %s AND campaign_id = %s ORDER BY id"
+        " LIMIT 1",
+        (guild, campaign),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return str(row["id"])

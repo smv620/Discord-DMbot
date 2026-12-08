@@ -24,6 +24,7 @@ from dmbot.campaigns.store import MAX_DMS
 from dmbot.consent import TERMS_VERSION
 from dmbot.db import Database
 from dmbot.rules import optional
+from dmbot.web.channel_scope import MAX_BY_HAND
 from dmbot.web.names import _parse
 from dmbot.web.recaps import RecapError, _guild_of, _scoped
 from dmbot.web.sessions import Session
@@ -38,6 +39,16 @@ CHOICES: dict[str, tuple[str, ...]] = {
     "story_mode": ("off", "watch", "guide"),  # the Shared story switch (#2985)
     # a tenth: "Share this campaign's story to improve DMbot", off by default (#3741)
     "share_improve": ("on", "off"),
+    # an eleventh: "Map checks", the private note when a distance or direction said at the table
+    # is far off a kept map (#4687; on by default)
+    "map_checks": ("on", "off"),
+    # a twelfth and thirteenth: "Rules cards" and "Ask me before adding" (#5155; Discord's two other
+    # on/off switches for a campaign)
+    "rules_cards": ("on", "off"),
+    "ask_before_adding": ("on", "off"),
+    # a fourteenth: "Who can see this campaign's channels" (#3894): the campaign's people only (the
+    # default) or everyone in the server, the two choices of Discord's 🔒 card
+    "channels_visibility": ("people", "everyone"),
 }
 
 
@@ -48,6 +59,9 @@ STORY_MODE = "story_mode"  # a seventh: the Shared story switch, off, watch or g
 # an eighth: the D&D Beyond invite link, or empty to remove it (#2985)
 DNDBEYOND_INVITE = "dndbeyond_invite"
 RULESETS = "rulesets"  # a ninth: the main rules and what to use if they miss, "2024/2014" (#2985)
+CHANNEL_PERSON = (
+    "channel_person"  # a tenth: one person added to or taken off the channels' list (#3894)
+)
 PERSON_ID = re.compile(r"^[1-9][0-9]{0,18}$")  # a Discord id: digits, never a name
 
 
@@ -127,6 +141,24 @@ def _co_dm(body: object) -> tuple[str, bool] | None:
     return person, add
 
 
+def _channel_person(body: object) -> tuple[str, bool] | None:
+    """(person's id, add) when the body is a change to the list of people who see the campaign's
+    channels (#3894), None otherwise. The same shape as a game master change: digits only, as a
+    Discord id is, and `on` a real yes or no. The door checks the person is a server member the
+    search offers; the bot checks again that they are in the server, not a bot, and the limit."""
+    if not isinstance(body, dict) or body.get("setting") != CHANNEL_PERSON:
+        return None
+    person, add = body.get("value"), body.get("on")
+    if (
+        not isinstance(person, str)
+        or not PERSON_ID.match(person)
+        or int(person) >= 2**63  # (beyond the database's id range)
+        or not isinstance(add, bool)
+    ):
+        raise RecapError("bad_value")
+    return person, add
+
+
 def _pause(body: object) -> bool | None:
     """True to pause, False to unpause, when the body is a pause choice (#2985); None otherwise.
     `on` must be a real yes or no (true is "pause"). Only the owner may; the door says so and the
@@ -172,8 +204,11 @@ async def queue_setting(
     rule = _optional_rule(body)
     master = _co_dm(body)
     pause = _pause(body)
+    channel_person = _channel_person(body)
     setting, value, confirmed = (
-        ("", "", False) if rule or master or pause is not None else _arguments(body)
+        ("", "", False)
+        if rule or master or pause is not None or channel_person
+        else _arguments(body)
     )
     async with db.user(session.user_id, session=session.id_hash) as conn:
         await _scoped(conn, guild_id)
@@ -185,6 +220,11 @@ async def queue_setting(
         elif pause is not None:
             cur = await conn.execute(
                 "SELECT dmbot_web_pause_add(%s, %s, %s) AS r", (guild_id, campaign_id, pause)
+            )
+        elif channel_person:
+            cur = await conn.execute(
+                "SELECT dmbot_web_channel_person_add(%s, %s, %s, %s, %s) AS r",
+                (guild_id, campaign_id, channel_person[0], channel_person[1], MAX_BY_HAND),
             )
         elif master:
             cur = await conn.execute(

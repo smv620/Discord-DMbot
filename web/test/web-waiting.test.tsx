@@ -30,9 +30,13 @@ afterEach(() => {
   live.on = false;
 });
 
+/** A paragraph by all of its text: the Proposed line has bold parts, so it is not one text node. */
+const whole = (text: string) => (_: string, el: Element | null): boolean => el?.tagName === "P" && el.textContent === text;
+
 const REF = "100.cmp1";
+// (Keep all shows at the top of an upload's list and again at its bottom, #5356: the first is pressed)
 const press = (name: string | RegExp, within_?: HTMLElement) =>
-  fireEvent.click((within_ ? within(within_) : screen).getByRole("button", { name }));
+  fireEvent.click((within_ ? within(within_) : screen).getAllByRole("button", { name })[0] as HTMLElement);
 
 /** The buttons wait while an answer is sent and the list is read again; the next press comes after. */
 const settled = () => waitFor(() => expect(screen.queryByText(w.savingStage)).toBeNull());
@@ -145,10 +149,27 @@ describe("connections from a backstory", () => {
     expect(await screen.findByText(w.kept(2))).toBeTruthy();
     expect(api.calls).toContain(`answerWaiting:${REF}:backstory:keep_all:b1,b2`);
     // the one waiting on a name is still there, with the reason, and no Keep for it
-    const waiting = screen.getByText("Rook knows Newcomer").closest(".panel") as HTMLElement;
+    const waiting = screen.getByText(whole("Proposed: Rook knows Newcomer")).closest(".panel") as HTMLElement;
     expect(within(waiting).getByText(w.waitingOn(["Newcomer"]))).toBeTruthy();
-    expect(within(waiting).queryByRole("button", { name: w.keep })).toBeNull();
+    expect(within(waiting).queryByRole("button", { name: w.addIt })).toBeNull();
     expect(within(waiting).getByRole("button", { name: w.skip })).toBeTruthy();
+  });
+
+  it("Keep all shows again after the last card, with the same rules, and sends the same ones (#5356)", async () => {
+    const api = await open();
+    const buttons = screen.getAllByRole("button", { name: w.keepAll(2) });
+    expect(buttons).toHaveLength(2); // the top of the upload's list and its bottom
+    const top = buttons[0] as HTMLElement;
+    const bottom = buttons[1] as HTMLElement;
+    // the bottom one comes after the upload's last card, and its note about players goes with it
+    const cards = Array.from(top.closest(".stack")?.querySelectorAll(".panel") ?? []);
+    expect(cards.length).toBeGreaterThan(1);
+    expect(top.compareDocumentPosition(cards[0] as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(bottom.compareDocumentPosition(cards[cards.length - 1] as Element) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(bottom.parentElement?.textContent).toContain(w.keepAllPlayers);
+    fireEvent.click(bottom);
+    expect(await screen.findByText(w.kept(2))).toBeTruthy();
+    expect(api.calls).toContain(`answerWaiting:${REF}:backstory:keep_all:b1,b2`); // (only the ready ones, never a guess)
   });
 
   it("never sends more than 50 in one Keep all, and says how many are left", async () => {
@@ -171,27 +192,32 @@ describe("connections from a backstory", () => {
     expect(api.calls).toContain("answered:50");
   });
 
-  it("Keep as secret, Keep and Skip each send their own answer", async () => {
+  it("Add it, Add it hidden and Leave it out each send their own answer", async () => {
     const api = await open();
-    press(w.keepSecret, screen.getByText("Rook knows Far Hall").closest(".panel") as HTMLElement);
+    const far = screen.getByText(whole("Proposed: Rook knows Far Hall")).closest(".panel") as HTMLElement;
+    press(w.hideFromPlayers, far);
+    expect(within(far).getByText(w.playersNew(true))).toBeTruthy(); // (the toggle only changes the line)
+    expect(api.calls.some((c) => c.startsWith("answerWaiting:"))).toBe(false);
+    press(w.addIt, far);
     expect(await screen.findByText(w.done.keepSecret)).toBeTruthy();
     await settled();
     expect(api.calls).toContain(`answerWaiting:${REF}:backstory:keep:b1:secret`);
-    press(w.keep, screen.getByText("Mira Voss grew up in Harrow's Keep").closest(".panel") as HTMLElement);
+    press(w.addIt, screen.getByText(whole("Proposed: Mira Voss grew up in Harrow's Keep")).closest(".panel") as HTMLElement);
     expect(await screen.findByText(w.done.keep)).toBeTruthy();
     await settled();
     expect(api.calls).toContain(`answerWaiting:${REF}:backstory:keep:b4`);
-    press(w.skip, screen.getByText("Rook knows Newcomer").closest(".panel") as HTMLElement);
+    press(w.skip, screen.getByText(whole("Proposed: Rook knows Newcomer")).closest(".panel") as HTMLElement);
     expect(await screen.findByText(w.done.skip)).toBeTruthy();
     expect(api.calls).toContain(`answerWaiting:${REF}:backstory:skip:b3`);
   });
 
-  it("a secret connection says players won't see it", async () => {
+  it("a secret name says so, has no toggle, and is added hidden", async () => {
     await open();
-    const secret = screen.getByText("Rook grew up with Mira Voss").closest(".panel") as HTMLElement;
-    expect(within(secret).getByText(w.secretNote)).toBeTruthy();
-    expect(within(secret).queryByRole("button", { name: w.keepSecret })).toBeNull();
-    expect(within(secret).getByRole("button", { name: w.keepIsSecret })).toBeTruthy(); // (as on Discord)
+    const secret = screen.getByText(whole("Proposed: Rook grew up with Mira Voss")).closest(".panel") as HTMLElement;
+    expect(within(secret).getByText(w.playersSecretName)).toBeTruthy();
+    expect(within(secret).queryByRole("button", { name: w.hideFromPlayers })).toBeNull();
+    expect(within(secret).queryByRole("button", { name: w.letPlayersSee })).toBeNull();
+    expect(within(secret).getByRole("button", { name: w.addIt })).toBeTruthy();
   });
 });
 
@@ -374,10 +400,10 @@ describe("after an answer", () => {
     held = true; // the re-read after the answer is slow
     press(w.reject, screen.getByText("Roan is dead").closest(".panel") as HTMLElement);
     await screen.findByText(w.done.reject);
-    for (const b of screen.getAllByRole("button", { name: w.keep })) expect((b as HTMLButtonElement).disabled).toBe(true);
+    for (const b of screen.getAllByRole("button", { name: w.addIt })) expect((b as HTMLButtonElement).disabled).toBe(true);
     held = false;
     release();
-    await waitFor(() => expect((screen.getAllByRole("button", { name: w.keep })[0] as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((screen.getAllByRole("button", { name: w.addIt })[0] as HTMLButtonElement).disabled).toBe(false));
   });
 
   it("puts focus on the heading, since the answered item has gone", async () => {
@@ -429,9 +455,9 @@ describe("after an answer", () => {
 describe("skipping a connection that waits on a name", () => {
   it("dismisses it: skipping writes no fact", async () => {
     const api = await open();
-    press(w.skip, screen.getByText("Rook knows Newcomer").closest(".panel") as HTMLElement);
+    press(w.skip, screen.getByText(whole("Proposed: Rook knows Newcomer")).closest(".panel") as HTMLElement);
     expect(await screen.findByText(w.done.skip)).toBeTruthy();
-    await waitFor(() => expect(screen.queryByText("Rook knows Newcomer")).toBeNull());
+    await waitFor(() => expect(screen.queryByText(whole("Proposed: Rook knows Newcomer"))).toBeNull());
     expect(api.calls).toContain(`answerWaiting:${REF}:backstory:skip:b3`);
   });
 

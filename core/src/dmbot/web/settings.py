@@ -164,6 +164,15 @@ class WebSettings:
     # Upload lore on the website (#3022; DMBOT_WEB_LORE): off, the routes that queue an upload
     # answer 404, so nothing is queued before the bot's half (#3022) reads it.
     lore_on: bool = False
+    # The card's one sentence on a top guess (#5264; the bot's DMBOT_CARD_SUMMARY, read here the
+    # same way): off, a guess's detail is its strongest tie or its kind, as on Discord's card.
+    card_summary_on: bool = False
+    # The Shared story adventure on the website (#3694; DMBOT_WEB_ADVENTURE): off, its routes answer
+    # 404, so nothing is shown or queued before the page and the bot's half are there.
+    adventure_on: bool = False
+    # A connection said in the DM's own words (#2940; DMBOT_WEB_CONNECTION_SAID): off, its routes
+    # answer 404, so nothing is queued before the page is there.
+    connection_said_on: bool = False
     # Pause and unpause from the website (#2985; DMBOT_WEB_PAUSE): off, a pause choice answers 404,
     # so nothing is queued before the bot step that applies it is deployed.
     pause_on: bool = False
@@ -215,6 +224,28 @@ class WebSettings:
     cloudflare_account_id: str = ""
     cloudflare_ai_token: str = field(default="", repr=False)
     site_ask_daily: int = 1500
+    # Where the Maps page stages a sent picture (#4347): a SEPARATE staging bucket with its own
+    # write key and a 1-day lifecycle rule, never a write key to the pictures bucket
+    # (`pictures_r2_*`, read-only here). R2 tokens scope to a bucket, not to a prefix, so a write
+    # key to the pictures bucket could let a compromised website overwrite or delete every
+    # campaign's kept pictures; a staging bucket holds only what waits for the bot, which copies it
+    # into the pictures bucket. The account is the pictures bucket's. All three blank: an upload
+    # answers `uploads_off`.
+    maps_staging_r2_bucket: str = ""
+    maps_staging_r2_key: str = field(default="", repr=False)
+    maps_staging_r2_secret: str = field(default="", repr=False)
+
+    @property
+    def uploads_ready(self) -> bool:
+        """The staging bucket and its key for a sent map are all set (#4347)."""
+        return all(
+            (
+                self.pictures_r2_account,
+                self.maps_staging_r2_bucket,
+                self.maps_staging_r2_key,
+                self.maps_staging_r2_secret,
+            )
+        )
 
     @property
     def site_ask_on(self) -> bool:
@@ -453,6 +484,15 @@ def load_web_settings(env: Mapping[str, str] | None = None) -> WebSettings:
         raise ConfigError(
             f'DMBOT_WEB_REPORT_MAKE must be 1 (on) or 0 (off), got "{report_make_raw}".'
         )
+    adventure_raw = (get("DMBOT_WEB_ADVENTURE") or "0").lower()
+    if adventure_raw not in ("0", "1", "true", "false", "on", "off"):
+        raise ConfigError(f'DMBOT_WEB_ADVENTURE must be 1 (on) or 0 (off), got "{adventure_raw}".')
+    said_raw = (get("DMBOT_WEB_CONNECTION_SAID") or "0").lower()
+    if said_raw not in ("0", "1", "true", "false", "on", "off"):
+        raise ConfigError(f'DMBOT_WEB_CONNECTION_SAID must be 1 (on) or 0 (off), got "{said_raw}".')
+    card_raw = (get("DMBOT_CARD_SUMMARY") or "0").lower()
+    if card_raw not in ("0", "1", "true", "on", "false", "off"):
+        raise ConfigError(f'DMBOT_CARD_SUMMARY must be 1 (on) or 0 (off), got "{card_raw}".')
     lore_raw = (get("DMBOT_WEB_LORE") or "0").lower()
     if lore_raw not in ("0", "1", "true", "false", "on", "off"):
         raise ConfigError(f'DMBOT_WEB_LORE must be 1 (on) or 0 (off), got "{lore_raw}".')
@@ -502,6 +542,9 @@ def load_web_settings(env: Mapping[str, str] | None = None) -> WebSettings:
         co_dms_on=co_dms_raw in ("1", "true", "on"),
         report_make_on=report_make_raw in ("1", "true", "on"),
         lore_on=lore_raw in ("1", "true", "on"),
+        card_summary_on=card_raw in ("1", "true", "on"),
+        adventure_on=adventure_raw in ("1", "true", "on"),
+        connection_said_on=said_raw in ("1", "true", "on"),
         pause_on=pause_raw in ("1", "true", "on"),
         story_mode_on=story_mode_raw in ("1", "true", "on"),
         house_file_on=house_file_raw in ("1", "true", "on"),
@@ -522,6 +565,9 @@ def load_web_settings(env: Mapping[str, str] | None = None) -> WebSettings:
         cloudflare_account_id=get("CLOUDFLARE_ACCOUNT_ID"),
         cloudflare_ai_token=get("CLOUDFLARE_AI_TOKEN"),
         site_ask_daily=_site_ask_daily(get("DMBOT_SITE_ASK_DAILY")),
+        maps_staging_r2_bucket=get("WEB_MAPS_STAGING_R2_BUCKET"),
+        maps_staging_r2_key=get("WEB_MAPS_STAGING_R2_KEY"),
+        maps_staging_r2_secret=get("WEB_MAPS_STAGING_R2_SECRET"),
         enforce_plans=enforce_raw in ("1", "true", "on"),
         theatre_on=(get("DMBOT_THEATRE_ON") or "0").lower() in ("1", "true", "on"),
         imports_on=imports_raw in ("1", "true", "on"),

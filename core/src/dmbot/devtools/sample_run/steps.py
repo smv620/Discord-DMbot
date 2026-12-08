@@ -10,20 +10,24 @@ the session is printed or logged.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import math
 import os
+import sys
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from dmbot.campaigns.models import Campaign, CampaignError
 from dmbot.campaigns.store import CampaignStore
 from dmbot.db import Database
+from dmbot.devtools import sample_name
+from dmbot.devtools.sample_run.costs import CostLine, recap_line, recap_scores, scoring_cost
 from dmbot.devtools.sample_run.plan import (
-    NAME,
     STEPS,
     Existing,
     SampleError,
@@ -42,6 +46,7 @@ LORE_CHOICES = ("world", "spoilers", "smart")
 POLL_S = 5.0
 LORE_WAIT_S = 45 * 60
 IMPORT_WAIT_S = 90 * 60
+SETTLE_WAIT_S = 10 * 60  # how long an old sample's background work is waited for before deleting
 
 
 def campaign_store(db: Database) -> CampaignStore:
@@ -79,10 +84,11 @@ async def require_paid(
 
 
 async def existing_samples(db: Database, campaigns: CampaignStore, guild: int) -> list[Existing]:
-    """The campaigns in this server that carry the sample's name, with what each one holds."""
+    """The campaigns in this server that carry a sample name (numbered or the old one), with what
+    each one holds."""
     out: list[Existing] = []
     for c in await campaigns.list_campaigns(guild):
-        if c.name != NAME:
+        if not sample_name.is_sample(c.name):
             continue
         async with db.guild(guild, snapshot=True) as conn:
             cur = await conn.execute(
@@ -102,16 +108,253 @@ async def existing_samples(db: Database, campaigns: CampaignStore, guild: int) -
 
 
 async def check_existing(
-    db: Database, campaigns: CampaignStore, guild: int, dm: int
+    db: Database,
+    campaigns: CampaignStore,
+    guild: int,
+    dm: int,
+    deploy: sample_name.Label | int | None = None,
+    version: str = sample_name.TYPED,
 ) -> list[Existing]:
-    """The earlier sample campaigns, every one checked (`plan.can_replace`) before anything is
-    changed. A refusal here changes nothing, which is why the run does it before it spends."""
+    """The earlier sample campaigns. Only this deploy's own (the same N, which the run replaces)
+    must pass `plan.can_replace`: if it cannot be deleted, the run cannot make a second one with
+    that name, so it stops here, before it spends and before anything is changed (#4538). Any
+    other campaign the guard refuses is left alone later and counted, so a kept sample someone
+    played in never blocks a run. `version`: only this deploy's campaigns of the same version of
+    the session are replaced (docs/design/session_names.md, section 8)."""
     found = await existing_samples(db, campaigns, guild)
-    for old in found:
-        why = can_replace(old, dm)
-        if why:
-            raise SampleError(why)
+    if deploy is not None:
+        deploy = sample_name.as_label(deploy)
+        own = {
+            c.id
+            for c in await campaigns.list_campaigns(guild)
+            if sample_name.deploy_of(c.name) == deploy  # (any run of this deploy and version)
+            and sample_name.version_of(c.name) == version
+        }
+        for old in found:
+            why = can_replace(old, dm) if old.campaign_id in own else None
+            if why:
+                raise SampleError(why)
     return found
+
+
+DM_BOT_CHANNEL_NEEDED = (
+    "DM Bot channel: needed (press ⚙️ Manage DMbot on the new sample campaign; delete the "
+    "earlier campaign's channel by hand)"
+)
+
+
+async def busy_count(db: Database, guild: int, campaign_id: str) -> int:
+    """How many pieces of background work the campaign has running or queued: lore uploads and
+    imported sessions that are waiting or working, recap requests waiting or working, and recap
+    jobs not yet ready or failed. A number only. Deleting a campaign while these still run makes
+    their AI charges find no campaign (#4542); a check and a delete are not atomic, so new work
+    can still start in between (this is a test tool)."""
+    async with db.guild(guild, snapshot=True) as conn:
+        total = 0
+        for sql in (
+            "SELECT count(*) AS n FROM lore_uploads WHERE guild_id = %s AND campaign_id = %s"
+            " AND state IN ('waiting', 'working')",
+            "SELECT count(*) AS n FROM session_imports WHERE guild_id = %s AND campaign_id = %s"
+            " AND state IN ('waiting', 'working')",
+            "SELECT count(*) AS n FROM recap_jobs WHERE guild_id = %s AND campaign_id = %s"
+            " AND state NOT IN ('ready', 'failed')",
+            "SELECT count(*) AS n FROM recap_requests WHERE guild_id = %s AND campaign_id = %s"
+            " AND state IN ('waiting', 'working')",
+        ):
+            cur = await conn.execute(sql, (guild, campaign_id))
+            total += int((await cur.fetchone() or {}).get("n", 0))
+    return total
+
+
+async def wait_settled(
+    db: Database,
+    guild: int,
+    campaign_id: str,
+    *,
+    sleep: Sleep,
+    clock: Callable[[], float] = time.monotonic,
+    limit_s: float = SETTLE_WAIT_S,
+    poll_s: float = POLL_S,
+) -> bool:
+    """Wait until the campaign has no background work (`busy_count` is 0), up to `limit_s`. True
+    when it settled, False when the wait ran out (the caller says so and deletes anyway: a
+    forgotten, stuck job must not block the next deploy's run)."""
+    began = clock()
+    while await busy_count(db, guild, campaign_id):
+        if clock() - began > limit_s:
+            return False
+        await sleep(poll_s)
+    return True
+
+
+# The campaigns this invocation of the tool made whose run is still going (#5247): its own clearing
+# never deletes one, so a run's campaign can't be taken by a sibling's room-making, whatever the
+# order they start in. A run takes its campaign off when it ends (`__main__.run`), so `--repeat`
+# one after another still replaces the last run's campaign, as it always has.
+MADE_HERE: set[str] = set()
+
+
+async def clear_for_deploy(
+    db: Database,
+    campaigns: CampaignStore,
+    guild: int,
+    dm: int,
+    *,
+    deploy: sample_name.Label | int,
+    say: Say,
+    found: list[Existing] | None = None,
+    sleep: Sleep | None = None,
+    settle_s: float = SETTLE_WAIT_S,
+    need: int | None = None,
+    free: int | None = None,
+    version: str = sample_name.TYPED,
+) -> tuple[sample_name.Kept, int]:
+    """Make room for this deploy's sample campaign(s) (#4538, #4551): every campaign of the same N
+    is deleted first (a re-run never leaves two of one number, runs of a parallel deploy
+    included), the oldest deploys beyond the newest `sample_name.KEEP` go with all their runs, and
+    old unnumbered ones always go. `found`: what `check_existing` returned (every one already
+    passed the guard `plan.can_replace`); asked again when not given. Each delete waits for the
+    campaign's background work and re-checks ownership under its lock (`only_if_owner`).
+
+    `need`, `free` (#4551): the runs about to be made and the DM's free paid slots (None: no
+    limit). The slots are counted before anything is deleted: while they are short after the
+    deletions above, the oldest kept deploys go with all their runs (each through `can_replace`),
+    never the newest kept deploy, and the counts line says which. Returns what is deleted and how
+    many runs there is room for (`need`, or fewer); none is a `SampleError`, with nothing
+    deleted. `version`: the session's version being made; this deploy's campaigns of another
+    version are kept."""
+    found = (
+        found
+        if found is not None
+        else await check_existing(db, campaigns, guild, dm, deploy, version)
+    )
+    names = {c.id: c.name for c in await campaigns.list_campaigns(guild)}
+    have = [(old.campaign_id, names[old.campaign_id]) for old in found if old.campaign_id in names]
+    by_id = {old.campaign_id: old for old in found}
+    # Only what the run would delete is checked: a kept sample is never touched. A refusal on
+    # this deploy's own campaign stops the run (it cannot be made again); on any other it is
+    # left alone and counted in the line.
+    deploy = sample_name.as_label(deploy)
+    first = sample_name.plan_keep(have, deploy, version=version)
+    refused: set[str] = set()
+    for campaign_id in first.delete:
+        why = can_replace(by_id[campaign_id], dm)
+        if why is None:
+            continue
+        name = names.get(campaign_id, "")
+        if sample_name.deploy_of(name) == deploy and sample_name.version_of(name) == version:
+            raise SampleError(why)
+        refused.add(campaign_id)
+    kept = sample_name.plan_keep(have, deploy, protected=refused, version=version)
+    allowed = need if need is not None else 1
+    if need is not None:
+        extra, dropped, allowed = sample_name.slot_drops(
+            have,
+            kept,
+            need,
+            free,
+            lambda cid: can_replace(by_id[cid], dm) is None,
+        )
+        if allowed == 0:
+            raise SampleError(
+                "no free paid campaign slot for even one run, and no older sample to make room "
+                "from: nothing was changed"
+            )
+        if extra:
+            kept = replace(
+                kept,
+                delete=(*kept.delete, *extra),
+                keep=tuple(c for c in kept.keep if c not in set(extra)),
+                slot_dropped=dropped,
+            )
+    deleted: list[str] = []
+    timed_out = 0
+    ours = 0
+    try:
+        for campaign_id in kept.delete:
+            # Two guards (#5247: parallel runs lost their campaigns): a campaign whose run in this
+            # invocation is still going is never deleted by it, and one still busy is kept, never
+            # deleted mid-work
+            # (its run may be another invocation's, still going). A lost run costs a paid sample.
+            if campaign_id in MADE_HERE:
+                ours += 1
+                continue
+            # Its background AI work is still being charged: wait for it, so the charge finds the
+            # campaign (#4542). A job that never settles is not waited on for ever: it is kept.
+            if not await wait_settled(
+                db, guild, campaign_id, sleep=sleep or asyncio.sleep, limit_s=settle_s
+            ):
+                timed_out += 1
+                continue
+            await campaigns.delete(guild, campaign_id, only_if_owner=dm)
+            deleted.append(campaign_id)
+    except CampaignError:  # (a hand-over just now: the store refuses under its lock)
+        say(f"stopped after deleting {len(deleted)} of {len(kept.delete)} old sample campaign(s)")
+        raise
+    if len(deleted) != len(kept.delete):  # (what was kept by a guard is kept in the line too)
+        spared = tuple(c for c in kept.delete if c not in set(deleted))
+        kept = replace(kept, delete=tuple(deleted), keep=(*kept.keep, *spared))
+    say(sample_name.counts_line(kept))
+    if kept.slot_dropped:
+        say(sample_name.slot_line(kept.slot_dropped))
+    if timed_out:
+        say(
+            f"{timed_out} old sample campaign(s) still had background work after the wait: kept, "
+            "not deleted (a run may still be using it)"
+        )
+    if ours:
+        say(f"{ours} campaign(s) of runs still going were kept")
+    if kept.delete:
+        say(f"{len(kept.delete)} old campaign channel(s) to delete by hand")
+    return kept, allowed
+
+
+async def free_slots(db: Database, dm: int, now: int, guild: int) -> int | None:
+    """The DM's free paid campaign slots, counted the way the plan counts them
+    (`campaign_cap.room`): the plan's cap less the campaigns they own, none when there is no cap or
+    the server is on the free list (its campaigns take no slot, #3792)."""
+    from dmbot import campaign_cap, entitlements
+
+    if guild in entitlements.free_guilds():
+        return None
+    async with db.user(dm) as conn:
+        room = await campaign_cap.room(conn, dm, now)
+    return None if room.cap is None else max(0, room.cap - room.owned)
+
+
+async def make_campaign(
+    campaigns: CampaignStore,
+    guild: int,
+    dm: int,
+    *,
+    deploy: sample_name.Label | int,
+    run: int | None = None,
+    say: Say,
+    deleted: int = 0,
+    of: int | None = None,
+    version: str = sample_name.TYPED,
+) -> Campaign:
+    """Make the sample campaign for this deploy, or for run k of it (#4551), paid because the DM
+    owns it. A refusal (no free paid slot, or a campaign with a look-alike name) is one plain
+    `SampleError`. `deleted`: how many old ones were deleted just before, for the stop line."""
+    try:
+        made = await campaigns.create(guild, sample_name.name_for(deploy, run, version), dm)
+        MADE_HERE.add(made.id)  # (never deleted by this invocation: #5247)
+    except CampaignError as exc:  # no free paid slot, or a name that differs only in capitals
+        # Deleting comes first because it frees the paid slot: say how far it got (a count only).
+        total = deleted if of is None else of
+        say(f"stopped after deleting {deleted} of {total} old sample campaign(s)")
+        raise SampleError(
+            "the sample campaign could not be made (no free paid campaign slot, or a campaign "
+            "with a look-alike name exists)"
+        ) from exc
+    # This tool has no Discord client, so it cannot make or delete a channel (#4112). The new
+    # campaign has no DM Bot channel yet: the bot makes it the way it does for any campaign made
+    # before the channel existed, when the DM presses ⚙️ Manage DMbot. A deleted campaign's channel
+    # stays in the server and is deleted by hand; its buttons say it cannot find the campaign.
+    # Said as one counts-only line, so dev1 does it before checking the main menu.
+    say(DM_BOT_CHANNEL_NEEDED)
+    return made
 
 
 async def fresh_campaign(
@@ -120,40 +363,37 @@ async def fresh_campaign(
     guild: int,
     dm: int,
     *,
-    keep_old: bool,
-    today: str,
+    deploy: sample_name.Label | int,
     say: Say,
     found: list[Existing] | None = None,
+    sleep: Sleep | None = None,
+    settle_s: float = SETTLE_WAIT_S,
+    version: str = sample_name.TYPED,
 ) -> Campaign:
-    """Retire the last run's campaign (deleted, or renamed with `keep_old`) and make a new one,
-    paid because the DM owns it. `found`: what `check_existing` returned; asked again when not
-    given. The delete re-checks ownership under the campaign's lock (`only_if_owner`)."""
-    found = found if found is not None else await check_existing(db, campaigns, guild, dm)
-    for old in found:
-        if keep_old:
-            await _keep(campaigns, guild, old.campaign_id, today)
-        else:
-            await campaigns.delete(guild, old.campaign_id, only_if_owner=dm)
-    say(f"{len(found)} earlier sample campaign(s) {'kept' if keep_old else 'deleted'}")
-    try:
-        return await campaigns.create(guild, NAME, dm)
-    except CampaignError as exc:  # e.g. a campaign whose name differs only in capitals
-        raise SampleError(
-            "the sample campaign could not be made (a campaign with a look-alike name exists)"
-        ) from exc
-
-
-async def _keep(campaigns: CampaignStore, guild: int, campaign_id: str, today: str) -> None:
-    """Rename a kept campaign so the sample's name is free; it is never the exact name again, so
-    the tool can never delete it."""
-    for n in range(1, 50):
-        name = f"{NAME} (kept {today}{'' if n == 1 else f' {n}'})"
-        try:
-            await campaigns.rename(guild, campaign_id, name)
-            return
-        except CampaignError:  # the name was taken: try the next
-            continue
-    raise SampleError("could not find a free name to keep the earlier campaign under")
+    """Make this deploy's sample campaign, "test of the frostmaiden (sample N)" (#4538): room is
+    made first (`clear_for_deploy`), then the campaign."""
+    kept, _allowed = await clear_for_deploy(
+        db,
+        campaigns,
+        guild,
+        dm,
+        deploy=deploy,
+        say=say,
+        found=found,
+        sleep=sleep,
+        settle_s=settle_s,
+        version=version,
+    )
+    return await make_campaign(
+        campaigns,
+        guild,
+        dm,
+        deploy=deploy,
+        say=say,
+        deleted=len(kept.delete),
+        of=len(kept.delete),
+        version=version,
+    )
 
 
 def check_lore(text: str, choice: str) -> None:
@@ -192,7 +432,7 @@ async def _lore_row(db: Database, guild: int, upload: str) -> dict[str, Any]:
     async with db.guild(guild, snapshot=True) as conn:
         cur = await conn.execute(
             "SELECT state, stage, error, done, total, names_found, links_found, words_done,"
-            " calls_made FROM lore_uploads WHERE guild_id = %s AND id = %s",
+            " calls_made, names_cut FROM lore_uploads WHERE guild_id = %s AND id = %s",
             (guild, upload),
         )
         return dict(await cur.fetchone() or {})
@@ -240,6 +480,8 @@ async def wait_lore(
                 "connections": int(row["links_found"]),
                 "words": int(row["words_done"]),
                 "calls": int(row["calls_made"]),
+                # names past the one-document limit (#5055 A): a loss to the cap, not a miss
+                "names cut": int(row["names_cut"]),
             }
         if row["state"] == "failed":
             raise SampleError(f"the lore read failed ({row['error'] or 'no reason'})")
@@ -350,7 +592,8 @@ async def _import_row(db: Database, guild: int, session: str) -> dict[str, Any]:
     async with db.guild(guild, snapshot=True) as conn:
         cur = await conn.execute(
             "SELECT state, reason, scanned, scan_finished, step_done, step_total, words_done,"
-            " calls_made, story_state, story_part, story_parts FROM session_imports"
+            " calls_made, story_state, story_part, story_parts, scan_cut, story_held"
+            " FROM session_imports"
             " WHERE guild_id = %s AND session_id = %s",
             (guild, session),
         )
@@ -422,6 +665,10 @@ async def wait_import(
         "words": int(row["words_done"]),
         "calls": int(row["calls_made"]),
         "story": str(row["story_state"] or "not read"),
+        # (#5055 A) names past the name scan's limit (left out), and new names past the story
+        # reader's (held for a later session): kept apart, as they mean different things
+        "scan cut": int(row["scan_cut"]),
+        "reader held": int(row["story_held"]),
     }
 
 
@@ -444,7 +691,8 @@ async def backup(
     from dmbot.campaigns.store import encode_backup
 
     stamp = time.strftime("%Y%m%d-%H%M%S")  # a new file each run: an earlier backup is kept
-    path = folder / f"sample-{stamp}-{label}.dmbot.json.gz"
+    # (the campaign's own id in the name: runs side by side finish in the same second, #4551)
+    path = folder / f"sample-{stamp}-{campaign_id[:8]}-{label}.dmbot.json.gz"
     data = encode_backup(await campaigns.export(guild, campaign_id))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as handle:
@@ -466,14 +714,26 @@ def master_key() -> dict[str, object]:
     return key
 
 
-def score(path: Path, docs: str) -> list[str]:
+async def met_words(db: Database, guild: int, campaign_id: str) -> list[str]:
+    """The words of the campaign's "met but not named" rows (`memory_met`), which a backup does not
+    carry, for the key's described rows (#5055 D). The sample's own words, kept on the server: the
+    check prints counts only."""
+    async with db.guild(guild, snapshot=True) as conn:
+        cur = await conn.execute(
+            "SELECT what FROM memory_met WHERE guild_id = %s AND campaign_id = %s",
+            (guild, campaign_id),
+        )
+        return [str(r["what"]) for r in await cur.fetchall()]
+
+
+def score(path: Path, docs: str, met: Sequence[str] = ()) -> list[str]:
     """`graph_key_check --docs DOCS --counts-only` on a backup, as the command does, and its
-    counts-only lines back."""
+    counts-only lines back. `met`: the "met but not named" words (`met_words`)."""
     from dmbot.devtools import graph_key_check
 
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = graph_key_check.main([str(path), "--docs", docs, "--counts-only"])
+        code = graph_key_check.main([str(path), "--docs", docs, "--counts-only"], met=met)
     if code != 0:
         # (the checker's own one-line reason: it names a rule, never a name from the backup)
         why = err.getvalue().strip().splitlines()[:1]
@@ -484,15 +744,53 @@ def score(path: Path, docs: str) -> list[str]:
     return out.getvalue().splitlines()
 
 
+def score_numbers(path: Path, docs: str, met: Sequence[str] = ()) -> dict[str, int]:
+    """The answer-key check's totals as numbers (#3545's spread): entries and ties found, missing,
+    wrong and waiting over every group, the extras, and the described rows found (#5055 D).
+    Counts only."""
+    from collections import Counter
+
+    from dmbot.campaigns.store import decode_backup
+    from dmbot.devtools import graph_key_check as gkc
+
+    summary = gkc.summarize(gkc.check(decode_backup(path.read_bytes()), master_key(), docs, met))
+    out: dict[str, int] = {}
+    for part in ("entries", "ties"):
+        total: Counter[str] = Counter()
+        for counts in summary[part].values():
+            total.update(counts)
+        out.update({
+            f"{part} found": total[gkc.FOUND],
+            f"{part} wrong": total[gkc.WRONG],
+            f"{part} waiting": total[gkc.WAITING],
+            f"{part} missing": total[gkc.MISSING],
+            f"{part} must missed": total["must_missed"],
+        })  # fmt: skip
+    out["extra entries"] = sum(summary["extra_entries"].values())
+    out["extra ties"] = int(summary["extra_ties"])
+    out["entries wrong shape"] = int(summary["wrong_shape"])  # (docs/design/session_names.md, 8)
+    described = summary["described"]
+    if described.get("total"):  # (#5055 D: not name misses, so a line of their own)
+        out["described found"] = described.get(gkc.AS_ENTRY, 0) + described.get(gkc.ON_MET_LIST, 0)
+    return out
+
+
 async def write_recap(
     guild: int,
     campaign_id: str,
     session_at: int,
     *,
     run: Callable[[list[str]], Awaitable[int]] | None = None,
+    spent: list[CostLine] | None = None,
+    why: list[str] | None = None,
+    scores: dict[str, int | str] | None = None,
 ) -> int:
     """The recap, with no audio, by the same code as `recap_run --session ... --yes`. Its report
-    holds the recap's words, so it is swallowed: only the exit code comes back (0: made)."""
+    holds the recap's words, so it is swallowed: only the exit code comes back (0: made). `spent`
+    (#4087) gets the recap's tokens and dollars, read from its one "tokens in N, out N; spend $X"
+    line and nothing else of the report. `scores` (#4556): the recap is also scored (`--score`: two
+    more AI calls, the must-have counts and the four storytelling numbers), and the numbers go in
+    `scores`, never a word of the recap."""
     if run is None:
         from dmbot.devtools.recap_run import __main__ as rr
 
@@ -500,8 +798,29 @@ async def write_recap(
             return await rr.main_async(rr.parse_args(argv))
 
     argv = ["--session", str(guild), campaign_id, str(session_at), "--yes"]
-    with contextlib.redirect_stdout(io.StringIO()):
-        return await run(argv)
+    if scores is not None:
+        argv.append("--score")
+    swallowed, complaints = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(swallowed), contextlib.redirect_stderr(complaints):
+            code = await run(argv)
+    finally:
+        # The tool's own "recap_run: ..." lines say why and hold none of the recap's words (the
+        # stdout report does, which is why it is swallowed): pass them on (#4543). Anything else
+        # on stderr (a warning, a traceback) shows as it did before.
+        for said in complaints.getvalue().splitlines():
+            if said.startswith("recap_run:"):
+                if why is not None:
+                    why.append(said.strip())
+            else:
+                print(said, file=sys.stderr)
+    if spent is not None and (line := recap_line(swallowed.getvalue())) is not None:
+        spent.append(line)
+    if scores is not None and code == 0:
+        scores.update(recap_scores(swallowed.getvalue()))
+        if spent is not None and (extra := scoring_cost(swallowed.getvalue())) is not None:
+            spent.append(extra)  # (the scoring's own calls, #4556: the recap's line has not them)
+    return code
 
 
 def estimate_cost(
@@ -514,7 +833,7 @@ def estimate_cost(
     from dmbot.transcript.import_job import MAX_WINDOWS
     from dmbot.transcript.topics import WINDOW_LINES
 
-    lore = 6 + math.ceil(lore_words / 1500)
+    lore = 7 + math.ceil(lore_words / 1500)  # (one more since the story threads' read, #4453)
     windows = min(MAX_WINDOWS, math.ceil(session_lines / WINDOW_LINES))
     story = max(1, math.ceil(session_chars / 20_000))
     recap = pl.MAX_CALLS + max(1, math.ceil(session_chars / WINDOW_CHARS)) - 1

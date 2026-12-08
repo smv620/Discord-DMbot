@@ -682,8 +682,9 @@ always; DMbot never picks one.
   your DM.", and the DM is told privately.
 - **Built in slices (#2284, CloudDev, 2026-10-21):** the save-time check, the stored "wins" and
   backups first; the answer-time question after. At save, a rule accepted from the linked file that
-  disagrees is held back with a line saying so (the DM adds it by hand and picks), and the rest of the
-  file is added. A check that cannot run never blocks a save: the rule is saved and the DM is told it
+  disagrees is held back with a line saying so, and the rest of the file is added. Each held rule
+  has a button that opens the same "which one applies" question with its words filled in, so the DM
+  picks without retyping it (#3841, 2026-11-25); DMbot never picks. A check that cannot run never blocks a save: the rule is saved and the DM is told it
   was not checked. Editing or removing a rule forgets what was decided about it, in the same
   transaction.
 - **Between sources** the order is unchanged: the campaign's own house rules, then the set it
@@ -2045,6 +2046,13 @@ names panel nor the speech-to-text hints can be a fixed list.
       map review (#2410). Until then the after-session report points the DM to connections whose names are both
       revealed (Supervisor, 2026-10-22, #2451). The DM can also press **👁️ Reveal
       to players** on a card or in the graph.
+    - **Public never becomes secret by itself** (owner, 2026-11-15, #4524): a name or connection the players
+      already know (revealed, or known to a character, or read from public lore) is never made secret, hidden
+      or narrowed to fewer knowers by DMbot. That holds whatever a later document, backstory or session seems
+      to say. When something DMbot reads looks like a secret but the item is already public, DMbot changes
+      nothing and puts it in the **after-session notes and questions to the DM** ("This sounds like a secret,
+      but the players already know it: Keep it known / Make it secret"). Only the DM's own choice makes a
+      public item secret, as one change with ↩ Undo.
     - **🤫 Secrets said out loud are revealed too, and the DM can recant** (owner, 2026-10-22, replacing "🤫 is
       stronger"): after the session, the **knowledge map review** lists "Secrets exposed" with **↩️ Recant**
       for a slip, a misheard word, or a name the DM will change to keep the mystery. A player's **guess** is
@@ -3018,8 +3026,10 @@ reads the campaign memory and never changes it.
 `dmbot.transcript.cleaner`, run on every written-down line with no wait, so the
 consent check just made still holds:
 - **Silent fixes only, of three kinds:** the same letters spelled another way
-  ("Kazeth" → "Ka'zeth"; a word in lower case keeps its capitals, so "the bell" never
-  becomes "Bell"); a spelling the DM fixed ("Sara" → Cerric); and an unknown
+  ("Kazeth" → "Ka'zeth"; a word in lower case gets a name's capitals only when the name is
+  one confirmed, non-secret word that is no ordinary English word, game term or kind of
+  creature, so "hrothgar" becomes "Hrothgar" but "the bell" never becomes "Bell"; Supervisor,
+  2026-11-24, #5154, SCOWL 60 word list); a spelling the DM fixed ("Sara" → Cerric); and an unknown
   capitalized word, or up to 3 of them in a row ("Ka Zeth"), that sounds like exactly
   one confirmed name (`lookup.by_sound`) and is spelled much like it (at least 0.7
   alike). Matching reuses `scene.find_mentions` and the lookup's sound codes.
@@ -3638,6 +3648,12 @@ as what is said, so the clock and the other listeners hear "we take a long rest"
     permanent link is served by web-api, which answers with a short-lived signed address. Backups include the
     pictures; deleting the campaign deletes them. Nothing of this ships before the consent wording at version 7 goes
     live.
+  - *Maps sent from the website (Supervisor, 2026-11-15, #4347, #4436):* the website holds a **write key only to a
+    separate staging bucket** (with a one-day lifecycle rule), never to the pictures bucket: R2 keys cover a whole
+    bucket, so a write key there could let a fault in the website overwrite or delete every campaign's pictures. The
+    website checks the person and the file, re-encodes it (no location data) and stages it; the bot checks again,
+    copies it into the pictures bucket, writes the rows as one Undo and deletes the staged file. A staged file older
+    than 24 hours is swept.
   - *Rolling storage and permanent pictures (owner, 2026-11-02, #3274):* a campaign keeps up to its picture storage, **500 MB**
     for now (a setting, so it can change). A new picture that would go over makes DMbot delete the **oldest pictures that are not permanent**
     until it fits, and the DMs are told once. A DM can mark a picture **permanent**, which exempts it, up to
@@ -4434,15 +4450,15 @@ through them. `dmbot_forget_person` has a test that every table it names exists 
 
 | Rule | What it covers | What happens |
 |---|---|---|
-| 1. The person's own requests and records | the website's action queues (name, setting, rule, report, restore, line, recap-style, house-file, picture, script, trait, upload-undo and hand-over answers, lore uploads, backups, recap requests, peeks, character-sheet and name answers; 0440, #4148), a move-account code (`move_codes`; its asks go by their own cascade), `member_directory` (the bot may add the name again if the person is still seen in the server), `npc_notes`, `question_notices`, `rule_set_editors`; the credits and hours totals have their own functions (0425, 0430) | **Deleted.** |
+| 1. The person's own requests and records | the website's action queues (name, setting, rule, report, restore, line, recap-style, house-file, picture, script, trait, upload-undo and hand-over answers, lore uploads, backups, recap requests, peeks, character-sheet and name answers; 0440, #4148; the DM's own PlotBot talk `plot_chat` and the website's delete note `web_delete_notices`, 0494, #4148), a move-account code (`move_codes`; its asks go by their own cascade), `member_directory` (the bot may add the name again if the person is still seen in the server), `npc_notes`, `question_notices`, `rule_set_editors`; the credits and hours totals have their own functions (0425, 0430) | **Deleted.** |
 | 1b. The campaign's own record of a confirmation | `shared_confirmations` (who confirmed the right to use a text, and when: the IP rule) | **Kept, ID set to 0** ("someone who has left"). |
 | 2. Protects the person | `improvement_opt_outs` | **Kept.** Deleting it would quietly turn their data back on if their Discord account were ever seen again. |
 | 2b. Anti-abuse and legal records, ids and times only | `try_it_used`, `trial_extensions`, `email_unsubscribed` (the unsubscribe list), `payment_events` (`sent_emails` is deleted by its own forget function, 0071) | **Kept** so a person who signs up again gets no second free trial and no repeated email (0064, 0065). A one-way keyed hash instead of the ID is a follow-up if the owner wants the ID gone from them too. |
 | 3. The campaign's record of what was said or decided | authorship (`created_by`, `dm_user_id`, `requested_by`, `imported_by`, `added_by`) of house rules, rule sets, homebrew, adventure text, recap style and must-haves, recap jobs and holds, speaker removals | **Record kept, ID set to 0** (built, 0432, for house rules, rule sets, versions, follows, editors' `added_by`, homebrew, adventure text, recap style and must-haves, recap jobs and holds, speaker removals, imports, upload rights, and the decider of a suggestion or name question). Shared rulesets keep the set, published by nobody. Other authorship columns are listed as `UNREVIEWED` in `tests/test_account_forget_catalog.py` until each is checked for a key that would collide at 0 (#4141). |
-| 4. Speakers and consent in a campaign's transcripts | transcripts, `memory_heard`, theatre lines, `transcript_respells` (the Undo log of a respelling), the said-as tables, import consent and plays, `channel_people`, transcript suggestions and waiting name questions | **No change until the owner decides.** Erasing a person from transcripts has its own path (`transcript_erasures`). |
+| 4. Speakers and consent in a campaign's transcripts | transcripts, `memory_heard`, theatre lines, `transcript_respells` (the Undo log of a respelling), the said-as tables, import consent and plays, `channel_people`, `map_notes` (a person's words put into a picture's description; they go with the person's own words, `TranscriptStore.delete_person`, not with the account), transcript suggestions and waiting name questions | **No change until the owner decides.** Erasing a person from transcripts has its own path (`transcript_erasures`). |
 | 5. Campaign ownership | `owner_campaigns` | Cleared by `dmbot_orphan_owned_campaigns` (a test checks a deleted account holds no slots). |
 
-`account_moves` (the record of a move to a new Discord account) is not yet decided and is listed as UNREVIEWED. A test (`tests/test_account_forget_catalog.py`) fails when a table gets a column that holds a person's Discord ID and no rule above covers it. Deleting a `lore_uploads` row also drops that upload's notice and Undo for the other DMs of the campaign, because the row is the one place they come from; the confirmation of the right to use the text stays in `shared_confirmations`.
+`account_moves` (the moved marker: a moved Discord ID is routed to its new one and the payment company's records are pointed at it) and `access_log` (the admin's own record of who was given free access) are decided (Supervisor, 2026-11-14, #4411, 0494). **`access_log`:** the row is kept with the Discord ID set to 0 (rule 3). **`account_moves`:** the person's rows (as the old or the new ID) are **deleted** once the payment update is done, when there is nothing to update, or when its retries give up (20 tries, which with the hour's back-off is more than half a day); a row whose update is still to do is marked and deleted by the update itself. The block on a second free trial does not need the marker: a move writes `try_it_used` for the old and the new ID with their keyed hashes (0460), and those stay (rule 2b). A test (`tests/test_account_forget_catalog.py`) fails when a table gets a column that holds a person's Discord ID and no rule above covers it. The same test fails for a text column that may hold a person's **display name** (`*_name`, `label`, `display_name`, `username`, `who` and the like, on a table that also has a person column, or named for a person anywhere) with no decision: deleted with the person's rows, left to the transcripts rule, or not a person's name, with its reason (#4417; the first catch was `campaign_handover_offers.from_name` and `to_name`, blanked by 0497). Deleting a `lore_uploads` row also drops that upload's notice and Undo for the other DMs of the campaign, because the row is the one place they come from; the confirmation of the right to use the text stays in `shared_confirmations`.
 
 
 **D&D Beyond character sheets (plan, 2026-10-08; phase 7 part A can start now).**
@@ -5041,7 +5057,9 @@ paid plans and are **off on the server** (`DMBOT_RECAPS`) until dev1 has checked
     narrated-recap allowance. Background music alone is a music bed the length the voice-over
     would have had, with the same mood sections.
   - **The music's style: described, never borrowed.**
-    - The music prompts never name a composer, a game, a film or a soundtrack, as now. The owner's
+    - The writer is told never to name a composer, a game, a film or a soundtrack in a music
+      prompt. That is an instruction only, not a check (owner, 2026-11-20, #4851): a draft is never
+      refused or retried for it, because many such names share ordinary descriptive words. The owner's
       taste (the instrumental style of classic fantasy MMO scores) is written as a house sound
       palette in plain musical terms, in `audio/music.py`'s style table and the writer's
       music-prompt rule: sweeping orchestral strings, warm horns, a wordless choir, Celtic harp and
@@ -5946,10 +5964,10 @@ Supervisor's details marked).**
      fails, nothing is removed and the offer opens again with a plain reason. As after loading a backup,
      the old server's channels (DM screen, voice, chat) don't carry over; the new owner picks them with
      `/dmbot start`. Rulesets the campaign follows keep being followed; a ruleset it published moves with
-     it and the new owner becomes its publisher. *(Supervisor, 2026-10-23, #2550:)* **for now** a campaign
-     that **shares** a rule set (`status = 'shared'`) can't move to another server: the hand-over page says
-     so before anyone accepts, and it can still be handed over on its own server. Moving a shared set with
-     its followers is #2551. **How the move is done (#2550):** the campaign's rows are moved, not copied: a
+     it and the new owner becomes its publisher. A campaign that **shares** a rule set moves too (#2551,
+     Supervisor 2026-11-25; until then it was refused, #2550): the set, its versions and share codes move
+     in the same update, its followers keep following and the code still works, the new owner becomes the
+     publisher, and the old publisher's editors are dropped (the new publisher names their own). **How the move is done (#2550):** the campaign's rows are moved, not copied: a
      single change of its `guild_id`, carried into every row by `ON UPDATE CASCADE` (CLAUDE.md, Code
      standards), with the busy checks (a session, a recap job or import at work) and the new owner's paid
      slot checked in the same step, so nothing can be lost or left behind.
@@ -6244,6 +6262,28 @@ dozen screens, and gets the same list, words and context in both places.
   instructions. Off by default (`DMBOT_AI_FEED` and the page's switch); whether paying customers' DMs get it is the
   owner's call before it goes on for them.
 
+**Places (#4173; owner's directions and Supervisor's rulings, 2026-11-11 to 11-13).**
+
+**How big a place is.** Every place has a level: plane, world, region, settlement, district, street, building or room (`place_levels.LEVELS`). DMbot reads it from the text ("the city of", "a tavern") and marks it as read; the DM's own word always wins. "Is in" is only kept when the inner place is smaller, so a tavern is never in a room.
+
+**Where the campaign is set.** One place can be the campaign's setting. It's chosen at setup, on the website or in Discord, and is read from the lore when nobody chose.
+
+**The "where the story is" chain.** As lore and sessions are read, each scene's place is noted in order. A place named with no parent gets an *assumed* parent from where the story was: stored, never asked, held back from the players, and marked "(assumed)" on the DM's card. A parent that is stated later replaces it. "That's right" makes it a stated parent.
+
+**Where people and things are.** A person or item has one current whereabouts. Moving ends the old place as history ("was in"), never deletes it. Being on a road or at sea closes the town level and below; arriving opens it again. A move into a bigger place that the smaller one turns out to be inside ("in the bakery", "in Waterdeep", then "the bakery is in Waterdeep") never counts as leaving.
+
+**Next to.** One kind, `next_to`, for places that touch: borders read both ways; "on the shore of" and "at the foot of" read one way. The same two places are never both "in" and "next to" each other: a reader that finds both asks the DM.
+
+**A place's form.** An area by default, or water (lake, bay, sea, river) or a route (a named road, a pass). Water and routes sit outside the size order. The DM can change the form in one tap.
+
+**Routes.** `route_to` joins two places by a stated way. The means come from a fixed list (road, river, sea, air, portal, the wild, or the text's own words); two means between two places are two routes. A means word alone makes no route, so both places must be named. A route can be known, *travelled* (a journey in a session, with its order; at most one leg per pair, means and session) or *planned* (never where anyone is; a dropped plan ends as history; the DM's own prep plans are held back). A named road is itself a place, and towns on it are "next to" it. A route can carry its stated length (hours, days or miles, "about" kept) and its condition (open, hard going, closed, gone), each with its history.
+
+**Maps (MapBot) write to the graph** under one rule of who wins: the DM's own word, then a map, then the text, then an assumption. A map never overrides the DM's link, and "not sure" writes nothing. "Apart" ends a "next to" only when both places are drawn and labelled on that map and the AI is sure. A correction ends the old link as wrong (rejected), never as history, because geography doesn't change. The DM gets one private note listing each change in plain words, and one Undo takes back the whole map's changes.
+
+**Players see** only what was said at the table, or what the DM showed them. Assumed parents and DM-prep plans stay hidden until then.
+
+**Later:** items inside other items (containers) wait until the above has been live and the owner has seen it.
+
 **License (decided 2026-10-03).** Public repository under PolyForm Strict 1.0.0.
 
 ## Open decisions
@@ -6330,7 +6370,9 @@ for no speakers, funds or stopped recording does not. The failing check's fixed 
   languages known come from the character sheet, with a story-only list beside the sheets for a
   character with none (`memory_story_languages`), never in the graph; a lore language for a
   character the campaign already had is a question for the DM, or for a player character with a
-  sheet one private line; SRD languages are never suggested as names (#4227). Cultures and lineages
+  sheet one private line; SRD languages are never suggested as names (#4227). A language the DM
+  takes away (the character's ✖, World notes' 🚫) stays the DM's no: no later read gives it again,
+  and only the DM's own word brings it back (Supervisor, 2026-11-14, #4362). Cultures and lineages
   are a per-campaign catalogue outside the graph; cultural influence, political control and
   population sit in MapBot's layer; biases toward places and lineages live in `memory_attitudes`.
 - **MapBot** (owner; `docs/design/mapbot_layers.md`, revision 2, binding): maps are kept as maps

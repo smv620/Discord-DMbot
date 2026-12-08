@@ -57,6 +57,7 @@ PREPARING_JOBS: tuple[tuple[str, str], ...] = (
     ("dmbot.bot", "DMBot._scan_import"),  # an imported session's name scan
     ("dmbot.bot", "DMBot._read_plan"),  # the read of the DM's adventure
     ("dmbot.ui.theatre_button", "make_for"),  # the script of an imported session (not a live one)
+    ("dmbot.bot", "DMBot._hear_images"),  # a map's careful read, when its note is kept (#4173 6b-1)
 )
 
 OwnerOf = Callable[[int, str], Awaitable[int | None]]
@@ -72,8 +73,13 @@ OwnerOf = Callable[[int, str], Awaitable[int | None]]
 CREDITS_PER_UNIT: dict[str, int] = {
     "lore": 40,  # per 1,000 words
     "adventure": 60,  # per 1,000 words (a careful read, so dearer than names)
-    "import": 4,  # per line of the imported session
+    # per line of the imported session: 4 for the reading, and 1 for the story-threads pass (#4522,
+    # Supervisor's ruling E: one call per 200 lines, well under a credit a line, so it stays high)
+    "import": 5,
     "script": 120,  # per script (one imported session)
+    # per picture read out of an uploaded PDF (#4003, Supervisor's ruling C): about 1 credit each on
+    # the fast tier (a 1568 px copy is ~3,300 tokens in), so 5 is high on purpose, like the rest
+    "picture": 5,
 }
 # The words the DM sees for what is counted, by job kind.
 UNIT_WORDS: dict[str, str] = {
@@ -84,6 +90,9 @@ UNIT_WORDS: dict[str, str] = {
 }
 # Below this the DM is not asked (a few credits is not worth a question).
 ESTIMATE_BAR = 20
+# A high guess at the words in an adventure file, from its characters: five a word, so the figure is
+# never below the charge (the website and Discord's card show the same sentence, #5316).
+ADVENTURE_CHARS_PER_WORD = 5
 # The monthly allowance, in credits, by plan id (`plans.PlanId`). HIGH ON PURPOSE until the owner
 # sets the numbers (#4005, "Owner, what this needs from you"): nothing is refused yet, and a
 # number that is too small would be a refusal.
@@ -133,7 +142,7 @@ def estimate(job_kind: str, units: float, *, allowance: int, used: int) -> Estim
 
 def lore_estimate(chars: int, *, allowance: int = 0, used: int = 0) -> Estimate:
     """What reading a lore text of `chars` characters will cost. It uses the model-priced figure the
-    lore card already worked out (`memory.background.estimate_cents`: the text goes in three times,
+    lore card already worked out (`memory.background.estimate_cents`: the text goes in four times,
     at the list prices, with a margin), rather than a per-word guess. It prices the read itself;
     the extra steps some options add (who a pronoun means, the AI's call on who knows it) are not
     in it, and the margin is what absorbs them. The charge is logged beside it so the two can be
@@ -146,16 +155,48 @@ def lore_estimate(chars: int, *, allowance: int = 0, used: int = 0) -> Estimate:
     return Estimate(credits, left, credits >= ESTIMATE_BAR, credits <= left)
 
 
-def estimate_words(job_kind: str, est: Estimate) -> str:
+def lore_and_pictures(chars: int, pictures: int, *, allowance: int = 0, used: int = 0) -> Estimate:
+    """A lore read and the reading of its document's `pictures` (#4003), together: the DM is asked
+    once, before either runs."""
+    lore = lore_estimate(chars, allowance=allowance, used=used)
+    seen = estimate("picture", float(max(0, pictures)), allowance=allowance, used=used)
+    total = lore.credits + seen.credits
+    return Estimate(total, lore.left, total >= ESTIMATE_BAR, total <= lore.left)
+
+
+def pictures_words(pictures: int, *, more: bool = False) -> str:
+    """What the card counts when a lore read also reads its pictures: "for the lore and its 12
+    pictures" (one picture is "its picture"); "and 30 of its pictures" when the file has `more`
+    past the limits (the ux-critic's: the card's note says how many are skipped)."""
+    if more:
+        return f"for the lore and {pictures:,} of its pictures"
+    return (
+        "for the lore and its picture"
+        if pictures == 1
+        else f"for the lore and its {pictures:,} pictures"
+    )
+
+
+def estimate_words(job_kind: str, est: Estimate, *, what: str | None = None) -> str:
     """The sentence on the card, plain words: "About 120 AI credits for the script. You have 9,800
     left this month." The second sentence waits until the owner has set the allowances. Counts
-    only. The caller skips the card when `est.ask` is False."""
-    what = UNIT_WORDS.get(job_kind, "")
+    only. The caller skips the card when `est.ask` is False. `what`: the caller's own words for
+    what is counted (a lore read with its pictures, `pictures_words`)."""
+    what = UNIT_WORDS.get(job_kind, "") if what is None else what
     unit = "credit" if est.credits == 1 else "credits"
     words = f"About {est.credits:,} AI {unit}{(' ' + what) if what else ''}."
     if ALLOWANCES_SET:
         words += f" You have {est.left:,} left this month."
     return words
+
+
+def adventure_estimate_words(characters: int) -> str:
+    """The card's sentence for reading an adventure file of `characters` characters: "About 12 AI
+    credits for the adventure.". The website's list and Discord's "Read it now?" both show it, from
+    this one function, so they can never disagree (#5316)."""
+    words = max(0, characters) // ADVENTURE_CHARS_PER_WORD
+    units = units_of("adventure", words=words)
+    return estimate_words("adventure", estimate("adventure", units, allowance=0, used=0))
 
 
 def of_micro(micro_usd: int) -> int:
@@ -228,6 +269,7 @@ class Charge:
 MAX_WAITING = 200
 _waiting: deque[Charge] = deque()
 lost = 0  # charges dropped for good since the bot started (a count, shown in the log)
+written_off = 0  # charges of a deleted campaign, written off at info since the bot started (#4542)
 
 
 def waiting() -> int:
@@ -286,11 +328,19 @@ _PERMANENT = (pg_errors.IntegrityError, pg_errors.DataError)  # a retry can neve
 async def _attempt(db: Database, charge: Charge) -> str:
     """Write one charge. Shielded, so a cancelled job does not lose it half way, and bounded, so a
     hung database costs one warning instead of stalling the answer. "ok", "retry" (the database or
-    the network: try again later) or "drop" (it can never be written: the campaign is gone or was
-    moved, a value is out of range). A write that timed out may still land; the id makes a second
-    write of it a no-op, and the flush stops at the first failure, so these do not pile up."""
+    the network: try again later), "gone" (its campaign was deleted: counted and logged at info)
+    or "drop" (it can never be written: a value is out of range). A write that timed out may
+    still land; the id makes a second write of it a no-op, and the flush stops at the first
+    failure, so these do not pile up."""
     try:
         await asyncio.wait_for(asyncio.shield(_write(db, charge)), WRITE_TIMEOUT_S)
+    except pg_errors.ForeignKeyViolation:
+        # The ledger's only foreign key is the campaign: it was deleted (a sample the run replaced,
+        # or a campaign its DM deleted) while its background work was still being charged, or it
+        # moved to another server (the key is on its server too). The AI call really ran, so the
+        # count says so, but a vanished campaign is not an error (#4542). The write is one
+        # transaction, so the owner's month total is not charged either.
+        return "gone"
     except _PERMANENT as exc:
         log.error("AI credits: a charge can never be written (%s)", type(exc).__name__)
         return "drop"
@@ -319,7 +369,7 @@ async def _flush(db: Database) -> None:
     same one. One that fails for a lasting reason is dropped and counted, so it cannot block the
     ones behind it; one that fails for the moment goes back to the front and stops the flush (the
     database is down: the next charge tries again)."""
-    global lost
+    global lost, written_off
     deadline = time.monotonic() + WRITE_TIMEOUT_S
     while _waiting and time.monotonic() < deadline:
         charge = _waiting.popleft()
@@ -331,6 +381,15 @@ async def _flush(db: Database) -> None:
         if outcome == "retry":
             _waiting.appendleft(charge)
             return
+        if outcome == "gone":
+            written_off += 1
+            log.info(
+                "AI credits: 1 charge of %d credits for a deleted campaign written off (deleted or "
+                "moved), %d since the start",
+                charge.credits,
+                written_off,
+            )
+            continue
         if outcome == "drop":
             lost += 1
             log.error(

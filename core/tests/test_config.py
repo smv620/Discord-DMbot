@@ -167,6 +167,20 @@ class PlanChecksSetting(unittest.TestCase):
         self.assertTrue(load_settings({**BASE, "DMBOT_RECAP_BY_RANK": "1"}).recap_by_rank_on)
         with self.assertRaisesRegex(ConfigError, "DMBOT_RECAP_BY_RANK must be 1"):
             load_settings({**BASE, "DMBOT_RECAP_BY_RANK": "maybe"})
+        self.assertFalse(load_settings(BASE).remembered_players_on)  # off unless asked (#4724)
+        self.assertTrue(
+            load_settings({**BASE, "DMBOT_REMEMBERED_PLAYERS": "1"}).remembered_players_on
+        )
+        with self.assertRaisesRegex(ConfigError, "DMBOT_REMEMBERED_PLAYERS must be 1"):
+            load_settings({**BASE, "DMBOT_REMEMBERED_PLAYERS": "maybe"})
+        self.assertFalse(load_settings(BASE).recap_colour_on)  # off unless asked (#4721)
+        self.assertTrue(load_settings({**BASE, "DMBOT_RECAP_COLOUR": "1"}).recap_colour_on)
+        with self.assertRaisesRegex(ConfigError, "DMBOT_RECAP_COLOUR must be 1"):
+            load_settings({**BASE, "DMBOT_RECAP_COLOUR": "maybe"})
+        self.assertFalse(load_settings(BASE).recap_reveals_on)  # off unless asked (#4737)
+        self.assertTrue(load_settings({**BASE, "DMBOT_RECAP_REVEALS": "1"}).recap_reveals_on)
+        with self.assertRaisesRegex(ConfigError, "DMBOT_RECAP_REVEALS must be 1"):
+            load_settings({**BASE, "DMBOT_RECAP_REVEALS": "maybe"})
         self.assertFalse(load_settings(BASE).story_family_only)
         self.assertTrue(load_settings({**BASE, "DMBOT_STORY_FAMILY_ONLY": "1"}).story_family_only)
         with self.assertRaisesRegex(ConfigError, "DMBOT_STORY_FAMILY_ONLY must be 1"):
@@ -174,11 +188,23 @@ class PlanChecksSetting(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "DMBOT_STORY_READINGS must be 1"):
             load_settings({**BASE, "DMBOT_STORY_READINGS": "maybe"})
 
+    def test_web_calendar_switch_is_off_by_default(self) -> None:
+        self.assertFalse(load_settings(BASE).web_calendar_on)
+        self.assertTrue(load_settings({**BASE, "DMBOT_WEB_CALENDAR": "on"}).web_calendar_on)
+        with self.assertRaisesRegex(ConfigError, "DMBOT_WEB_CALENDAR must be 1"):
+            load_settings({**BASE, "DMBOT_WEB_CALENDAR": "maybe"})
+
     def test_wizard_link_switch_is_off_by_default(self) -> None:
         self.assertFalse(load_settings(BASE).wizard_link_on)
         self.assertTrue(load_settings({**BASE, "DMBOT_WIZARD_LINK": "on"}).wizard_link_on)
         with self.assertRaisesRegex(ConfigError, "DMBOT_WIZARD_LINK must be 1"):
             load_settings({**BASE, "DMBOT_WIZARD_LINK": "maybe"})
+
+    def test_worker_switch_is_off_by_default_and_refuses_a_bad_word(self) -> None:
+        self.assertFalse(load_settings(BASE).worker_on)
+        self.assertTrue(load_settings({**BASE, "DMBOT_WORKER": "1"}).worker_on)
+        with self.assertRaises(ConfigError):
+            load_settings({**BASE, "DMBOT_WORKER": "maybe"})
 
     def test_theatre_switch_is_off_by_default(self) -> None:
         self.assertFalse(load_settings(BASE).theatre_on)
@@ -230,6 +256,24 @@ class PlanChecksSetting(unittest.TestCase):
         self.assertTrue(load_settings(on).story_reveals_precheck)
         with self.assertRaisesRegex(ConfigError, "DMBOT_STORY_REVEALS_PRECHECK must be 1"):
             load_settings({**BASE, "DMBOT_STORY_REVEALS_PRECHECK": "maybe"})
+
+    def test_session_story_threads_are_off_by_default(self) -> None:  # (#4522)
+        self.assertFalse(load_settings(BASE).story_threads_on)
+        self.assertTrue(load_settings({**BASE, "DMBOT_STORY_THREADS": "1"}).story_threads_on)
+        with self.assertRaisesRegex(ConfigError, "DMBOT_STORY_THREADS must be 1"):
+            load_settings({**BASE, "DMBOT_STORY_THREADS": "maybe"})
+
+    def test_map_answers_are_off_by_default(self) -> None:  # (#4670 4b)
+        self.assertFalse(load_settings(BASE).map_measure_on)
+        self.assertTrue(load_settings({**BASE, "DMBOT_MAP_MEASURE": "1"}).map_measure_on)
+        with self.assertRaisesRegex(ConfigError, "DMBOT_MAP_MEASURE must be 1"):
+            load_settings({**BASE, "DMBOT_MAP_MEASURE": "maybe"})
+
+    def test_map_layers_are_off_by_default(self) -> None:  # (#4259 8a)
+        self.assertFalse(load_settings(BASE).map_layers_on)
+        self.assertTrue(load_settings({**BASE, "DMBOT_MAP_LAYERS": "1"}).map_layers_on)
+        with self.assertRaisesRegex(ConfigError, "DMBOT_MAP_LAYERS must be 1"):
+            load_settings({**BASE, "DMBOT_MAP_LAYERS": "maybe"})
 
     def test_grading_contradictions_is_off_unless_asked(self) -> None:
         self.assertFalse(load_settings(BASE).story_contradictions_on)
@@ -336,3 +380,27 @@ class PlanChecksSetting(unittest.TestCase):
     def test_the_site_address_loses_its_trailing_slash(self) -> None:
         s = load_settings({**BASE, "WEB_SITE_URL": "https://dmbot.example/"})
         self.assertEqual(s.site_url, "https://dmbot.example")
+
+
+class ServerJobs(unittest.TestCase):
+    def test_two_unless_set_and_a_bad_value_is_refused(self) -> None:
+        """(#4551: lore reads at once on one server)"""
+        self.assertEqual(load_settings(BASE).server_jobs_at_once, 2)
+        self.assertEqual(
+            load_settings({**BASE, "DMBOT_SERVER_JOBS_AT_ONCE": "5"}).server_jobs_at_once, 5
+        )
+        for bad in ("0", "21", "x", "-1"):
+            with self.assertRaisesRegex(ConfigError, "DMBOT_SERVER_JOBS_AT_ONCE"):
+                load_settings({**BASE, "DMBOT_SERVER_JOBS_AT_ONCE": bad})
+
+
+class LoreReadsPerDay(unittest.TestCase):
+    def test_twenty_unless_set_and_outside_1_to_500_is_a_start_up_error(self) -> None:
+        """(#4582: the day's document reads a server, so the test server can raise it)"""
+        self.assertEqual(load_settings(BASE).lore_reads_per_day, 20)
+        self.assertEqual(
+            load_settings({**BASE, "DMBOT_LORE_READS_PER_DAY": "60"}).lore_reads_per_day, 60
+        )
+        for bad in ("0", "501", "x", "-3"):
+            with self.assertRaisesRegex(ConfigError, "DMBOT_LORE_READS_PER_DAY"):
+                load_settings({**BASE, "DMBOT_LORE_READS_PER_DAY": bad})

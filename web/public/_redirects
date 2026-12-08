@@ -5,6 +5,9 @@
 
 # The homebrew pages (#1525): one page for the list and a campaign; it reads which from the address.
 /account/homebrew/*  /account/homebrew  200
+
+# A campaign's Shared rules page (#5039): one page for the overview and a campaign; it reads which from the address.
+/account/sharing/*  /account/sharing  200
 # The house-rules pages (#1521): one page for the list and a campaign; it reads which from the address.
 /account/house-rules/*  /account/house-rules  200
 
@@ -32,6 +35,7 @@
 # one page for every NPC; it reads the campaign and the NPC from the address.
 /account/npc/*  /account/npc  200
 /account/pictures/*  /account/pictures  200
+/account/maps/*  /account/maps  200
 
 # A campaign's own page (#2416): one page for every campaign; it reads which from the address.
 /account/campaigns/*  /account/campaigns  200

@@ -12,20 +12,21 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import discord
 
 from dmbot.campaigns import Campaign
-from dmbot.memory import kin, link_edits
+from dmbot.memory import kin, link_edits, place_levels, route_length, route_words
+from dmbot.memory.backstory_keep import undo_batches
 from dmbot.memory.link_words import CONNECTION_WORDS, link_words, predicate_for, reads_both_ways
 from dmbot.memory.lookup import CampaignLookup
 from dmbot.memory.models import CONFIRMED, DM, KNOWS_HOWS, MemoryRuleError, Relation
 from dmbot.memory.store import MemoryStore
 from dmbot.memory.who_resolve import checked_line
 from dmbot.mentions import NO_PINGS
-from dmbot.ui import all_names, logic
+from dmbot.ui import all_names, logic, route_condition, visit_when
 from dmbot.ui.dmbot_commands import (
     VIEW_TIMEOUT_S,
     _answer_first,
@@ -47,11 +48,31 @@ from dmbot.ui.name_card import (
     show_card,
 )
 from dmbot.ui.names import _campaign_for, _md, _memory, changed, sees_secrets
-from dmbot.ui.who_knows import WhoKnowsMenu, called, player_characters, who_text
+from dmbot.ui.place_size import (
+    KEEP_LENGTH_BUTTON,
+    LENGTH_BUTTON,
+    NOTHING_CHANGED,
+    ONLY_DM_LENGTH,
+)
+from dmbot.ui.who_knows import (
+    ALREADY,
+    NO_LONGER_COMMON,
+    NOTHING_TO_UNDO,
+    UNDONE,
+    UNDONE_PARTLY,
+    WhoKnowsMenu,
+    called,
+    common_done,
+    knows_line,
+    pick_choices,
+    taken_back,
+    who_text,
+)
 
 log = logging.getLogger(__name__)
 
 WHO_BUTTON = "👁️ Who knows this?"
+CORRECT_BUTTON = "✍️ Correct it"  # (ui/connection_say.py)
 EDIT_BUTTON = "✏️ Edit a connection…"  # (the site's help names it: web/test/button-labels)
 ALL_VALUE = "dmbot:all-links"  # no connection's id looks like this
 ALL_LABEL = "🌐 All connections on the website…"
@@ -239,6 +260,7 @@ async def show_one(
         + "\n"
         + (checked_line(found.relation.decided or "") if found.secrets else "")  # DMs only
         + await why_line(found)  # DMs only: the DM's own text
+        + await _condition_line(interaction, found)
         + (
             (
                 "Change the words, say if they've met, hide it, or remove it."
@@ -250,6 +272,24 @@ async def show_one(
         ),
         view,
     )
+
+
+async def _condition_line(interaction: discord.Interaction, found: Found) -> str:
+    """A known road's condition (#4258), for the DM, on its own line; "" for anything else."""
+    r = found.relation
+    if r.predicate != route_words.ROUTE_TO or r.route_state or not found.secrets:
+        return ""
+    from dmbot.memory import gate
+    from dmbot.ui.continuity import _session_numbers
+
+    c = found.campaign
+    got = await found.memory.route_conditions(
+        c.guild_id, c.id, gate.Viewer.the_dm(), relation_ids=[r.id]
+    )
+    held = got.get(r.id)
+    numbers = await _session_numbers(interaction, c.id) if held and held.before else {}
+    line = route_condition.condition_line(held, numbers, dm=True)
+    return f"{line.lstrip()}\n" if line else ""
 
 
 # The DM's "Why?" (#3606), in the words Discord uses for the upload ("📜 Upload campaign lore") and
@@ -327,7 +367,23 @@ class OneConnection(_Menu):
                 )
             )
         self.add_item(_Button(self._remove, label="🗑 Remove", style=grey, row=1))
+        if found.secrets and subject is not None and other is not None:
+            # correct it by saying what is true in your own words (#2940, the DM's only)
+            self.add_item(_Button(self._correct, label=CORRECT_BUTTON, style=grey, row=1))
         self.add_item(_Button(self._back, label="Back", style=grey, row=2))
+        if r.predicate == route_words.ROUTE_TO and not r.route_state and found.secrets:
+            # a route's stated length, the DM's (#4255; the ux-critic's words): 🛣️ (📏 is Size)
+            self.length_words = r.length_words or ""
+            self.add_item(_Button(self._length, label=LENGTH_BUTTON, style=grey, row=3))
+            # and whether it is open (#4258): its own screen, as a route place's
+            self.add_item(_Button(self._condition, label=route_condition.BUTTON, style=grey, row=3))
+            if r.length_words is not None and r.length_from == place_levels.READ:
+                self.add_item(
+                    _Button(self._keep_length, label=KEEP_LENGTH_BUTTON, style=grey, row=3)
+                )
+        if found.secrets and subject is not None and visit_when.is_visit(r, subject.type):
+            # when a kept visit happened: the DM's word, then the order is put right (#5407)
+            self.add_item(_Button(self._when, label=visit_when.BUTTON, style=grey, row=3))
         if meets(found) and found.secrets:  # whether they've met: the DM's word (#3881)
             self.how = _Select(
                 self._how_picked,
@@ -356,6 +412,28 @@ class OneConnection(_Menu):
                 row=4,
             )
             self.add_item(self.direction)
+
+    async def _correct(self, interaction: discord.Interaction) -> None:
+        from dmbot.ui import connection_say  # (it builds on the name card)
+
+        found = await _find(interaction, self.campaign_id, self.entity_id, self.relation_id)
+        if found is None:
+            return
+        r = found.relation
+        await connection_say.open_form(
+            interaction, self.campaign_id, r.subject_id, r.object_id, self.entity_id,
+            replacing_id=r.id,
+        )  # fmt: skip
+
+    async def _when(self, interaction: discord.Interaction) -> None:
+        self.stop()
+        await visit_when.show(interaction, self.campaign_id, self.entity_id, self.relation_id)
+
+    async def _condition(self, interaction: discord.Interaction) -> None:
+        self.stop()
+        await route_condition.show(
+            interaction, self.campaign_id, entity_id=self.entity_id, relation_id=self.relation_id
+        )
 
     async def _changed(
         self, interaction: discord.Interaction, found: Found, note: str, *, undo: int | None = None
@@ -431,6 +509,8 @@ class OneConnection(_Menu):
             feeling=True,
             knows_how=stored.knows_how,
             route_state=stored.route_state,
+            # (an old sighting reads "was in", #4569; only a place tie can be one)
+            ended=stored.predicate == "located_in" and stored.to_session_at is not None,
         )
         return f"{subject.name if subject else '?'} {words} {other.name if other else '?'}"
 
@@ -506,28 +586,7 @@ class OneConnection(_Menu):
         if not found.secrets:  # checked on every press
             await _tell(interaction, SECRET_DENIED_PRESS)
             return
-        pcs = await player_characters(found.memory, found.campaign)
-        knowing = await found.memory.connection_knowers(
-            found.campaign.guild_id, found.campaign.id, [found.relation.id]
-        )
-        who = link_edits.who_knows_now(found.relation, knowing.get(found.relation.id, []))
-        names = dict(pcs)
-        view = WhoKnows(
-            self.campaign_id, self.entity_id, found.relation.id, pcs,
-            chosen=[c for c in knowing.get(found.relation.id, []) if c in names],
-            now=who,
-        )  # fmt: skip
-        await _replace(
-            interaction,
-            who_text(
-                _said(found),
-                who,
-                knowing.get(found.relation.id, []),
-                names,
-                has_characters=bool(names),
-            ),
-            view,
-        )
+        await _replace(interaction, *await _who_page(found, self.campaign_id, self.entity_id))
 
     async def _pin(self, interaction: discord.Interaction) -> None:
         await _answer_first(interaction, in_place=True)
@@ -553,6 +612,61 @@ class OneConnection(_Menu):
             if target
             else f"📌 Unpinned: {_said(found)}."
         )
+        await self._changed(interaction, found, note, undo=written.batch)
+
+    async def _length(self, interaction: discord.Interaction) -> None:
+        campaign = await _campaign_for(interaction, self.campaign_id)
+        if campaign is None:
+            return
+        if not sees_secrets(campaign, interaction.user.id):  # (before the form, not after typing)
+            await _tell(interaction, ONLY_DM_LENGTH)
+            return
+        await interaction.response.send_modal(
+            RouteLengthForm(self.length_words, lambda i, text: self._set_length(i, text))
+        )
+
+    async def _set_length(self, interaction: discord.Interaction, text: str) -> None:
+        """The DM's 🛣️ Length (#4255): their words as given, the amount read from them; an empty
+        box takes it off. Saving DMbot's read as it stands makes it the DM's too."""
+        await _answer_first(interaction, in_place=True)
+        found = await _find(interaction, self.campaign_id, self.entity_id, self.relation_id)
+        if found is None:
+            return
+        if not found.secrets:  # checked on every press
+            await _tell(interaction, ONLY_DM_LENGTH)
+            return
+        c = found.campaign
+        try:
+            written = await found.memory.set_route_length(
+                c.guild_id, c.id, found.relation.id, text, on="connection", source=DM
+            )
+        except MemoryRuleError as exc:
+            await _tell(interaction, f"Couldn't change that. {exc}")
+            return
+        if written.batch is None:
+            await _tell(interaction, NOTHING_CHANGED)
+            return
+        note = length_note(written.value, kept=False) + await map_line(interaction, found)
+        await self._changed(interaction, found, note, undo=written.batch)
+
+    async def _keep_length(self, interaction: discord.Interaction) -> None:
+        """✅ Length is right (#4255): DMbot's read of the length is the DM's from now on."""
+        await _answer_first(interaction, in_place=True)
+        found = await _find(interaction, self.campaign_id, self.entity_id, self.relation_id)
+        if found is None:
+            return
+        if not found.secrets:
+            await _tell(interaction, ONLY_DM_LENGTH)
+            return
+        c = found.campaign
+        try:
+            written = await found.memory.keep_route_length(
+                c.guild_id, c.id, found.relation.id, on="connection", source=DM
+            )
+        except MemoryRuleError as exc:
+            await _tell(interaction, str(exc))  # (the length changed meanwhile: plain words)
+            return
+        note = length_note(written.value, kept=True) + await map_line(interaction, found)
         await self._changed(interaction, found, note, undo=written.batch)
 
     async def _remove(self, interaction: discord.Interaction) -> None:
@@ -606,6 +720,74 @@ class ConfirmRemove(_Menu):
         await show_card(interaction, self.campaign_id, self.entity_id, replace=True)
 
 
+class RouteLengthForm(discord.ui.Modal, title="How far is it?"):
+    """A route's stated length in the DM's words (#4255): filled with the length it has, so the DM
+    edits it; an empty box takes it off. Shared by a route connection and a route place."""
+
+    words: discord.ui.TextInput[RouteLengthForm] = discord.ui.TextInput(
+        label="In your words (leave empty to take it off)",
+        placeholder="For example: two days by cart",
+        max_length=route_length.WORDS_MAX,
+        required=False,
+    )
+
+    def __init__(
+        self,
+        current: str,
+        done: Callable[[discord.Interaction, str], Awaitable[None]],
+    ) -> None:
+        super().__init__(timeout=VIEW_TIMEOUT_S)
+        self.words.default = current or None
+        self._done = done
+
+    async def on_error(  # type: ignore[override]  # a form's has no item (discord.py)
+        self, interaction: discord.Interaction, error: Exception
+    ) -> None:
+        await _failed(interaction, error)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        text = " ".join(str(self.words.value or "").split())
+        if text and not text.isprintable():
+            await _tell(interaction, "Type how far it is, like “two days by cart”.")
+            return
+        await self._done(interaction, text)
+
+
+async def map_line(interaction: discord.Interaction, found: Found) -> str:
+    """After the DM sets or keeps a road's length (#4670 4c; Supervisor's ruling; design §9): when
+    a kept map's straight line is far longer, one more line on the DM's private card, "On the
+    Ten-Towns map it's about 35 miles in a straight line.", with the Maps page's link. Only while
+    DMBOT_MAP_MEASURE is on; nothing is changed, and nothing is said within the limit. Never fatal:
+    a failure here leaves the saved length's own line as it was."""
+    from dmbot.maps import disagree, measure_words
+
+    settings = getattr(interaction.client, "settings", None)
+    store = getattr(interaction.client, "map_store", None)
+    if store is None or not getattr(settings, "map_measure_on", False):
+        return ""
+    c = found.campaign
+    try:
+        road = await store.road_off(c.guild_id, c.id, found.relation.id)
+    except Exception as exc:  # (never fatal: the length is saved either way)
+        log.warning("Road map check failed (%s)", type(exc).__name__)
+        return ""
+    if road is None:
+        return ""
+    line = measure_words.map_measures(disagree.amount(road.off), road.off.map.title)
+    site = str(getattr(settings, "site_url", "") or "")
+    link = f"\n{measure_words.LINK}: <{site}/account/maps>" if site else ""
+    return f"\n{_md(line)}{link}"
+
+
+def length_note(length: route_length.Length | None, *, kept: bool, undo: bool = True) -> str:
+    """What the DM is told after a length change (#4255; the ux-critic's words): "saved" for the
+    DM's own words, "kept" for ✅ Length is right on DMbot's read."""
+    after = f" {UNDO_NOTE}" if undo else ""
+    if length is None:
+        return f"🛣️ Length taken off.{after}"
+    return f"🛣️ Length {'kept' if kept else 'saved'}: **{_md(length.words)}**.{after}"
+
+
 class OtherWords(discord.ui.Modal, title="Other words"):
     words: discord.ui.TextInput[OtherWords] = discord.ui.TextInput(
         label="How are they connected?",
@@ -636,6 +818,43 @@ class OtherWords(discord.ui.Modal, title="Other words"):
         await self.page._new_words(interaction, predicate, detail)
 
 
+async def _who_page(
+    found: Found,
+    campaign_id: str,
+    entity_id: str,
+    *,
+    note: str = "",
+    undo: Sequence[int] = (),
+) -> tuple[str, WhoKnows]:
+    """The connection's "Who knows this?" page as it stands now: its words and its buttons,
+    read afresh (#2935; 🌍 Common knowledge, #4537), with `note` on top and ↩ Undo for `undo`."""
+    c, rel = found.campaign, found.relation
+    knowing = (await found.memory.connection_knowers(c.guild_id, c.id, [rel.id])).get(rel.id, [])
+    who = link_edits.who_knows_now(rel, knowing)
+    if who == link_edits.EVERYONE and rel.id in await found.memory.common_knowledge(
+        c.guild_id, c.id, "connection", [rel.id]
+    ):
+        who = link_edits.COMMON
+    party = await found.memory.party_and_others(c.guild_id, c.id)
+    pcs, notes = pick_choices(party)  # (the party first, then who left, then NPCs: #4537 §10)
+    names = dict(pcs)
+    view = WhoKnows(
+        campaign_id, entity_id, rel.id, pcs,
+        chosen=[x for x in knowing if x in names], now=who, undo=undo, notes=notes,
+    )  # fmt: skip
+    line = knows_line(
+        party, knowing, who=who, common=who == link_edits.COMMON
+    )  # (§7, worked out now)
+    text = (
+        line
+        + "\n"
+        + who_text(
+            _said(found), who, knowing, names, has_characters=bool(party.party or party.left)
+        )
+    )
+    return (f"{note}\n\n{text}" if note else text), view
+
+
 class WhoKnows(WhoKnowsMenu):
     """The connection's page (#2935). Each press checks the campaign, the DM and the connection
     again; the three keep the meaning of the old Hide and Show buttons."""
@@ -649,9 +868,42 @@ class WhoKnows(WhoKnowsMenu):
         *,
         chosen: Sequence[str] = (),
         now: str = "",
+        undo: Sequence[int] = (),
+        notes: Mapping[str, str] | None = None,
     ) -> None:
-        super().__init__(pcs, chosen=chosen, now=now)
+        super().__init__(pcs, chosen=chosen, now=now, undo=undo, notes=notes)
         self.campaign_id, self.entity_id, self.relation_id = campaign_id, entity_id, relation_id
+
+    async def _undo(self, interaction: discord.Interaction) -> None:
+        """↩ Undo of a 🌍 answer (#4537): every change it made, newest first."""
+        await _answer_first(interaction, in_place=True)
+        found = await _find(interaction, self.campaign_id, self.entity_id, self.relation_id)
+        if found is None:
+            return
+        if not found.secrets:  # checked on every press
+            await _tell(interaction, SECRET_DENIED_PRESS)
+            return
+        c = found.campaign
+        batches, self.undo = self.undo, []  # (a second press on this page undoes nothing more)
+        if not batches:
+            await _tell(interaction, NOTHING_TO_UNDO)
+            return
+        every = await undo_batches(found.memory, c.guild_id, c.id, batches)
+        changed(interaction, c)
+        self.stop()
+        await self._redraw(interaction, UNDONE if every else UNDONE_PARTLY)
+
+    async def _redraw(
+        self, interaction: discord.Interaction, note: str, undo: Sequence[int] = ()
+    ) -> None:
+        """This page again, read afresh, with `note` on top and ↩ Undo for `undo`."""
+        found = await _find(interaction, self.campaign_id, self.entity_id, self.relation_id)
+        if found is None:
+            return
+        await _replace(
+            interaction,
+            *await _who_page(found, self.campaign_id, self.entity_id, note=note, undo=undo),
+        )
 
     async def _back(self, interaction: discord.Interaction) -> None:
         await _answer_first(interaction, in_place=True)
@@ -675,13 +927,18 @@ class WhoKnows(WhoKnowsMenu):
         live = (await found.memory.connection_knowers(c.guild_id, c.id, [found.relation.id])).get(
             found.relation.id, []
         )
-        if who == link_edits.who_knows_now(found.relation, live) and (
+        now = link_edits.who_knows_now(found.relation, live)
+        was_common = found.relation.id in await found.memory.common_knowledge(
+            c.guild_id, c.id, "connection", [found.relation.id]
+        )
+        if now == link_edits.EVERYONE and was_common:
+            now = link_edits.COMMON
+        if who == now and (
             who != link_edits.SOME_CHARACTERS or sorted(self.picked) == sorted(live)
         ):
-            await _tell(
-                interaction, "Already like that. Nothing changed. Press Back to see the card."
-            )
+            await _tell(interaction, ALREADY)
             return
+        made: list[int] = []
         try:
             written = await link_edits.set_who_knows(
                 found.memory,
@@ -691,6 +948,7 @@ class WhoKnows(WhoKnowsMenu):
                 who,
                 self.picked,
                 players_only=True,  # (this menu lists player characters only: NPC knowers stay)
+                made=made,
             )
         except MemoryRuleError as exc:
             if str(exc) == link_edits.PICK_ONE:
@@ -701,6 +959,23 @@ class WhoKnows(WhoKnowsMenu):
                 )
             else:
                 await _tell(interaction, f"Couldn't change that. {exc}")
+            return
+        if not made:  # (another press got there first: nothing was written)
+            await _tell(interaction, ALREADY)
+            return
+        if who == link_edits.COMMON or was_common:
+            # (the page again, with what changed and one ↩ Undo for all of it, #4537: taking common
+            # knowledge back is two changes, which the card's one-change Undo can't reverse)
+            if who == link_edits.COMMON:
+                note = common_done(found.relation.secret or found.relation.unrevealed)
+            else:
+                mine = [self.names[x] for x in self.picked if x in self.names]
+                note = taken_back(who, mine, was_shown=now == link_edits.COMMON)
+                if now == link_edits.COMMON:  # (only when the page showed it as common)
+                    note = f"{NO_LONGER_COMMON} {note}"
+            changed(interaction, c)
+            self.stop()
+            await self._redraw(interaction, note, undo=made)
             return
         said = _said(found)
         undo: int | None = None
