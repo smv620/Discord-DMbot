@@ -55,15 +55,18 @@ class TheKeys(unittest.TestCase):
             {n["name"] for n in lore["nodes"]} | {n["name"] for n in session["nodes"]} == names
         )
 
-    def test_the_session_is_the_later_document_for_what_is_current(self) -> None:
+    def test_the_partys_visits_are_events_never_ranked(self) -> None:
+        """Supervisor's ruling on #4523: every visit is was_in, with no current, in every key; the
+        order of visits is DMbot's to work out (#4530), never the key's."""
         master = load("master_key.json")
-        party_places = {
-            p["b"]: p.get("current", True)
-            for p in master["pairs"]
-            if p["a"] == "The party" and p["relation"] == "last_seen_in"
-        }
-        self.assertEqual(party_places["The windbreak shelter"], True)
-        self.assertEqual(party_places["Targos"], False)
+        visits = [p for p in master["pairs"] if p["a"] == "The party" and p["relation"] == "was_in"]
+        self.assertEqual(
+            {p["b"] for p in visits}, {"Targos", "Bryn Shander", "The windbreak shelter"}
+        )
+        self.assertFalse(any("current" in p for p in visits))
+        for name in ("lore_key.json", "session_key.json", "master_key.json"):
+            pairs = load(name)["pairs"]
+            self.assertFalse([p["id"] for p in pairs if p["relation"] == "last_seen_in"], name)
 
 
 def backup(
@@ -222,6 +225,46 @@ class Scoring(unittest.TestCase):
         for detail in ("", "lives in", "was last seen in"):
             data = backup(self.entities(), [rel("2", "m", "located_in", "t", detail)])
             self.assertEqual(self.status(gkc.check(data, KEY))["m4"], gkc.WRONG, detail)
+
+    def visit_key(self, relation: str = "was_in", current: bool | None = None) -> dict[str, Any]:
+        """Valyra was in Aldmoor at some point: a visit (#4530), never which one is the latest."""
+        pair: dict[str, Any] = {
+            "id": "v1", "a": "Valyra", "relation": relation, "b": "Aldmoor", "tier": "stated",
+            "must_find": True, "in": ["lore"],
+        }  # fmt: skip
+        if current is not None:
+            pair["current"] = current
+        return {**KEY, "pairs": [pair]}
+
+    def visit_status(self, detail: str, ended: int | None = None, **key: Any) -> str:
+        data = backup(self.entities(), [rel("1", "v", "located_in", "a", detail, ended=ended)])
+        return self.status(gkc.check(data, self.visit_key(**key)))["v1"]
+
+    def test_an_older_visit_held_as_history_counts_as_found(self) -> None:
+        """Supervisor's ruling on #4523: since #4571 an older visit is stored as history ("was
+        in", ended); it is the same visit, so it is found."""
+        self.assertEqual(self.visit_status("was in", ended=200), gkc.FOUND)
+        self.assertEqual(self.visit_status("was in"), gkc.FOUND)
+
+    def test_the_latest_visit_counts_as_found_too(self) -> None:
+        self.assertEqual(self.visit_status("was last seen in"), gkc.FOUND)
+        self.assertEqual(self.visit_status(""), gkc.FOUND)  # (no word: a sighting, for a mover)
+
+    def test_current_means_nothing_on_a_visit_row(self) -> None:
+        for current in (True, False):
+            with self.subTest(current=current):
+                self.assertEqual(self.visit_status("was last seen in", current=current), gkc.FOUND)
+                self.assertEqual(self.visit_status("was in", ended=200, current=current), gkc.FOUND)
+
+    def test_a_key_from_before_the_ruling_reads_the_same(self) -> None:
+        for detail, ended in (("was last seen in", None), ("was in", 200)):
+            self.assertEqual(
+                self.visit_status(detail, ended=ended, relation="last_seen_in"), gkc.FOUND
+            )
+
+    def test_a_home_or_a_workplace_is_no_visit(self) -> None:
+        for detail in ("lives in", "works in", "lived in"):
+            self.assertEqual(self.visit_status(detail), gkc.WRONG, detail)
 
     def test_a_grandparent_is_not_a_parent(self) -> None:
         key = {

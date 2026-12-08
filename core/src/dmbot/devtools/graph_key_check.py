@@ -75,7 +75,8 @@ GROUPS: dict[str, str] = {
     "lived_in": "places",
     "works_in": "places",
     "comes_from": "places",
-    "last_seen_in": "places",
+    "was_in": "places",  # a visit (#4523's ruling, #4530)
+    "last_seen_in": "places",  # (a key from before the ruling: read as was_in)
     "kept_in": "places",
     "was_kept_in": "places",
 }
@@ -93,9 +94,14 @@ SAMPLE_CAMPAIGN = sample_name.OLD_NAME  # (numbered names pass `sample_name.is_s
 PLACE_SLOTS = {
     "lives_in": (place_words.LIVES, False), "lived_in": (place_words.LIVES, True),
     "works_in": (place_words.WORKS, False), "comes_from": (place_words.FROM, False),
-    "last_seen_in": (place_words.LAST_SEEN, False), "kept_in": (place_words.KEPT, False),
-    "was_kept_in": (place_words.KEPT, True),
+    "kept_in": (place_words.KEPT, False), "was_kept_in": (place_words.KEPT, True),
 }  # fmt: skip
+# A visit is an event (#4530; Supervisor's ruling on #4523, 2026-12-07): a key's `was_in` row says
+# someone was in a place at some point, never which visit is the latest, which DMbot works out from
+# the order and which depends on when it is asked. So it is found whether DMbot holds that visit as
+# the latest ("was last seen in") or as history ("was in", or ended), and a visit row's `current`
+# means nothing. `last_seen_in`, the word before the ruling, reads the same.
+VISITS = frozenset({"was_in", "last_seen_in"})
 
 # The stand-in the "who plays" step makes for a player (`store._placeholder_name`, #1559), and for
 # a player without Discord, "Player 3 (no Discord)" (#3690; dev1's unmatched list on #5055 showed
@@ -434,6 +440,10 @@ def _row_ok(
     elif rel == "in":
         ok = pred == "located_in" and forward and not place_words.way_of(detail)
         why = "wrong place word" if pred == "located_in" else ""
+    elif rel in VISITS and pred == "located_in" and forward:
+        # (the visit, never its rank: the latest or history alike; `current` is not read)
+        ok = any(_slot(detail, kinds.get(sid, ""))[0] == place_words.LAST_SEEN for sid in subjects)
+        why = "wrong place word"
     elif rel in PLACE_SLOTS and pred == "located_in" and forward:
         word, past = PLACE_SLOTS[rel]
         want_past = past or not current
@@ -444,7 +454,14 @@ def _row_ok(
             for sid in subjects
         )
         why = "wrong place word"
-    if ok and not current and rel not in PLACE_SLOTS and not ended and not _past_word(detail):
+    if (
+        ok
+        and not current
+        and rel not in PLACE_SLOTS
+        and rel not in VISITS
+        and not ended
+        and not _past_word(detail)
+    ):
         ok, why = False, "should be history"
     return ok, why
 

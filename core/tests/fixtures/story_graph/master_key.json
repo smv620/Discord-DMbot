@@ -1,6 +1,6 @@
 {
  "campaign": "test of the frostmaiden (sample)",
- "version": 6,
+ "version": 7,
  "sources": {
   "lore": "https://docs.google.com/document/d/1zbt7g3r6uFfiSYr3fl_gyaxARhwJPizauI0jmiEa2aw/edit?usp=sharing",
   "session": "https://docs.google.com/document/d/1BtHZ4O75886WHOoTq0FCPst2hdg7YLnsaCiI-kNsv-E/edit?usp=sharing"
@@ -9,7 +9,7 @@
  "how_to_read": {
   "described": "true = a thing the story describes but never names (the kennel, Garret's old sled); DMbot never makes a name from a description, so it is scored on its own line, found as an entry or on the met-but-not-named list by its said_as words, and is never a name miss (#5055 D)",
   "tier": "stated = the words are in the text; inferred = only implied (offered to the DM as a suggestion, never extracted; one exception, #4636 part 3: a place the text lists as one of a region's, 'in', sure, with no other parent, is kept by an upload's sure step, and the key's row for it is stated); needs_context = only readable with the lore or the recap (for example 'she' is Keegan); recap_only = only in the 'Previously' recap on line 1, so background and never this session's event; by_rule = made by a rule, not read",
-  "relation": "parent_of, grandparent_of, sibling, spouse, uncle_of, apprentice_of, mentor_of, owns, carries, knows (+ one of nine feeling words), member, leads, works_for, enemy_of, rival_of, held_captive_by, found, associate; place ties by word: lives_in, lived_in, works_in, comes_from, last_seen_in (a character, creature or group), kept_in, was_kept_in (an item); in (only a place inside a place); route (a road or way between two places, either way round, #4255)",
+  "relation": "parent_of, grandparent_of, sibling, spouse, uncle_of, apprentice_of, mentor_of, owns, carries, knows (+ one of nine feeling words), member, leads, works_for, enemy_of, rival_of, held_captive_by, found, associate; place ties by word: lives_in, lived_in, works_in, comes_from, was_in (a visit: a character, creature or group was there at some point, never which visit is the latest; current means nothing on it, #4523's ruling), kept_in, was_kept_in (an item); in (only a place inside a place); route (a road or way between two places, either way round, #4255)",
   "direction": "a to b: parent_of (a is the parent), owns (a owns b), leads (a leads b), member (a belongs to b), in (a place is inside place b); sibling, spouse and rival_of read the same both ways",
   "must_find": "false = a good find if present, not a miss if absent; an inferred tie that must be found is scored as an offered suggestion",
   "current": "false = history: it was true and is not now (the graph shows the most recent relationship, #3363)",
@@ -1242,31 +1242,12 @@
    "note": "Keeper of the Sparkwalker Spire under him"
   },
   {
-   "id": "m012",
-   "a": "Cerric Vanya'elen",
-   "relation": "leads",
-   "b": "Sparkwalker Spire",
-   "tier": "stated",
-   "must_find": true,
-   "in": [
-    "lore"
-   ],
-   "sources": [
-    {
-     "doc": "lore",
-     "id": "l012",
-     "line": 24
-    }
-   ],
-   "note": "Keeper of it (leads; works_in is also true and kept as optional, Supervisor 2026-11-04)"
-  },
-  {
    "id": "m013",
    "a": "Cerric Vanya'elen",
    "relation": "works_in",
    "b": "Sparkwalker Spire",
    "tier": "stated",
-   "must_find": false,
+   "must_find": true,
    "in": [
     "lore"
    ],
@@ -1277,7 +1258,7 @@
      "line": 24
     }
    ],
-   "note": "Keeper of it"
+   "note": "Keeper of it: a caretaker's title, a steward of Syllar's spire, never its leader (Supervisor 2026-12-07, #4523)"
   },
   {
    "id": "m014",
@@ -1488,7 +1469,7 @@
   {
    "id": "m025",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Neverwinter",
    "tier": "stated",
    "must_find": false,
@@ -1507,7 +1488,7 @@
   {
    "id": "m026",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Icewind Dale",
    "tier": "stated",
    "must_find": false,
@@ -1526,7 +1507,7 @@
   {
    "id": "m027",
    "a": "Danneth",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Easthaven",
    "tier": "inferred",
    "must_find": false,
@@ -2435,7 +2416,7 @@
   {
    "id": "m074",
    "a": "Sephek Kaltro",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Easthaven",
    "tier": "stated",
    "must_find": false,
@@ -3156,7 +3137,7 @@
   {
    "id": "m110",
    "a": "Ice troll",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Maer Dualdon",
    "tier": "stated",
    "must_find": false,
@@ -3200,7 +3181,7 @@
   {
    "id": "m112",
    "a": "Boy",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Three Flags Sailing",
    "tier": "stated",
    "must_find": false,
@@ -3311,7 +3292,7 @@
   {
    "id": "m117",
    "a": "Garret Velryn",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Kelvin's Cairn",
    "tier": "stated",
    "must_find": true,
@@ -3568,11 +3549,10 @@
   {
    "id": "m131",
    "a": "The party",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Targos",
    "tier": "stated",
    "must_find": false,
-   "current": false,
    "in": [
     "session"
    ],
@@ -3583,16 +3563,15 @@
      "line": 171
     }
    ],
-   "note": "'you're in Targos, right?' (about 2 PM): history by the end of the session"
+   "note": "'you're in Targos, right?' (about 2 PM)"
   },
   {
    "id": "m132",
    "a": "The party",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Bryn Shander",
    "tier": "stated",
    "must_find": false,
-   "current": false,
    "in": [
     "session"
    ],
@@ -3603,12 +3582,12 @@
      "line": 283
     }
    ],
-   "note": "they pass it around 3 PM: history by the end"
+   "note": "they pass it around 3 PM"
   },
   {
    "id": "m133",
    "a": "The party",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "The windbreak shelter",
    "tier": "stated",
    "must_find": true,
@@ -3622,7 +3601,7 @@
      "line": 412
     }
    ],
-   "note": "the most recent place: the graph shows this one"
+   "note": "where they shelter at the end"
   },
   {
    "id": "m134",
