@@ -52,6 +52,24 @@ describe("the buttons", () => {
     expect(calls(api, "answerWaiting")).toHaveLength(2);
   });
 
+  it("a refused companion keep says why, in the store's own sentence (#5350)", async () => {
+    const api = mockApi("table");
+    const answer = api.answerWaiting!.bind(api);
+    api.answerWaiting = async (ref, body) => {
+      if (body.kind === "claim" && body.id === "c1") {
+        const refused = new ApiError("companion");
+        refused.note = "Mira can't travel with Mira.";
+        throw refused;
+      }
+      return answer(ref, body);
+    };
+    render(<WebWaiting api={api} campaignRef="100.bulkc" />);
+    await screen.findByRole("heading", { name: w.heading });
+    fireEvent.click(screen.getByRole("button", { name: /All true/ }));
+    expect(await screen.findByText(new RegExp(w.companionRefused("Mira can't travel with Mira.").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), {}, slow)).toBeTruthy();
+    expect(await screen.findByText(new RegExp(b.markedTrue(1).replace(".", "\\.")), {}, slow)).toBeTruthy(); // (the rest still went in)
+  }, 20000);
+
   it("shows n of N while it runs", async () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: /All true/ }));
