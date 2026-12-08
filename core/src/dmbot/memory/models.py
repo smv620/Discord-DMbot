@@ -25,6 +25,13 @@ FIX, KEEP = "fix", "keep"  # correction actions
 
 # Where a fact came from. "dm" is the DM's own word; everything else needs confirming.
 BACKGROUND_SOURCE = "background"  # a suggestion read from the DM's own story (#2167)
+# What kind of upload a kept connection came from (#3742, `memory_link_sources.upload_kind`): the
+# DM's own lore or backstory (the 📜 read, confirmed as own writing), or unknown (a row from before,
+# or a reader that never said). The graph-improvement poster posts a lore quote only from the DM's
+# own writing, so anything else stays generic.
+UPLOAD_OWN_WRITING = "own_writing"
+UPLOAD_UNKNOWN = "unknown"
+UPLOAD_KINDS = frozenset({UPLOAD_OWN_WRITING, UPLOAD_UNKNOWN})
 PARTY_SOURCE = "party"  # the faction "The party", made by the rule that links the players (#3036)
 # A family link worked out from two stated ones (#2959, #2960): proposed for the DM, never stated
 WORKED_OUT_SOURCE = "worked_out"
@@ -106,6 +113,21 @@ DETAIL_MAX = 100
 LINE_REF_MAX = 100
 LIST_MAX = 50  # examples, mention IDs: the same cap on write and in backups
 DM = "dm"
+# When a fact happened (#5362, docs/design/fact_times.md): its words and the reader's, and the
+# `when_in` value, each at most this long (the columns' own checks), and who said it ("" none).
+WHEN_WORDS_MAX = 200
+WHEN_FROMS = ("", "said", "worked_out", "seen", DM)
+
+
+def when_fits(earliest: int | None, latest: int | None, learned: int | None) -> bool:
+    """Whether a fact's times hold together (#5362, fact_times.md rule 3), as the database's own
+    checks say: a span that doesn't end before it starts, and no part of it after it was learned.
+    The store checks it before a write (a twin gains a learned time only when it fits), so the
+    database's own error is never what a DM meets; slice 5's Change when refuses in plain words."""
+    if earliest is not None and latest is not None and earliest > latest:
+        return False
+    return learned is None or all(t is None or t <= learned for t in (earliest, latest))
+
 
 # What state facts say (docs/STORY_MEMORY.md, "State facts"): beings have a condition among
 # the first group, items and places among the second. The rules for changing one live in
@@ -146,6 +168,12 @@ _ID = re.compile(r"^[0-9a-f]{32}$")
 
 class MemoryRuleError(ValueError):
     """A write the memory rules refuse. The message is plain enough to show a DM."""
+
+
+class FoldJoinFailed(RuntimeError):
+    """`add_entity(fold=True)`'s join failed, so its one write made nothing (#5215 slice 3): the
+    caller makes the name again without the join, as an ordinary waiting name. Any other failure
+    is the write's own and is raised as it is."""
 
 
 class TooLateToUndo(MemoryRuleError):
@@ -400,6 +428,11 @@ class Entity:
     length_unit: str | None = None
     length_approx: bool = False
     length_from: str | None = None
+    # A description, not a name (#5173): a thing or a place the story singles out and keeps coming
+    # back to. None for a name; otherwise the words exactly as the story said them, without an
+    # article ("gemstone mine", "Easthaven ferry"), written into a sentence as "the gemstone mine"
+    # (`entity_words.in_sentence`). Back to None when the DM gives it a name.
+    described: str | None = None
 
     @property
     def setting_guessed(self) -> bool:
@@ -582,6 +615,23 @@ class Relation:
     length_unit: str | None = None
     length_approx: bool = False
     length_from: str | None = None
+    # A kept hand-over (#4170): how the item came to this holder (one of END_REASONS, "" for any
+    # other connection) and from whom (an entry id, ""): a tie of theirs kept after it is kept
+    # already ended (`backstory_keep.handed_away`). Only on an `owns` or `carries`.
+    hand_over: str = ""
+    hand_over_from: str = ""
+    # When it happened and when it was learned (#5362, docs/design/fact_times.md). Happened: the
+    # story's words, a span of game minutes only when code worked one out from the clock (never
+    # the AI's sum), who said it ("said", "worked_out", "seen", "dm", "" for none), and where it
+    # sits in a season or a moon (`timebot.named_times.NamedTime.to_json`, "" for none). Learned:
+    # the game minute when the table first heard it, None when not known (no clock running, no
+    # line, a split party with no group). Nothing happened after it was learned (rule 3).
+    when_words: str = ""
+    when_earliest: int | None = None
+    when_latest: int | None = None
+    when_from: str = ""
+    when_in: str = ""
+    learned_game_time: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -692,6 +742,8 @@ class Written[T]:
     # tell the DM; "" otherwise. (`confirm_kinds` counts both in `split_counts`.)
     split: str = ""
     split_counts: tuple[int, int] = (0, 0)
+    # The heard spellings a yes turned into "change to" rules (#5133 slice 3c-2b), for the reply.
+    rules: tuple[str, ...] = ()
 
 
 # Names one merge takes: the bot, the website and the database door agree (#2426).
@@ -700,7 +752,10 @@ MERGE_MANY_MAX = 50
 # ---- beliefs: who believes a connection, and how strongly (#2409; STORY_MEMORY section 9) ----
 
 TRUTH, PARTY, PC_VIEW, NPC_VIEW = "truth", "party", "pc", "npc"
-PERSPECTIVE_KINDS = (TRUTH, PARTY, PC_VIEW, NPC_VIEW)
+# Common knowledge (#4537, docs/design/party_knowledge.md §4): what any inhabitant would know. One
+# per campaign, with no entry of its own; a row it holds is known to every character, now or later.
+EVERYONE = "everyone"
+PERSPECTIVE_KINDS = (TRUTH, PARTY, PC_VIEW, NPC_VIEW, EVERYONE)
 THEORY, ACCUSATION, REVEALED_FACT = "theory", "accusation", "revealed_fact"
 FALSE_EVIDENCE, SECRET_PLOT = "false_evidence", "secret_plot"
 MAGICALLY_VERIFIED, EVASION_UNDER_MAGIC = "magically_verified", "evasion_under_magic"

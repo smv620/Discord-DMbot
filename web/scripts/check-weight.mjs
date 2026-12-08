@@ -27,9 +27,18 @@ import { checkBuild, table } from "./weight.mjs";
 // work in #4155 already moved its banner and button into lazy files), and a website feature's API methods must be named in
 // `NAMES_METHODS` in the first download (here `metList`, `answerMet`: about 22 bytes). Nothing else on the page grew; the list
 // itself is in a lazy file.
+// Raised on 2026-11-17 (#4559) to 187 KB: the Story Graph page's 🌍 Common knowledge button, its state line and refusal words (about
+// 0.3 KB) are in the first download; the page was 185.9 KB. Nothing else on the page changed, so nothing was trimmed.
+// Raised on 2026-11-19 (#4798) to 188 KB: the party record's API methods must be named in `NAMES_METHODS` in the first download
+// (about 1 KB with their types); the page was 187.1 KB after trimming, and the card itself is in a lazy file.
+// Raised on 2026-11-22 (#5038) to 190 KB: the campaign's name heading (about 0.7 KB, in CampaignNav, which the Story Graph page loads)
+// and the route length and road condition panels' API names, now all in the first download; the page was 189.2 KB. The panels
+// themselves are in lazy files. (#4970's guess marks, about 0.2 KB, are in that first download too: the 190 covers both.)
+// Raised on 2026-11-23 (#5166) to 192 KB: turning the Questions page's switches on stops the bundler dropping their cards' code,
+// so the recaps page (190.8 KB) and the web page (190.3 KB) grow by under 1 KB each. The cards themselves are in lazy files.
 export const budgets = {
   htmlKB: 52,
-  totalKB: 186,
+  totalKB: 192,
   onDemandKB: 45, // the most one chunk loaded on demand may weigh (#2690)
   imageKB: 150, // no picture bigger than this: resize or recompress it, don't drop it
 };

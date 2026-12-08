@@ -14,28 +14,47 @@ whatever happened, and a claimed row that stalled is picked up again.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from dmbot.db import Database
 from dmbot.memory import backstory_keep as keep
-from dmbot.memory import beliefs, evidence, link_edits, map_uploads, name_edits, placing, told
+from dmbot.memory import (
+    beliefs,
+    evidence,
+    link_edits,
+    map_facts,
+    map_uploads,
+    name_edits,
+    placing,
+    told,
+)
 from dmbot.memory import claims as claims_mod
+from dmbot.memory import lore_pdfs as lore_pdfs_mod
+from dmbot.memory import thread_clues as clues_mod
+from dmbot.memory import threads as thread_model
+from dmbot.memory import time_limits as tl
 from dmbot.memory import unnamed as unnamed_mod
-from dmbot.memory._changes import ALREADY_UNDONE, CLAIMS, Changes
+from dmbot.memory._changes import ALREADY_UNDONE, CLAIMS, MAP_PICTURE_GONE, Changes
 from dmbot.memory._changes import NOT_FOUND as STORE_NOT_FOUND
 from dmbot.memory.backstory_links import DONE, FULL, BackstoryLinks
 from dmbot.memory.claims import WAITING_NAME_REASON, ClaimStore
+from dmbot.memory.deed_proposals import GONE as DEED_PROPOSALS_GONE
 from dmbot.memory.link_words import predicate_for_either
 from dmbot.memory.lookup import CampaignLookup
+from dmbot.memory.map_fact_store import GONE as MAP_GONE
+from dmbot.memory.map_fact_store import ONLY_KNOWN_ROAD, ONLY_ROUTES
 from dmbot.memory.models import (
     CLAIM_CONFIRMED,
     CLAIM_PROPOSED,
     CLAIM_REJECTED,
     CONFIRMED,
+    DEED,
     DM,
     KNOWS_HOWS,
     LIVE,
@@ -46,14 +65,28 @@ from dmbot.memory.models import (
     PRONOUNCED,
     PROPOSED,
     REJECTED,
+    THREAD_TYPES,
+    Entity,
     MemoryRuleError,
     Relation,
     TooLateToUndo,
     lookup_key,
     name_key,
 )
-from dmbot.memory.store import INT64_MAX, PERSON, MemoryStore
+from dmbot.memory.party_record import ENDED
+from dmbot.memory.reveal_proposals import RevealProposals
+from dmbot.memory.store import (
+    INT64_MAX,
+    LENGTH_CHANGED,
+    PERSON,
+    ROUTE_GONE,
+    MemoryStore,
+    companion_code,
+)
 from dmbot.memory.store import NAMES_NOT_SHOWN as NAMES_NOT_SHOWN_WORDS
+from dmbot.rules import homebrew, rule_sets, set_sync
+from dmbot.rules.house import HouseRuleError
+from dmbot.rules.web_updates import RuleTools
 
 if TYPE_CHECKING:
     from dmbot.maps.store import MapStore
@@ -84,7 +117,8 @@ FEELING_TEXT = "feeling:"
 # migration).
 KNOWS_HOW_ACTION = "link-knows-how"
 # "Who knows this?" on a connection and on a secret other name (#2999): text `dm`, `everyone` or
-# `some <ids>` (web/who_knows.py); the door checks its shape and that the ids are this campaign's.
+# `common` (🌍, #4559) or `some <ids>` (web/who_knows.py); the door checks its shape and that the
+# ids are this campaign's.
 LINK_WHO, ALIAS_WHO = "link-who", "alias-who"
 # Which way a connection reads, the DM's choice (#4154): `text` "a-b" (from the pair's first name
 # by id, the edge's `a` on the page), "b-a", or "both"
@@ -93,9 +127,14 @@ RIGHT_ACTION = "link-right"  # ✅ That's right on a place's assumed parent (#43
 DIRECTIONS = ("a-b", "b-a", "both")
 BAD_TARGET = "bad_target"  # a merge, a secret or a removal the rules refuse
 NAMES_NOT_SHOWN = "names_not_shown"  # a connection to a name still held back (#3426)
+CANNOT_SHOW = "cannot_show"  # 🌍 Common knowledge asked for what the players are not shown (#4559)
 NAME_UNNAMED = "name_unnamed"  # ... or to a person the story never named (#3426)
 FAILED = "failed"  # anything unexpected; the action can be sent again
 GONE = "gone"  # a waiting question that is not waiting any more
+# a heads-up whose answer the rules refused: nothing changed and it is still waiting, as on the
+# card, which shows the rule's message and keeps the heads-up (#3695)
+REFUSED = "refused"
+NO_CLOCK = "no_clock"  # a time limit's date asked for with no game clock to count on (#4503)
 CHANGED = "changed"  # an Undo refused: something done since is in the way (#4156)
 TOO_LATE = "too_late"  # an Undo past the store's limit (#4156)
 LINK_UNDO = "link-undo"  # takes back the change batch of one of the DM's own connection edits
@@ -108,6 +147,7 @@ AMBIGUOUS = "ambiguous"  # ... and more than one entry has it: nothing is writte
 
 WAITING = (
     "claim-confirm",
+    "claim-some",  # 👥 Some know (#4680): kept held back, known by exactly the ticked characters
     "claim-reject",
     "claim-pick",  # "Which one?" for a claim kept because a name could be two entries (#3463)
     "claim-unpick",
@@ -116,6 +156,7 @@ WAITING = (
     # "Let players see it" (#4432): a keep that also lets the players see a connection it replaces
     # that was hidden (`keep_all(players="show")`, #4438). The plain `backstory-keep` never does.
     "backstory-keep-show",
+    "backstory-keep-some",  # 👥 Some know (#4680 part 2): held back, exactly the ticked know it
     "backstory-skip",
     "backstory-keep-all",
     "backstory-which-pick",
@@ -140,13 +181,72 @@ TOLD_ACTIONS = ("told-add", "told-remove")
 MATCH_ACTIONS = ("match-confirm", "match-undo")
 # A place's land, climate and ruler, and the switch for showing them to players (#4287): the text is
 # "<value> <shade>", or "<group id> <how>" for the ruler, or blank for "Not sure".
-MAP_ACTIONS = ("map-terrain", "map-climate", "map-control", "map-show")
+MAP_ACTIONS = (
+    "map-terrain", "map-climate", "map-control", "map-culture", "map-population", "map-show",
+)  # fmt: skip
 # World notes (#4285, slice 1c): ✅ on the lines the page showed (their ids, space-separated), 🚫 on
 # one line, or ↩ Undo of one of those (the text is its change number). Filed under no name.
-WORLD_ACTIONS = ("world-keep", "world-not", "world-undo")
+WORLD_ACTIONS = ("world-keep", "world-not", "world-undo", "world-bias")
+ROUTE_LENGTH_ACTIONS = ("route-length", "route-length-keep", "route-undo")  # (#4392)
+ROAD_CONDITION_ACTIONS = ("road-condition", "road-condition-keep", "road-condition-show")  # (#4451)
+THREAD_STATE_ACTIONS = ("thread-state", "thread-check")  # a thread's state (#3696 slice 2a)
+THREAD_INVOLVE_ACTION = "thread-involve"  # who is involved in a thread (#3696 slice 2b)
+THREAD_NEW_ACTIONS = ("thread-new", "thread-due", "thread-party")  # (#3696 slice 2c)
+THREAD_LINK_ACTIONS = ("thread-link", "thread-led-to")  # an event, what led to what (slice 2d)
+REVEALS_ACTIONS = ("reveals-ask", "reveals-keep", "reveals-not")  # what they learned (#3863)
+CONTINUITY_ACTIONS = ("continuity-ask", "continuity-answer")  # the heads-ups (#3695 half 1)
+# "Names that look alike" on the website (#5259): merge a group (filed under the kept name), say a
+# group is not the same, or take a merge back; the same calls as Discord's group screen.
+LOOKALIKE_APART = "lookalike-apart"
+LOOKALIKE_UNDO = "lookalike-undo"
+MORE_NAMES_ACTION = "names-more"  # 📝 More names: the scan's waiting names (#5081, #5055 B)
+LEAVE_ACTIONS = ("leave-yes", "leave-no")  # "Still in the party?" (#4895, party knowledge slice 6a)
+DEED_ACTIONS = ("deed-record", "deed-not", "deed-undo")  # deeds the party did (#3591)
+JOIN_ACTIONS = (  # the DM's join question (#4778) and "Let me choose" (#4799)
+    "join-everyone", "join-party", "join-undo", "join-choices", "join-choose",
+)  # fmt: skip
+PARTY_ACTIONS = (
+    "party-leave",
+    "party-back",
+    "party-undo",
+    "party-catch-up-choices",
+    "party-catch-up",
+)  # who is in the party (#4778)
+HEARD_ACTIONS = (
+    "heard-pick",
+    "heard-keep",
+    "heard-type",
+)  # "Did they mean…?" from the page (#4841 B)
+RULE_UPDATE_ACTIONS = (
+    "rules-update-pick",
+    "rules-update-undo",
+    "rules-update-undo-last",
+    "pack-update-undo-last",  # the Undo of a followed pack's taken update (#4841 packs)
+    "pack-update-pick",  # Pick changes on a followed pack, and its Undo (#4841 packs P3)
+    "pack-update-undo",
+)  # a followed set's pick (#4841)
 # The story threads DMbot found in an upload (#4457, quests slice 1): the same store calls as
 # Discord's 📜 card, so each keep is one change and one Undo.
 THREAD_ACTIONS = ("thread-keep", "thread-not", "thread-undo")
+LINES_WORD = re.compile(r"\+(-|[0-9]{1,2}(,[0-9]{1,2}){0,49})")  # (a keep's lines left on, #4501)
+# The changes to a kept thread's parts and branches (#4476, quests slice 2): the same store calls as
+# Discord's 🧵 "📋 Steps, rewards and more", each one change and one Undo.
+PART_ACTIONS = (
+    "part-add", "part-fix", "part-state", "part-show", "part-remove", "branch-move", "branch-not",
+    "part-undo", "part-date",
+)  # fmt: skip
+# A character's languages from the website (#4271, #4229 slice 1b): the same store calls as
+# Discord's 🗣️ Languages screen, each one change and one Undo.
+LANG_ACTIONS = ("lang-add", "lang-remove", "lang-check", "lang-undo")
+# The 🤫 Known or secret? answers from the website (#4598): the same store call as Discord's card
+# (`answer_secret_question`), a make is one change and one Undo.
+SECRET_ACTIONS = ("secret-keep", "secret-make", "secret-undo")
+# The "Progress to check" answers from the website (#4616): the same store calls as Discord's 🧵
+# card (`keep_thread_progress`, `turn_down`, `unturn`), a keep is one change and one Undo.
+PROGRESS_ACTIONS = ("progress-keep", "progress-none", "progress-undo")
+# A story thread's clues from the website (#4625): the same store calls as Discord's 🔎 Clues
+# screen (`tie_clue`, `set_clue_word`, `untie_clue`), each one change and one Undo.
+CLUE_ACTIONS = ("clue-add", "clue-word", "clue-off", "clue-undo")
 # The Maps page's presses (#4347): a DM's yes or no to using a map (`<map id> yes|no`), Show to
 # the table or Hide (`<map id> shown|hidden`), Remove (`<map id>`), a poster's Take it back
 # (`<map id>`), and ↩ Undo of one of those (the text is its change number). Filed under no name.
@@ -169,6 +269,17 @@ async def _map_fact(
     try:
         if a.action == "map-show":
             await memory.show_map_facts(guild_id, cid, entity_id, a.flag, source=DM)
+        elif a.action in ("map-culture", "map-population"):
+            # (#4412) `<lineage | culture id> <how>` or `other <how> <words>`; `-` is no how, and
+            # no text clears the layer (every lineage), as Discord's pickers do
+            first, _, rest = a.text.partition(" ")
+            how, words = rest, ""
+            if first == "other":
+                how, _, words = rest.partition(" ")
+            await memory.set_map_fact(
+                guild_id, cid, entity_id, a.action[4:], first or None,
+                how="" if how == "-" else how, words=words, source=DM,
+            )  # fmt: skip
         else:
             first, _, how = a.text.partition(" ")
             await memory.set_map_fact(
@@ -204,6 +315,9 @@ CLAIM_REFUSALS = {
     # (the page does not list a reading, so this is a stale press: the question is not there)
     claims_mod.A_READING: GONE,
 }
+# A keep the companion rule refused (#5165 part 3): the error is `companion_` and which rule, never
+# the sentence; the answer read sends the store's own words (`COMPANION_CODES`).
+COMPANION_ERROR = "companion_"
 ALIAS_KIND = "nickname"  # what the name card calls an other name the DM adds
 
 
@@ -307,7 +421,8 @@ class ActionStore:
         self, guild_id: int, campaign_id: str, upload_id: str
     ) -> dict[str, list[str]] | None:
         """The names a finished lore upload proposed, kind by kind (ids only), or None when there is
-        no such finished upload in this campaign (#3207)."""
+        no such finished upload in this campaign (#3207); or, given an import's id, the names its
+        finished sessions' scans proposed, together (#5276)."""
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
                 "SELECT found FROM lore_uploads WHERE guild_id = %s AND campaign_id = %s"
@@ -315,7 +430,23 @@ class ActionStore:
                 (guild_id, campaign_id, upload_id),
             )
             row = await cur.fetchone()
-        if row is None or not isinstance(row["found"], dict):
+            if row is None:  # not an upload: an import's id (#5276), its sessions' names together
+                cur = await conn.execute(
+                    "SELECT found FROM session_imports WHERE guild_id = %s AND campaign_id = %s"
+                    " AND import_id = %s AND state = 'done' ORDER BY imported_at, session_id",
+                    (guild_id, campaign_id, upload_id),
+                )
+                rows = await cur.fetchall()
+                if not rows:
+                    return None
+                merged: dict[str, list[str]] = {}
+                for each in rows:
+                    for k, v in (each["found"] or {}).items():
+                        if isinstance(v, list):
+                            known = merged.setdefault(str(k), [])
+                            known += [str(i) for i in v if str(i) not in known]
+                return merged
+        if not isinstance(row["found"], dict):
             return None
         return {str(k): [str(i) for i in v] for k, v in row["found"].items() if isinstance(v, list)}
 
@@ -412,12 +543,86 @@ class ActionStore:
     async def world_batch_made(
         self, guild_id: int, campaign_id: str, user_id: int, batch: int
     ) -> bool:
-        """Whether `batch` is the change this DM's own done World notes ✅ or 🚫 made from the
+        """Whether `batch` is the change this DM's own done World notes ✅, 🚫 or ✏️ made from the
         website (#4285), so the page's Undo can only take back what they did themselves."""
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
                 "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
-                " AND user_id = %s AND action IN ('world-keep', 'world-not')"
+                " AND user_id = %s AND action IN ('world-keep', 'world-not', 'world-bias')"
+                " AND state = 'done' AND %s = ANY (result_batches) LIMIT 1",
+                (guild_id, campaign_id, user_id, batch),
+            )
+            return await cur.fetchone() is not None
+
+    async def lookalike_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> bool:
+        """Whether `batch` is the change this DM's own done look-alike merge made from the website
+        (#5259), so the page's Undo can only take back what they did themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action = 'lookalike-merge'"
+                " AND state = 'done' AND %s = ANY (result_batches) LIMIT 1",
+                (guild_id, campaign_id, user_id, batch),
+            )
+            return await cur.fetchone() is not None
+
+    async def route_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> bool:
+        """Whether `batch` is the change this DM's own done route length action made from the
+        website (#4392), so the page's Undo can only take back what they did themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action IN ('route-length', 'route-length-keep',"
+                " 'road-condition', 'road-condition-keep', 'road-condition-show')"
+                " AND state = 'done' AND %s = ANY (result_batches) LIMIT 1",
+                (guild_id, campaign_id, user_id, batch),
+            )
+            return await cur.fetchone() is not None
+
+    async def party_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> tuple[str, str] | None:
+        """The action and text of this DM's own done `party-leave`, `party-back` or `party-catch-up`
+        that made `batch` (#4778, #4793), so the page's Undo can only take back what they did
+        themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT action, text FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action IN ('party-leave', 'party-back', 'party-catch-up')"
+                " AND state = 'done' AND %s = ANY (result_batches) LIMIT 1",
+                (guild_id, campaign_id, user_id, batch),
+            )
+            row = await cur.fetchone()
+        return None if row is None else (str(row["action"]), str(row["text"]))
+
+    async def deed_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> bool:
+        """Whether `batch` is the change this DM's own done `deed-record` made from the website
+        (#3591), so the page's Undo can only take back what they recorded themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action = 'deed-record'"
+                " AND state = 'done' AND %s = ANY (result_batches) LIMIT 1",
+                (guild_id, campaign_id, user_id, batch),
+            )
+            return await cur.fetchone() is not None
+
+    async def join_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> bool:
+        """Whether `batch` is the change this DM's own done "What the party knows" made from the
+        website (#4778), so the page's Undo can only take back what they did themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action IN ('join-party', 'join-choose', 'leave-yes',"
+                " 'reveals-keep')"
                 " AND state = 'done' AND %s = ANY (result_batches) LIMIT 1",
                 (guild_id, campaign_id, user_id, batch),
             )
@@ -434,6 +639,100 @@ class ActionStore:
                 " AND user_id = %s AND action = 'thread-keep'"
                 " AND state = 'done' AND %s = ANY (result_batches) LIMIT 1",
                 (guild_id, campaign_id, user_id, batch),
+            )
+            return await cur.fetchone() is not None
+
+    async def part_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> bool:
+        """Whether `batch` is the change this DM's own done part or branch action made from the
+        website (#4476), so the page's Undo can only take back what they did themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action = ANY(%s) AND state = 'done'"
+                " AND %s = ANY (result_batches) LIMIT 1",
+                (
+                    guild_id,
+                    campaign_id,
+                    user_id,
+                    [a for a in PART_ACTIONS if a != "part-undo"],
+                    batch,
+                ),
+            )
+            return await cur.fetchone() is not None
+
+    async def lang_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> bool:
+        """Whether `batch` is the change this DM's own done language action made from the website
+        (#4271), so the page's Undo can only take back what they did themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action = ANY(%s) AND state = 'done'"
+                " AND %s = ANY (result_batches) LIMIT 1",
+                (
+                    guild_id,
+                    campaign_id,
+                    user_id,
+                    [a for a in LANG_ACTIONS if a != "lang-undo"],
+                    batch,
+                ),
+            )
+            return await cur.fetchone() is not None
+
+    async def secret_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> bool:
+        """Whether `batch` is the change this DM's own done 🤫 answer made from the website
+        (#4598), so the page's Undo can only take back what they did themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action = ANY(%s) AND state = 'done'"
+                " AND %s = ANY (result_batches) LIMIT 1",
+                (
+                    guild_id,
+                    campaign_id,
+                    user_id,
+                    [a for a in SECRET_ACTIONS if a != "secret-undo"],
+                    batch,
+                ),
+            )
+            return await cur.fetchone() is not None
+
+    async def progress_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> bool:
+        """Whether `batch` is the change this DM's own done "Progress to check" keep made from the
+        website (#4616), so the page's Undo can only take back what they did themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action = 'progress-keep' AND state = 'done'"
+                " AND %s = ANY (result_batches) LIMIT 1",
+                (guild_id, campaign_id, user_id, batch),
+            )
+            return await cur.fetchone() is not None
+
+    async def clue_batch_made(
+        self, guild_id: int, campaign_id: str, user_id: int, batch: int
+    ) -> bool:
+        """Whether `batch` is the change this DM's own done clue action made from the website
+        (#4625), so the page's Undo can only take back what they did themselves."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
+                " AND user_id = %s AND action = ANY(%s) AND state = 'done'"
+                " AND %s = ANY (result_batches) LIMIT 1",
+                (
+                    guild_id,
+                    campaign_id,
+                    user_id,
+                    [a for a in CLUE_ACTIONS if a != "clue-undo"],
+                    batch,
+                ),
             )
             return await cur.fetchone() is not None
 
@@ -464,13 +763,14 @@ class ActionStore:
     async def claim_batch_made(
         self, guild_id: int, campaign_id: str, user_id: int, claim_id: str, batch: int
     ) -> bool:
-        """Whether `batch` is the change this DM's own done `claim-confirm` of this claim made,
-        so an Undo can only take back what they answered themselves from the website (#3645)."""
+        """Whether `batch` is the change this DM's own done `claim-confirm` (or `claim-some`) of
+        this claim made, so an Undo can only take back what they answered themselves from the
+        website (#3645)."""
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
                 "SELECT 1 FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
-                " AND user_id = %s AND action = 'claim-confirm' AND target_id = %s"
-                " AND state = 'done' AND result_other = %s",
+                " AND user_id = %s AND action IN ('claim-confirm', 'claim-some')"
+                " AND target_id = %s AND state = 'done' AND result_other = %s",
                 (guild_id, campaign_id, user_id, claim_id, str(batch)),
             )
             return await cur.fetchone() is not None
@@ -562,6 +862,17 @@ async def apply(
     maps: MapStore | None = None,
     uploads: MapUploads | None = None,
     reads: Callable[[int], Awaitable[bool]] | None = None,
+    game_now: GameNowFn | None = None,
+    lore_pdfs: lore_pdfs_mod.LorePdfs | None = None,
+    rules: RuleTools | None = None,
+    heard: HeardFn | None = None,
+    join_choices: JoinChoicesFn | None = None,
+    reveals_ask: RevealsAskFn | None = None,
+    reveals_drop: RevealsDropFn | None = None,
+    deeds: DeedAnswerFn | None = None,
+    continuity_ask: ContinuityAskFn | None = None,
+    continuity_answer: ContinuityAnswerFn | None = None,
+    more_names: MoreNamesFn | None = None,
 ) -> Outcome:
     """Do one action the way Discord's name card does. Nothing here logs the DM's words."""
     if action.action in MAPS_PAGE_ACTIONS:
@@ -569,6 +880,11 @@ async def apply(
     if action.user_id not in dm_user_ids:
         return _failed(NOT_ALLOWED)
     cid = action.campaign_id
+    if action.action == "lore-pdf-estimate":
+        # (#4762 step 2: count a staged lore PDF; the sender is a DM, checked above)
+        return await lore_pdfs_mod.estimate(
+            lore_pdfs, guild_id, cid, a=action, now=int(time.time())
+        )
     if action.action in CLOCK_ACTIONS:
         if clock is None:
             return _failed(FAILED)
@@ -587,10 +903,76 @@ async def apply(
         return await _confirm(memory, actions, guild_id, cid, action)
     if action.action in MATCH_ACTIONS:
         return await _match(memory, guild_id, cid, action)
+    if action.action in ROUTE_LENGTH_ACTIONS:
+        if actions is None and action.action == "route-undo":
+            return _failed(FAILED)
+        return await _route_length(memory, actions, guild_id, cid, action)
+    if action.action in ROAD_CONDITION_ACTIONS:
+        return await _road_condition(memory, guild_id, cid, action)
     if action.action in WORLD_ACTIONS:
         if actions is None and action.action == "world-undo":
             return _failed(FAILED)
         return await _world(memory, actions, guild_id, cid, action)
+    if action.action in PARTY_ACTIONS:
+        if actions is None:
+            return _failed(FAILED)
+        return await _party(memory, actions, guild_id, cid, action)
+    if action.action in HEARD_ACTIONS:
+        if heard is None:
+            return _failed(FAILED)
+        return await _heard(heard, guild_id, action)
+    if action.action in RULE_UPDATE_ACTIONS:
+        if rules is None:
+            return _failed(FAILED)
+        return await _rule_update(rules, guild_id, cid, action)
+    if action.action in JOIN_ACTIONS:
+        if actions is None:
+            return _failed(FAILED)
+        return await _join(memory, actions, guild_id, cid, action, join_choices)
+    if action.action in REVEALS_ACTIONS:
+        return await _reveals(memory, waiting, guild_id, cid, action, reveals_ask, reveals_drop)
+    if action.action in CONTINUITY_ACTIONS:
+        return await _continuity(guild_id, cid, action, continuity_ask, continuity_answer)
+    if action.action in (LOOKALIKE_APART, LOOKALIKE_UNDO):
+        if actions is None and action.action == LOOKALIKE_UNDO:
+            return _failed(FAILED)
+        return await _look_alikes(memory, actions, guild_id, cid, action)
+    if action.action == MORE_NAMES_ACTION:
+        return await _more_names(more_names, actions, guild_id, cid, action)
+    if action.action in LEAVE_ACTIONS:
+        return await _leave(memory, guild_id, cid, action)
+    if action.action in DEED_ACTIONS:
+        if actions is None and action.action == "deed-undo":
+            return _failed(FAILED)
+        return await _deed(memory, actions, deeds, guild_id, cid, action)
+    if action.action in THREAD_STATE_ACTIONS:
+        return await _thread_state(memory, guild_id, cid, action)
+    if action.action == THREAD_INVOLVE_ACTION:
+        return await _thread_involve(memory, guild_id, cid, action)
+    if action.action in THREAD_NEW_ACTIONS:
+        return await _thread_new(memory, guild_id, cid, action)
+    if action.action in THREAD_LINK_ACTIONS:
+        return await _thread_link(memory, guild_id, cid, action)
+    if action.action in PART_ACTIONS:
+        if actions is None and action.action == "part-undo":
+            return _failed(FAILED)
+        return await _parts(memory, actions, guild_id, cid, action, game_now)
+    if action.action in LANG_ACTIONS:
+        if actions is None and action.action == "lang-undo":
+            return _failed(FAILED)
+        return await _languages(memory, actions, guild_id, cid, action)
+    if action.action in SECRET_ACTIONS:
+        if actions is None and action.action == "secret-undo":
+            return _failed(FAILED)
+        return await _secrets(memory, actions, guild_id, cid, action)
+    if action.action in CLUE_ACTIONS:
+        if actions is None and action.action == "clue-undo":
+            return _failed(FAILED)
+        return await _clues(memory, actions, guild_id, cid, action)
+    if action.action in PROGRESS_ACTIONS:
+        if actions is None and action.action == "progress-undo":
+            return _failed(FAILED)
+        return await _progress(memory, actions, guild_id, cid, action)
     if action.action in THREAD_ACTIONS:
         if actions is None and action.action == "thread-undo":
             return _failed(FAILED)
@@ -819,11 +1201,33 @@ async def _spelling(
     return Outcome(result_id=entity_id) if a.action == "spelling-no" else _failed(GONE)
 
 
+def _is_cannot_show(exc: MemoryRuleError) -> bool:
+    """The refusal `link_edits.with_common` makes when 🌍 Common knowledge is asked for an item the
+    players are not shown (and the item can't be shown by this answer): "Show X to the players
+    first: common knowledge is something they see." The page tells the DM to show it first."""
+    reason = str(exc)
+    return reason.startswith("Show ") and reason.endswith("common knowledge is something they see.")
+
+
+SHOWN_WORD = "shown"  # (`<answer> shown <ids>`: the characters the page's list showed, #4968)
+
+
 def _who_of(text: str) -> tuple[str, list[str]]:
-    """The website's answer as the door let it through: `dm`, `everyone` or `some <ids>`. An
-    empty one is "" (the store refuses it as no answer)."""
+    """The website's answer as the door let it through: `dm`, `everyone`, `common` or
+    `some <ids>`. An empty one is "" (the store refuses it as no answer)."""
     words = text.split()
+    if SHOWN_WORD in words:  # (what the list showed is `_shown_of`'s, not part of the answer)
+        words = words[: words.index(SHOWN_WORD)]
     return (words[0], words[1:]) if words else ("", [])
+
+
+def _shown_of(text: str) -> list[str] | None:
+    """The characters the website's list showed, when the answer says so (`... shown <ids>`,
+    #4968), else None: an older page, which saves as before."""
+    words = text.split()
+    if SHOWN_WORD not in words:
+        return None
+    return words[words.index(SHOWN_WORD) + 1 :]
 
 
 async def _alias_who(
@@ -851,8 +1255,8 @@ async def _alias_who(
         await name_edits.set_who_knows(
             memory, guild_id, campaign_id, alias, who, characters, made=made
         )
-    except MemoryRuleError:
-        return _failed(BAD_TARGET)
+    except MemoryRuleError as exc:
+        return _failed(CANNOT_SHOW if _is_cannot_show(exc) else BAD_TARGET)
     return Outcome(result_id=entity_id, batches=tuple(made))
 
 
@@ -968,10 +1372,1259 @@ async def _world(
                 counts=f"kept:{written.value}",
                 batches=(written.batch,) if written.batch is not None else (),
             )
+        if a.action == "world-bias":
+            # ✏️ Change on a feeling: `bias:<row id> <step>`, kept at that step as the DM's own
+            line, _, step = a.text.partition(" ")
+            row_id = line.removeprefix("bias:")
+            changed = await memory.change_read_bias(guild_id, cid, row_id, step, source=DM)
+            return Outcome(batches=(changed.batch,) if changed.batch is not None else ())
         done = await memory.turn_down_world_note(guild_id, cid, a.text, source=DM)
     except MemoryRuleError:
         return _failed(GONE)
     return Outcome(batches=(done.batch,) if done.batch is not None else ())
+
+
+NOT_IN_PARTY = "not_in_party"  # a "Has left the party" for a character not in the party now
+CATCH_CHOICES_MAX = 4  # members one "Catch up" answer lists (`result_counts` is 200 characters)
+NOTHING_LEFT = "nothing_left"  # a "Catch up" for a member who already knows all the rest know here
+ALREADY_BACK = "already_back"  # a "Back in the party" (or an Undo of a leave) for one who is in it
+NOT_A_PC = "not_a_pc"  # a "Back in the party" for a character who is no player character now
+
+
+async def _party(
+    memory: MemoryStore, actions: ActionStore, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """The DM's changes to who is in the party, from the character's page (#4778): the store's own
+    `leave_party` and `back_in_party`, as Discord's card does, each one change with one Undo; the
+    character keeps everything they knew (§6). ↩ Undo takes back only a change this DM's own done
+    `party-leave` or `party-back` made, read again here (a made-up number must never reach `undo`);
+    an Undo of a leave over a character who is back in the party since is refused as Discord's is.
+    Coming back also leaves the question about the time away to the bot's own rounds (never during
+    play), which send it as they send a join's."""
+    if a.action == "party-undo":
+        if not (a.text.isascii() and a.text.isdigit()) or len(a.text) > 15:
+            return _failed(GONE)
+        batch = int(a.text)
+        made = await actions.party_batch_made(guild_id, cid, a.user_id, batch)
+        if made is None:
+            return _failed(GONE)
+        kind, text = made
+        if kind == "party-leave":
+            # (a retried Undo finds them already back: told so, and nothing changes)
+            entity = text.split(" ", 1)[0]
+            if any(s.open for s in await memory.party_spans(guild_id, cid, entity)):
+                return _failed(ALREADY_BACK)
+        try:
+            await memory.undo(guild_id, cid, batch)
+        except TooLateToUndo:
+            return _failed(TOO_LATE)
+        except MemoryRuleError as exc:
+            if str(exc) == ALREADY_UNDONE:
+                return Outcome()  # (taken back already: a retried Undo)
+            return _failed(GONE if str(exc) == STORE_NOT_FOUND else CHANGED)
+        return Outcome()
+    if a.action == "party-catch-up-choices":
+        # Who is missing what on this card, from the store's own rule (`knowers.tell_counts`): ids
+        # and counts only, `<member>=<how many>` in the party list's order; the page names them.
+        try:
+            choices = await memory.tell_choices(guild_id, cid, a.text)
+        except MemoryRuleError:
+            return _failed(GONE)
+        # (the answer's column holds 200 characters: four pairs of a 32-character id and a count
+        # always fit, with `;more=<k>` saying how many were left out, so the page can say so;
+        # whoever is left over shows once these are caught up and it is read again)
+        shown = choices[:CATCH_CHOICES_MAX]
+        pairs = ",".join(f"{m}={n}" for m, _name, n in shown)
+        return Outcome(counts=f"catch:{pairs};more={len(choices) - len(shown)}")
+    if a.action == "party-catch-up":
+        member, _, entry = a.text.partition(" ")
+        try:
+            told = await memory.tell_member(guild_id, cid, member, entry)
+        except MemoryRuleError:
+            return _failed(NOT_IN_PARTY)
+        if not told.value:
+            return _failed(NOTHING_LEFT)  # (another DM may have done it)
+        return Outcome(counts=f"told:{told.value}", batches=(told.batch,) if told.batch else ())
+    if a.action == "party-leave":
+        entity, _, why = a.text.partition(" ")
+        if why not in ENDED:
+            return _failed(GONE)
+        try:
+            done = await memory.leave_party(guild_id, cid, entity, why)
+        except MemoryRuleError:
+            return _failed(NOT_IN_PARTY)
+        return Outcome(batches=(done.batch,) if done.batch is not None else ())
+    try:
+        back = await memory.back_in_party(guild_id, cid, a.text)
+    except MemoryRuleError:
+        if any(s.open for s in await memory.party_spans(guild_id, cid, a.text)):
+            return _failed(ALREADY_BACK)
+        return _failed(NOT_A_PC)
+    _span, waiting = back.value  # (which question waits for the character, if any)
+    return Outcome(
+        counts=f"asked:{waiting or 'none'}", batches=(back.batch,) if back.batch is not None else ()
+    )
+
+
+# "Did they mean…?" answered from the page: the bot's own function (`DMBot.answer_waiting_coded`),
+# given the guild, the question's id, the pick ("keep" or an index) and the DM; what comes back has
+# `code`, `done` and `reason` (never a word of the DM's).
+HeardFn = Callable[[int, int, str, int, str | None], Awaitable[Any]]
+HEARD_OK = frozenset({"kept", "fixed", "fixed-new", "line-kept"})  # the answer was saved
+KEEP_PICK = "keep"  # `transcript.questions.KEEP`: the pick that keeps the words as heard
+TYPE_PICK = "type"  # `transcript.questions.TYPE`: the pick that comes with a typed name
+
+
+async def _heard(heard: HeardFn, guild_id: int, a: Action) -> Outcome:
+    """The DM's answer to one waiting "Did they mean…?" from the page (#4841 B1): the same
+    function as Discord's buttons, which checks the DM, the speaker's consent and the names again.
+    A saved answer is its code in the counts ("heard:fixed"); anything else is the code as the
+    error word (`only_dm`, `name_gone`, `expired`…), with a typed problem's reason in the counts.
+    Nothing here logs a word."""
+    question, _, index = a.text.partition(" ")
+    if not (question.isdigit() and len(question) <= 15):
+        return _failed(GONE)
+    typed: str | None = None
+    if a.action == "heard-keep":
+        pick = KEEP_PICK
+    elif a.action == "heard-type":
+        pick, typed = TYPE_PICK, index  # the typed name is checked by the bot, never here
+    elif index.isdigit() and len(index) == 1:
+        pick = index
+    else:
+        return _failed(GONE)
+    try:
+        got = await heard(guild_id, int(question), pick, a.user_id, typed)
+    except Exception:
+        # (`log.exception` writes the traceback, never the typed words: they are not in a message)
+        log.exception("A website answer to a waiting question failed")
+        return _failed(FAILED)
+    code = str(got.code)
+    if code in HEARD_OK:
+        return Outcome(counts=f"heard:{code}")
+    reason = str(got.reason) if code == "typed-problem" and got.reason else ""
+    return Outcome(error=code.replace("-", "_"), counts=f"reason:{reason}" if reason else "")
+
+
+NOTHING_LEFT_OUT = "nothing_left_out"  # a pick that keeps every change: the page never takes it
+TOO_MANY = "too_many"  # an update with more changes than the page can list to pick from
+NO_ROOM = "no_room"  # the pick would put the campaign over its house-rule limit (Discord says so)
+PICK_MAX = 50  # changes a pick can name (13 hex digits of the action's text)
+
+
+async def _rule_update(tools: RuleTools, guild_id: int, cid: str, a: Action) -> Outcome:
+    """The DM's Pick changes on a followed house-rules set, and its Undo, from the website (#4841
+    C2): the same store calls as Discord's `dm_screen/set_update.take` and `UndoView._undo`, so no
+    rule is copied. The pick is checked against the version the DM was shown (`changed` if a newer
+    one came). Leaving anything out ends the follow and the campaign keeps its own copy; keeping
+    everything is refused (`nothing_left_out`), since the page never takes an update itself:
+    DMbot takes it at a session's start. The Undo handle is a row of `web_rule_takes`, for this DM
+    only and only the newest, for a day."""
+    if a.action == "rules-update-undo":
+        return await _rule_undo(tools, guild_id, cid, a)
+    if a.action == "rules-update-undo-last":
+        return await _rule_undo_last(tools, guild_id, cid, a)
+    if a.action == "pack-update-undo-last":
+        return await _pack_undo_last(tools, guild_id, cid, a)
+    if a.action == "pack-update-undo":
+        return await _pack_undo(tools, guild_id, cid, a)
+    if a.action == "pack-update-pick":
+        return await _pack_pick(tools, guild_id, cid, a)
+    version_text, _, picks_text = a.text.partition(" ")
+    if not (version_text.isdigit() and re.fullmatch(r"[0-9a-f]{1,13}", picks_text)):
+        return _failed(GONE)
+    version, picks = int(version_text), int(picks_text, 16)
+    update = await tools.sets.pending_update(guild_id, cid)
+    if update is None:
+        return _failed(GONE)  # nothing newer waits, or the set is no longer followed
+    if update.offer.version != version:
+        return _failed(CHANGED)  # a newer version came after the one the DM looked at
+    items = len(update.changes) + len(update.def_changes)
+    if items > PICK_MAX:
+        return _failed(TOO_MANY)  # the page lists 50 and says so: pick the rest in Discord
+    if picks >> items:
+        return _failed(GONE)
+    rules_in = len(update.changes)
+    numbers = {c.number for i, c in enumerate(update.changes) if picks >> i & 1}
+    keys = {d.key for i, d in enumerate(update.def_changes) if picks >> (rules_in + i) & 1}
+    left = items - bin(picks).count("1")
+    if left == 0:
+        return _failed(NOTHING_LEFT_OUT)
+    try:
+        taken = await tools.sets.take_update(
+            guild_id, cid, a.user_id, numbers, expected_version=version, accepted_defs=keys
+        )
+    except rule_sets.RuleSetError as exc:
+        text = str(exc)
+        if text == rule_sets.CHANGED_AGAIN:
+            return _failed(CHANGED)
+        if text in (rule_sets.NOT_FOLLOWING, rule_sets.NOTHING_NEW, rule_sets.NO_SUCH_SET):
+            return _failed(GONE)
+        if text == rule_sets.NO_ROOM:
+            return _failed(NO_ROOM)
+        return _failed(FAILED)
+    except HouseRuleError:
+        return _failed(FAILED)
+    # (something is always left out, so the follow always ended: the kept relationships become
+    # the campaign's own, as in Discord's `take`)
+    def_batch: int | None = None
+    if taken.merged:
+        done = await set_sync.safely(set_sync.keep_as_own(tools.memory, guild_id, cid, taken))
+        def_batch = done.batch if done is not None else None
+    counts = f"picked:{items - left} left:{left}"
+    try:
+        saved = await tools.takes.save(guild_id, cid, a.user_id, taken, def_batch)
+    except Exception:  # the pick is done: say so, without an Undo, rather than an error
+        log.exception("A website pick's undo handle could not be saved")
+        return Outcome(counts=counts)
+    return Outcome(result_id=str(saved), counts=counts)
+
+
+async def _rule_undo_last(tools: RuleTools, guild_id: int, cid: str, a: Action) -> Outcome:
+    """↩️ Undo of the update DMbot already took (#4841 C3): Discord's note Undo, the same store call
+    (`undo_last_take`), which keeps the copy before in the follow's own row and works only while
+    the campaign is still on the version the page showed. The version sent is checked there, the
+    DM too. The answer says which version the campaign is back on."""
+    if not (a.text.isascii() and a.text.isdigit()) or len(a.text) > 9:
+        return _failed(GONE)
+    try:
+        follow = await tools.sets.undo_last_take(guild_id, cid, a.user_id, int(a.text))
+    except HouseRuleError:
+        return _failed(TOO_LATE)  # already undone, or a newer update was taken
+    await tools.settle(guild_id, cid)
+    return Outcome(counts=f"back:{follow.previous_version}")
+
+
+_PACK_UNDO = re.compile(r"([0-9a-f]{32}) ([0-9]{1,9})")
+
+
+async def _pack_undo_last(tools: RuleTools, guild_id: int, cid: str, a: Action) -> Outcome:
+    """↩️ Undo of the update DMbot already took on a followed pack (#4841 packs P2): Discord's note
+    Undo, the same store call (`undo_last_pack_take`), only while the campaign is still on the
+    version the page showed. A running session then reads the homebrew names again, as Discord's
+    does. The answer says which version it went back to."""
+    found = _PACK_UNDO.fullmatch(a.text)
+    if found is None or tools.packs is None:
+        return _failed(GONE if found is None else FAILED)
+    try:
+        follow = await tools.packs.undo_last_pack_take(
+            guild_id, cid, a.user_id, found[1], int(found[2])
+        )
+    except HouseRuleError:
+        return _failed(TOO_LATE)  # already undone, or a newer update was taken
+    if tools.packs_changed is not None:
+        tools.packs_changed(guild_id, cid)
+    return Outcome(counts=f"back:{follow.previous_version}")
+
+
+_PACK_PICK = re.compile(r"([0-9a-f]{32}) ([0-9]{1,9}) ([0-9a-f]{1,13})")
+
+
+async def _pack_pick(tools: RuleTools, guild_id: int, cid: str, a: Action) -> Outcome:
+    """The DM's Pick changes on a followed pack, from the website (#4841 packs P3): the same store
+    call as Discord's `dm_screen/pack_update.take`. The pick is checked against the version the DM
+    was shown (`changed` if a newer one came). Leaving anything out ends the follow and copies the
+    pack into the campaign's own homebrew (entries the campaign already has stay its own, counted
+    as `skipped`); keeping everything is refused, since the page never takes an update itself. The
+    undo handle is a row of `web_rule_takes` of kind 'pack', for this DM only, for a day."""
+    found = _PACK_PICK.fullmatch(a.text)
+    if found is None:
+        return _failed(GONE)
+    if tools.packs is None:
+        return _failed(FAILED)
+    set_id, version, picks = found[1], int(found[2]), int(found[3], 16)
+    update = await tools.packs.pending_pack_update(guild_id, cid, set_id)
+    if update is None:
+        return _failed(GONE)  # nothing newer waits, or the pack is no longer followed
+    if update.offer.version != version:
+        return _failed(CHANGED)  # a newer version came after the one the DM looked at
+    items = len(update.changes)
+    if items > PICK_MAX:
+        return _failed(TOO_MANY)  # the page lists 50 and says so: pick the rest in Discord
+    if picks >> items:
+        return _failed(GONE)
+    keys = {c.key for i, c in enumerate(update.changes) if picks >> i & 1}
+    left = items - len(keys)
+    if left == 0:
+        return _failed(NOTHING_LEFT_OUT)
+    try:
+        taken = await tools.packs.take_pack_update(
+            guild_id, cid, a.user_id, set_id, keys, expected_version=version
+        )
+    except rule_sets.RuleSetError as exc:
+        text = str(exc)
+        if text == rule_sets.CHANGED_AGAIN:
+            return _failed(CHANGED)
+        if text in (rule_sets.NOT_FOLLOWING, rule_sets.NOTHING_NEW, rule_sets.NO_SUCH_SET):
+            return _failed(GONE)
+        if text == homebrew.FULL:  # the copy would pass the campaign's homebrew limit
+            return _failed(NO_ROOM)
+        return _failed(FAILED)
+    except HouseRuleError:
+        return _failed(FAILED)
+    if tools.packs_changed is not None:
+        tools.packs_changed(guild_id, cid)
+    counts = f"picked:{items - left} left:{left} skipped:{taken.skipped}"
+    try:
+        saved = await tools.takes.save_pack(guild_id, cid, a.user_id, taken)
+    except Exception:  # the pick is done: say so, without an Undo, rather than an error
+        log.exception("A website pack pick's undo handle could not be saved")
+        return Outcome(counts=counts)
+    return Outcome(result_id=str(saved), counts=counts)
+
+
+async def _pack_undo(tools: RuleTools, guild_id: int, cid: str, a: Action) -> Outcome:
+    """↩️ Undo of a pack pick: this DM's own, the newest handle for that pack, within the day; else
+    Discord's too-late words on the page."""
+    if not (a.text.isascii() and a.text.isdigit()) or len(a.text) > 15:
+        return _failed(GONE)
+    if tools.packs is None:
+        return _failed(FAILED)
+    take_id = int(a.text)
+    saved = await tools.takes.get_pack(guild_id, cid, take_id)
+    if saved is None or saved.user_id != a.user_id:
+        return _failed(GONE)  # (none, or another DM's pick)
+    if (
+        not tools.takes.fresh_pack(saved)
+        or await tools.takes.newest_pack_id(guild_id, cid, saved.taken.before.set_id) != take_id
+    ):
+        return _failed(TOO_LATE)
+    try:
+        kept = await tools.packs.undo_pack_take(guild_id, cid, a.user_id, saved.taken)
+    except HouseRuleError:
+        # (deliberately one word for the page: the campaign follows the pack again, is at its pack
+        # limit, or the pack is gone; the card then reads again and shows what is true)
+        return _failed(TOO_LATE)
+    if tools.packs_changed is not None:
+        tools.packs_changed(guild_id, cid)
+    await tools.takes.delete(guild_id, cid, take_id)
+    return Outcome(counts=f"undone:{kept}")
+
+
+async def _rule_undo(tools: RuleTools, guild_id: int, cid: str, a: Action) -> Outcome:
+    """↩️ Undo of a pick: this DM's own, the newest, within the day; else Discord's too-late
+    words on the page."""
+    if not (a.text.isascii() and a.text.isdigit()) or len(a.text) > 15:
+        return _failed(GONE)
+    take_id = int(a.text)
+    saved = await tools.takes.get(guild_id, cid, take_id)
+    if saved is None or saved.user_id != a.user_id:
+        return _failed(GONE)  # (none, or another DM's pick)
+    if not tools.takes.fresh(saved) or await tools.takes.newest_id(guild_id, cid) != take_id:
+        return _failed(TOO_LATE)
+    try:
+        kept = await tools.sets.undo_take(guild_id, cid, a.user_id, saved.taken)
+    except HouseRuleError:
+        return _failed(TOO_LATE)  # the campaign follows something else now, or the set is gone
+    if saved.taken.merged and saved.def_batch is not None:
+        # the relationships go back as the set's before the follow is reconciled (as Discord's)
+        await set_sync.safely(tools.memory.undo(guild_id, cid, saved.def_batch))
+    await tools.settle(guild_id, cid)
+    await tools.takes.delete(guild_id, cid, take_id)
+    return Outcome(counts=f"undone:{kept}")
+
+
+# "Let me choose" (#4799): the bot's own function, which works the choices out and keeps them for
+# the DM's page (given the guild, the campaign, the question's group and the DM).
+# It answers whether there was anything to choose (False: the question is gone or has no one left).
+JoinChoicesFn = Callable[[int, str, str, int], Awaitable[bool]]
+# (#3863) work out the waiting reveals in words for one DM and keep them for the page: (server,
+# campaign, DM) -> how many; and take an answered proposal out of every DM's kept set.
+RevealsAskFn = Callable[[int, str, int], Awaitable[int]]
+RevealsDropFn = Callable[[int, str, str], Awaitable[None]]
+# (#3695 half 1) work out the campaign's continuity heads-ups and keep their pointers for the page:
+# (server, campaign, DM) -> how many; and answer one as the card's button does: (server, campaign,
+# claim id, "c" or "n") -> APPLIED, GONE (not waiting any more, or someone who said it stopped) or
+# REFUSED (a rule refused it; still waiting).
+ContinuityAskFn = Callable[[int, str, int], Awaitable[int]]
+# 📝 More names (#5081): (server, campaign, progress(done, of)) -> (names made, names still
+# waiting): the bot's `add_more_names`, which Discord's button calls too.
+MoreNamesFn = Callable[
+    [int, str, Callable[[int, int], Awaitable[None]] | None], Awaitable[tuple[int, int]]
+]
+ContinuityAnswerFn = Callable[[int, str, str, str], Awaitable[str]]
+APPLIED = "applied"
+CHOSE_MAX = 10  # characters named in one pick's answer (the answer is 200 characters at most)
+
+
+async def _leave(memory: MemoryStore, guild_id: int, cid: str, a: Action) -> Outcome:
+    """The DM's answer to "Still in the party?" for one character, from the page (#4895): the same
+    store calls as Discord's buttons. `leave-yes` ("Left the party") is the card's own call, one
+    change whose number goes back for the page's Undo (`join-undo`, which takes back only a change
+    this DM's own done `leave-yes` made; the Undo asks the question again); `leave-no` ("Still in
+    the party") writes nothing but the answer. A question another DM already answered is `gone`."""
+    if not re.fullmatch(r"[0-9a-f]{32}", a.text):
+        return _failed(GONE)
+    try:
+        if a.action == "leave-no":
+            await memory.staying_answer_stays(guild_id, cid, a.text)
+            return Outcome()
+        done = await memory.staying_answer_left(guild_id, cid, a.text)
+    except (
+        MemoryRuleError
+    ):  # (AlreadyAnswered is one, and so is a character no longer in the party:
+        return _failed(GONE)  # `gone` for both, as Discord answers both with "already answered")
+    return _changed(done.batch)
+
+
+# A deed answered from the page (#3591): the bot's own function (`deed_card.apply_answer`, the one
+# place Discord's Record and Not this buttons go through), given the guild, the campaign, the
+# deed's id and whether to record it. It returns (words, change batch), which the page never gets:
+# only a short code and the batch. It raises `MemoryRuleError` (`deed_proposals.GONE` when the deed
+# is no longer waiting).
+DeedAnswerFn = Callable[[int, str, str, bool], Awaitable[tuple[str, int | None]]]
+# The store said no to a record (a name in the deed DMbot does not know yet, or another of its
+# rules): one neutral code, since the store's own words quote the deed and the page never gets them.
+DEED_REFUSED = "refused"
+
+
+async def _deed(
+    memory: MemoryStore,
+    actions: ActionStore | None,
+    answer: DeedAnswerFn | None,
+    guild_id: int,
+    cid: str,
+    a: Action,
+) -> Outcome:
+    """The DM's answer to one deed from the page (#3591), the same function as Discord's card
+    (consent is asked again inside it). A recorded deed is `deed:recorded` with its change for the
+    page's Undo, a turned-down one `deed:not`; one already answered, or whose speaker stopped being
+    recorded, is `gone`; a name DMbot does not know (or any other rule of the store) is
+    `refused`, a code only, never the store's words (they quote the deed). `deed-undo` takes
+    back only a change this DM's own done `deed-record` made, read again here (a made-up number
+    must never reach `undo`), as the card's own Undo does (`source` DM); past the store's limit it
+    is `too_late`. Nothing here logs a word of the deed."""
+    if a.action == "deed-undo":
+        if actions is None or not (a.text.isascii() and a.text.isdigit()) or len(a.text) > 15:
+            return _failed(GONE)
+        batch = int(a.text)
+        if not await actions.deed_batch_made(guild_id, cid, a.user_id, batch):
+            return _failed(GONE)
+        try:
+            await memory.undo(guild_id, cid, batch, source=DM)
+        except TooLateToUndo:
+            return _failed(TOO_LATE)
+        except MemoryRuleError as exc:
+            if str(exc) == ALREADY_UNDONE:
+                return Outcome()  # (taken back already: a retried Undo)
+            return _failed(GONE if str(exc) == STORE_NOT_FOUND else CHANGED)
+        return Outcome()
+    if answer is None:
+        return _failed(FAILED)
+    if not re.fullmatch(r"[0-9a-f]{32}", a.text):
+        return _failed(GONE)
+    record = a.action == "deed-record"
+    try:
+        _words, batch_made = await answer(guild_id, cid, a.text, record)
+    except MemoryRuleError as exc:
+        return _failed(GONE if str(exc) == DEED_PROPOSALS_GONE else DEED_REFUSED)
+    except Exception:
+        log.exception("A website answer to a deed failed")  # (the traceback, never the deed)
+        return _failed(FAILED)
+    if not record:
+        return Outcome(counts="deed:not")
+    return Outcome(counts="deed:recorded", batches=(batch_made,) if batch_made is not None else ())
+
+
+async def _thread_state(memory: MemoryStore, guild_id: int, cid: str, a: Action) -> Outcome:
+    """A plot thread's state from the page (#3696 slice 2a), the same store calls as the 🧵 card's
+    buttons: `thread-state` (`<thread id> <state>`) is `set_condition`, and the state it is already
+    in counts as checked, as on the card; `thread-check` is "Checked, still going" (`check_thread`).
+    Each is one change and, as on the card, has no Undo. Only a confirmed thread, quest, mystery,
+    hook, goal or promise of this campaign: `set_condition` also moves a character's or an item's
+    state, so what the id names is read again here (a made-up id must never reach it). One that is
+    gone, merged away or not a thread is `gone`; `check_thread` refuses a thread that is not live
+    (`gone` too: the page's list was out of date)."""
+    thread_id, _, state = a.text.partition(" ")
+    # (the queue door's shape check already limits `state` to the five words; a word that is odd
+    # anyway is refused by `set_condition` and answered `gone` below)
+    entity = await memory.entity(guild_id, cid, thread_id)
+    if (
+        entity is None
+        or entity.type not in THREAD_TYPES
+        or entity.status != CONFIRMED
+        or entity.merged_into is not None
+    ):
+        return _failed(GONE)
+    try:
+        if a.action == "thread-check":
+            await memory.check_thread(guild_id, cid, thread_id, source=DM)
+            return Outcome()
+        moved = await memory.set_condition(guild_id, cid, thread_id, state, source=DM)
+        if moved.value[0] is None and state in thread_model.LIVE_STATES:
+            # The state it is already in: the DM means "still", so it counts as checked.
+            await memory.check_thread(guild_id, cid, thread_id, source=DM)
+    except MemoryRuleError:
+        return _failed(GONE)
+    return Outcome()
+
+
+async def _thread_involve(memory: MemoryStore, guild_id: int, cid: str, a: Action) -> Outcome:
+    """The card's "👥 Add who's involved" from the page (#3696 slice 2b): its own store call,
+    `involve`. The text is `<thread id> <who's id>[ <their part>]` (the door limits the shape
+    and the part to 60 characters; an empty part is kept, as the card's "optional" box says,
+    #4937, #4940). As the card's name search does, only a
+    confirmed character, group, place, item or other entry that is not a person card, a deed or a
+    thread and is not the thread itself can be added, and the thread must be a confirmed, un-merged
+    thread of this campaign: anything else is `gone`. One change, no Undo, as on the card."""
+    thread_id, _, rest = a.text.partition(" ")
+    who_id, _, role = rest.partition(" ")
+    thread = await memory.entity(guild_id, cid, thread_id)
+    who = await memory.entity(guild_id, cid, who_id)
+    if (
+        thread is None
+        or thread.type not in THREAD_TYPES
+        or thread.status != CONFIRMED
+        or thread.merged_into is not None
+        or who is None
+        or who.id == thread.id
+        or who.status != CONFIRMED
+        or who.merged_into is not None
+        or who.type in (*THREAD_TYPES, "person", DEED)
+    ):
+        return _failed(GONE)
+    try:
+        await memory.involve(guild_id, cid, thread.id, who.id, role, source=DM)
+    except MemoryRuleError:
+        return _failed(GONE)
+    return Outcome()
+
+
+async def _thread_new(memory: MemoryStore, guild_id: int, cid: str, a: Action) -> Outcome:
+    """A new thread or promise, a promise's due note, and who made a promise or who it was made to,
+    from the page (#3696 slice 2c): the 🧵 card's own store calls (`new_thread`, `set_due`,
+    `promise_party`), one change each and, as on the card, no Undo. `thread-new` is
+    `<kind> <state> <name>` and answers with the new thread's id (so the page can follow with a due
+    note for a promise, as the card's form does in two calls); `thread-due` is
+    `<promise id>[ <note>]` (empty clears it); `thread-party` is `<promise id> by|to <who's id>`.
+    The door limits the shapes. The thread or promise must be a confirmed, un-merged entry of this
+    campaign (`gone` otherwise); the store itself refuses what is not a promise, a kind that is not
+    a thread kind and a `who` of the wrong kind, answered `gone` for an entry that went and
+    `failed` for a rule the DM broke (a name too long or already taken)."""
+    if a.action == "thread-new":
+        kind, state, name = a.text.split(" ", 2)
+        try:
+            made = await memory.new_thread(guild_id, cid, name, kind, state, source=DM)
+        except MemoryRuleError:
+            return _failed(FAILED)
+        return Outcome(result_id=made.value.id)
+    thread_id, _, rest = a.text.partition(" ")
+    thread = await memory.entity(guild_id, cid, thread_id)
+    if (
+        thread is None
+        or thread.type != thread_model.PROMISE
+        or thread.status != CONFIRMED
+        or thread.merged_into is not None
+    ):
+        return _failed(GONE)
+    try:
+        if a.action == "thread-due":
+            await memory.set_due(guild_id, cid, thread.id, rest, source=DM)
+        else:
+            side, _, who_id = rest.partition(" ")
+            who = await memory.entity(guild_id, cid, who_id)
+            if who is None or who.status != CONFIRMED or who.merged_into is not None:
+                return _failed(GONE)
+            await memory.promise_party(guild_id, cid, thread.id, who.id, to=side == "to", source=DM)
+    except MemoryRuleError:
+        return _failed(FAILED)
+    return Outcome()
+
+
+async def _thread_link(memory: MemoryStore, guild_id: int, cid: str, a: Action) -> Outcome:
+    """The card's "📌 Link an event" and "Led to…" from the page (#3696 slice 2d), through the same
+    store calls (`link_event`, `led_to`), so the thread rules and the DM check stay the card's
+    (GraphEngineer: the link is the Story Graph's own connection, but the website does not use its
+    generic edit). `thread-link` is `<thread id> moved|ended <event id>` or `<thread id>
+    moved|ended new <event name>`: an event typed by name is made with its link in one write, hidden
+    from the players like any name the DM adds by hand (#2404), as the card does (`link_new_event`,
+    #4950, so a failed link leaves no event behind); `thread-led-to` is
+    `<from id> <to id>` and the store refuses a link to itself, a loop and the wrong kinds
+    (`failed`, nothing written). One change each, no Undo, as on the card. An entry that is
+    gone, merged away or not confirmed is `gone`."""
+
+    async def usable(entry_id: str, kinds: tuple[str, ...]) -> Entity | None:
+        entry = await memory.entity(guild_id, cid, entry_id)
+        ok = entry is not None and entry.status == CONFIRMED and entry.merged_into is None
+        return entry if ok and entry is not None and entry.type in kinds else None
+
+    first, _, rest = a.text.partition(" ")
+    try:
+        if a.action == "thread-led-to":
+            # (the store checks the kinds; a thread, event or clue leads to a thread or an event)
+            source_entry = await memory.entity(guild_id, cid, first)
+            target_entry = await memory.entity(guild_id, cid, rest)
+            for entry in (source_entry, target_entry):
+                if entry is None or entry.status != CONFIRMED or entry.merged_into is not None:
+                    return _failed(GONE)
+            await memory.led_to(guild_id, cid, first, rest, source=DM)
+            return Outcome()
+        thread = await usable(first, THREAD_TYPES)
+        how, _, which = rest.partition(" ")
+        if thread is None:
+            return _failed(GONE)
+        if which.startswith("new "):
+            # (the page searches the names first and offers "new" only when nothing matches, as the
+            # card's `link_by_name` does) The event and its link are ONE write, one change, so a
+            # link that fails leaves no event behind (#4950, `link_new_event`).
+            done = await memory.link_new_event(
+                guild_id, cid, thread.id, which[4:], ends_it=how == "ended", source=DM
+            )
+            event_id = done.value.subject_id
+        else:
+            found = await usable(which, ("event",))
+            if found is None:
+                return _failed(GONE)
+            event_id = found.id
+            done = await memory.link_event(
+                guild_id, cid, thread.id, event_id, ends_it=how == "ended", source=DM
+            )
+    except MemoryRuleError:
+        return _failed(FAILED)
+    return Outcome(result_id=event_id, batches=(done.batch,) if done.batch else ())
+
+
+async def _reveals(
+    memory: MemoryStore,
+    waiting: Waiting | None,
+    guild_id: int,
+    cid: str,
+    a: Action,
+    ask: RevealsAskFn | None,
+    drop: RevealsDropFn | None,
+) -> Outcome:
+    """What the characters learned, from the page (#3863 step 2), the same store calls as the
+    🧠 card (`RevealProposals.keep` / `dismiss`, with the consent re-check inside). `reveals-ask`
+    works the words out (no AI call: the gate and the names, read now) and keeps them for this DM's
+    page, replacing the earlier set, so asking again adds nothing twice; the answer is `n:<how
+    many>`. Keep gives the change for the page's Undo (`join-undo`); a keep that changed nothing
+    (they already knew it) is `nothing_left`, not a failure; a proposal gone, or whose statement or
+    speaker is gone, is `gone`. Either answer takes it out of the kept set at once. The queue is
+    worked one action at a time, so an ask never lands between a press and its `drop`. A press may
+    name any proposal of this campaign (the DM may answer one the page has not shown): the store
+    scopes it to the campaign and the DM."""
+    if a.action == "reveals-ask":
+        if ask is None:
+            return _failed(FAILED)
+        try:
+            return Outcome(counts=f"n:{await ask(guild_id, cid, a.user_id)}")
+        except Exception as exc:  # (the type only: a database error can quote the row's words)
+            log.warning("The waiting reveals could not be worked out (%s)", type(exc).__name__)
+            return _failed(FAILED)
+    if waiting is None:
+        return _failed(FAILED)
+    proposals = RevealProposals(memory)
+    batch: int | None = None
+    try:
+        if a.action == "reveals-keep":
+            batch = await proposals.keep(
+                guild_id, cid, a.text, opted_in=await waiting.opted_in(), source=DM
+            )
+        else:
+            await proposals.dismiss(guild_id, cid, a.text, source=DM)
+    except MemoryRuleError:
+        if drop is not None:
+            await drop(guild_id, cid, a.text)
+        return _failed(GONE)
+    if drop is not None:
+        await drop(guild_id, cid, a.text)
+    if a.action == "reveals-keep" and batch is None:
+        return _failed(NOTHING_LEFT)
+    return Outcome(batches=(batch,) if batch is not None else ())
+
+
+async def _more_names(
+    more: MoreNamesFn | None, actions: ActionStore | None, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """📝 More names from the page (#5081): the bot's own `add_more_names`, the call Discord's
+    button makes, so both make the same names to check. The sender is a DM of the campaign (checked
+    above). The answer is `made:<N> left:<M>`, counts only; the page's wait shows how far it has got
+    (`progress`, never needed for the work, so a failure to write it is let go). A failure leaves
+    every name waiting (`add_more_names` puts back what it had not made)."""
+    if more is None:
+        return _failed(FAILED)
+
+    async def moved(done: int, total: int) -> None:
+        if actions is not None:
+            with contextlib.suppress(Exception):
+                await actions.progress(guild_id, a, done, total)
+
+    try:
+        made, left = await more(guild_id, cid, moved)
+    except Exception as exc:  # (the type only: the names are the campaign's words)
+        log.warning("More names from the page failed (%s)", type(exc).__name__)
+        return _failed(FAILED)
+    return Outcome(counts=f"made:{made} left:{left}")
+
+
+async def _continuity(
+    guild_id: int,
+    cid: str,
+    a: Action,
+    ask: ContinuityAskFn | None,
+    answer: ContinuityAnswerFn | None,
+) -> Outcome:
+    """The continuity heads-ups from the page (#3695 half 1), through the bot's own check and the
+    card's own answer (`ContinuityStore.check` / `answer`, consent read at that moment). The sender
+    is a DM of the campaign (checked above; the ask checks again). `continuity-ask` works the list
+    out (no AI call) and keeps its pointers for the page, replacing the earlier set; the answer is
+    `n:<how many>`. `continuity-answer` is "<claim id> c" (the story changed) or "<claim id> n" (it
+    wasn't real), and only for a claim the last ask listed (the card answers only its own lines); a
+    claim no longer listed or waiting (answered in Discord, say) is `gone`, and one whose answer a
+    rule refused stays waiting and is `refused`, as on the card. There is no Undo,
+    as on the card: "the story changed" is one change in the change log, which the fact's own Undo
+    can take back. "Ignore" never reaches the queue: it writes nothing, on Discord too."""
+    if a.action == "continuity-ask":
+        if ask is None:
+            return _failed(FAILED)
+        try:
+            return Outcome(counts=f"n:{await ask(guild_id, cid, a.user_id)}")
+        except Exception as exc:  # (the type only: a database error can quote a row's words)
+            log.warning("The continuity heads-ups could not be worked out (%s)", type(exc).__name__)
+            return _failed(FAILED)
+    claim_id, _, choice = a.text.partition(" ")
+    if answer is None or not re.fullmatch(r"[0-9a-f]{32}", claim_id) or choice not in ("c", "n"):
+        return _failed(FAILED)
+    try:
+        said = await answer(guild_id, cid, claim_id, choice)
+    except Exception as exc:  # (the type only)
+        log.warning("A continuity heads-up could not be answered (%s)", type(exc).__name__)
+        return _failed(FAILED)
+    if said == APPLIED:
+        return Outcome(result_id=claim_id)
+    return _failed(REFUSED if said == REFUSED else GONE)
+
+
+async def _route_length(
+    memory: MemoryStore, actions: ActionStore | None, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """A route's stated length from the page (#4392), the same store calls as Discord's 🛣️ Length
+    and ✅ Length is right: `route-length` is `<c|p> <id>[ <words>]` (`set_route_length`, empty
+    words take it off), `route-length-keep` is `<c|p> <id>` (`keep_route_length`: DMbot's read
+    becomes the DM's). Each is one change with one Undo; nothing changed (the same words again)
+    writes nothing and carries no change number. A route that is gone is `gone`; a keep of a length
+    that is the DM's already or has changed is `changed` (the page's list was old). `route-undo`
+    takes back only a change this DM's own done route action made, read again here (a made-up number
+    must never reach `undo`)."""
+    if a.action == "route-undo":
+        assert actions is not None  # (checked by the caller)
+        return await _route_undo(memory, actions, guild_id, cid, a)
+    kind, _, rest = a.text.partition(" ")
+    target, _, words = rest.partition(" ")
+    if kind not in ("c", "p"):  # (the door's shape check says so too)
+        return _failed(GONE)
+    on = "connection" if kind == "c" else "place"
+    try:
+        batch: int | None
+        if a.action == "route-length-keep":
+            batch = (await memory.keep_route_length(guild_id, cid, target, on=on, source=DM)).batch
+        else:
+            batch = (
+                await memory.set_route_length(guild_id, cid, target, words, on=on, source=DM)
+            ).batch
+    except MemoryRuleError as exc:
+        text = str(exc)
+        if text == ROUTE_GONE:
+            return _failed(GONE)
+        return _failed(CHANGED if text == LENGTH_CHANGED else FAILED)
+    return Outcome(batches=(batch,) if batch is not None else ())
+
+
+async def _road_condition(memory: MemoryStore, guild_id: int, cid: str, a: Action) -> Outcome:
+    """A road's or route place's condition from the page (#4451), the same store calls as
+    Discord's 🚧 Condition, ✅ Condition is right and 🙈 / 👁️. `road-condition` is
+    `<c|p> <id> <value>` (`none` takes it off) or `<c|p> <id> o <words>`; `road-condition-keep` is
+    `c <id>`; `road-condition-show` is `c <id> <1|0>`. Each is one change with one Undo
+    (`route-undo`, which reads the number again); the same value again writes nothing and carries
+    no change number. A road or place that is gone, or no longer a known road or a route, is
+    `gone`; words the store refuses are `failed`."""
+    kind, _, rest = a.text.partition(" ")
+    target, _, what = rest.partition(" ")
+    if kind not in ("c", "p") or (a.action != "road-condition" and kind != "c"):
+        return _failed(GONE)
+    try:
+        batch: int | None
+        if a.action == "road-condition-keep":
+            batch = (await memory.keep_road_condition(guild_id, cid, target, source=DM)).batch
+        elif a.action == "road-condition-show":
+            shown = what == "1"
+            batch = (
+                await memory.show_road_condition(guild_id, cid, target, shown, source=DM)
+            ).batch
+        else:
+            word, _, own = what.partition(" ")
+            own_words = word == "o"
+            value = None if word == "none" else (map_facts.OTHER if own_words else word)
+            batch = (
+                await memory.set_route_condition(
+                    guild_id, cid, value, words=own if own_words else "",
+                    place_id=target if kind == "p" else "",
+                    relation_id=target if kind == "c" else "",
+                    source=DM,
+                )
+            ).batch  # fmt: skip
+    except MemoryRuleError as exc:
+        text = str(exc)
+        if text in (MAP_GONE, ONLY_KNOWN_ROAD, ONLY_ROUTES):
+            return _failed(GONE)
+        return _failed(FAILED)
+    return Outcome(batches=(batch,) if batch is not None else ())
+
+
+async def _look_alike_merge(
+    memory: MemoryStore, guild_id: int, cid: str, keep_id: str, a: Action
+) -> Outcome:
+    """🔗 Merge on a group of look-alike names, as Discord's confirmation does it: the ticked names
+    go into the kept one in one change (one Undo takes all of it back), then each name the DM left
+    unticked is remembered as not the same as the kept one. The text is the merged ids, then
+    optionally ` | ` and the unticked ids. A retried job whose merge went in already makes no second
+    change and so offers no Undo."""
+    merged_part, _, left_part = a.text.partition(" | ")
+    ids = list(dict.fromkeys(merged_part.split()))
+    left = [i for i in dict.fromkeys(left_part.split()) if i != keep_id and i not in ids]
+    if not ids or keep_id in ids or len(ids) > MERGE_MANY_MAX:
+        return _failed(BAD_TARGET)
+    waiting: list[str] = []
+    for other_id in ids:
+        other = await memory.entity(guild_id, cid, other_id)
+        if other is not None and other.merged_into == keep_id:
+            continue  # a retried job: this one went in the first time
+        if other is None or other.status != CONFIRMED or other.type == PERSON:
+            return _failed(NOT_FOUND)
+        waiting.append(other_id)
+    batches: tuple[int, ...] = ()
+    if waiting:
+        try:
+            written = await memory.merge_many(guild_id, cid, keep_id, waiting, source=DM)
+        except MemoryRuleError:
+            return _failed(BAD_TARGET)
+        batches = (written.batch,) if written.batch is not None else ()
+    for other_id in left:
+        try:
+            await memory.not_the_same(guild_id, cid, [keep_id, other_id], user_id=a.user_id)
+        except MemoryRuleError:
+            continue  # (a name that has gone since: nothing to remember)
+    return Outcome(result_id=keep_id, batches=batches)
+
+
+async def _look_alikes(
+    memory: MemoryStore, actions: ActionStore | None, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """Not the same (`lookalike-apart`: every pair of the ids is remembered, so the group is not
+    offered again) and ↩ Undo of a merge (`lookalike-undo`: the text is a change number, read
+    again in this DM's own done merges before `undo` sees it, so a made-up number never undoes
+    anything)."""
+    if a.action == LOOKALIKE_APART:
+        ids = list(dict.fromkeys(a.text.split()))
+        if len(ids) < 2:
+            return _failed(BAD_TARGET)
+        try:
+            await memory.not_the_same(guild_id, cid, ids, user_id=a.user_id)
+        except MemoryRuleError:
+            return _failed(NOT_FOUND)
+        return Outcome()
+    if actions is None or not (a.text.isascii() and a.text.isdigit()) or len(a.text) > 15:
+        return _failed(GONE)
+    batch = int(a.text)
+    if not await actions.lookalike_batch_made(guild_id, cid, a.user_id, batch):
+        return _failed(GONE)
+    try:
+        await memory.undo(guild_id, cid, batch)
+    except TooLateToUndo:
+        return _failed(TOO_LATE)
+    except MemoryRuleError as exc:
+        if str(exc) == ALREADY_UNDONE:
+            return Outcome()  # (taken back already: a retried Undo)
+        return _failed(GONE if str(exc) == STORE_NOT_FOUND else CHANGED)
+    return Outcome()
+
+
+async def _route_undo(
+    memory: MemoryStore, actions: ActionStore, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """↩ Undo of one length change from the page, as `_world_undo` does it."""
+    if not (a.text.isascii() and a.text.isdigit()) or len(a.text) > 15:
+        return _failed(GONE)
+    batch = int(a.text)
+    if not await actions.route_batch_made(guild_id, cid, a.user_id, batch):
+        return _failed(GONE)
+    try:
+        await memory.undo(guild_id, cid, batch)
+    except TooLateToUndo:
+        return _failed(TOO_LATE)
+    except MemoryRuleError as exc:
+        if str(exc) == ALREADY_UNDONE:
+            return Outcome()  # (taken back already: a retried Undo)
+        return _failed(GONE if str(exc) == STORE_NOT_FOUND else CHANGED)
+    return Outcome()
+
+
+async def _join_choose(
+    memory: MemoryStore, join_choices: JoinChoicesFn | None, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """ "Let me choose" from the page: `join-choices` works the choices out and keeps them for this
+    DM (the page reads them from its own door); `join-choose` gives one pick with
+    `MemoryStore.join_choose`, which checks the question and what is left to give again, so a stale
+    page can never give more than the bot would now. The answer is who was given how many things
+    (`first:<0|1> chose:<id first 8>=<n>,…`, ids and counts only, whether this pick answered the
+    question first), and the change for the page's Undo (`join-undo`, which takes back only a change
+    this DM's own done pick made)."""
+    group, _, pick = a.text.partition(" ")
+    if a.action == "join-choices":
+        if join_choices is None:
+            return _failed(FAILED)
+        try:
+            anything = await join_choices(guild_id, cid, group, a.user_id)
+        except Exception:
+            log.exception("The choices for a join question could not be worked out")
+            return _failed(FAILED)
+        return Outcome() if anything else _failed(GONE)
+    try:
+        if pick[:1] == "s" and pick[1:].isdigit():
+            done = await memory.join_choose(guild_id, cid, group, session_at=int(pick[1:]))
+        elif pick[:1] == "t":
+            done = await memory.join_choose(guild_id, cid, group, thread_id=pick[1:])
+        else:
+            return _failed(GONE)
+    except MemoryRuleError:  # (AlreadyAnswered is one)
+        return _failed(GONE)
+    told, first = done.value
+    if done.batch is None or not told:
+        return _failed(NOTHING_LEFT)  # nothing was left to give from this pick
+    # (`first` leads, so a long answer never cuts it off; at most `CHOSE_MAX` are named)
+    shown = list(told.items())[:CHOSE_MAX]
+    given = ",".join(f"{c[:8]}={n}" for c, n in shown)
+    more = f";more={len(told) - len(shown)}" if len(told) > len(shown) else ""
+    return Outcome(counts=f"first:{int(first)} chose:{given}{more}", batches=(done.batch,))
+
+
+async def _join(
+    memory: MemoryStore,
+    actions: ActionStore,
+    guild_id: int,
+    cid: str,
+    a: Action,
+    join_choices: JoinChoicesFn | None = None,
+) -> Outcome:
+    """The DM's answer to the join question from the page (#4778 part b), the same store calls as
+    Discord's buttons: "Only what everyone knows" writes nothing, "What the party knows" is one
+    change with one Undo. The store checks the question is still waiting (another DM may have
+    answered: `gone`). ↩ Undo takes back only a change this DM's own done `join-party` made, read
+    again here (a made-up number must never reach `undo`)."""
+    if a.action in ("join-choices", "join-choose"):
+        return await _join_choose(memory, join_choices, guild_id, cid, a)
+    if a.action == "join-undo":
+        if not (a.text.isascii() and a.text.isdigit()) or len(a.text) > 15:
+            return _failed(GONE)
+        batch = int(a.text)
+        if not await actions.join_batch_made(guild_id, cid, a.user_id, batch):
+            return _failed(GONE)
+        try:
+            await memory.undo(guild_id, cid, batch)
+        except TooLateToUndo:
+            return _failed(TOO_LATE)
+        except MemoryRuleError as exc:
+            if str(exc) == ALREADY_UNDONE:
+                return Outcome()  # (taken back already: a retried Undo)
+            return _failed(GONE if str(exc) == STORE_NOT_FOUND else CHANGED)
+        return Outcome()
+    try:
+        if a.action == "join-everyone":
+            await memory.join_answer_everyone(guild_id, cid, a.text)
+            return Outcome()
+        done = await memory.join_answer_party(guild_id, cid, a.text)
+    except MemoryRuleError:  # (AlreadyAnswered is one)
+        return _failed(GONE)
+    return Outcome(
+        counts=f"given:{done.value}", batches=(done.batch,) if done.batch is not None else ()
+    )
+
+
+def _changed(batch: int | None) -> Outcome:
+    """The change a website action made, for the page's Undo (none when nothing changed)."""
+    return Outcome(batches=(batch,) if batch is not None else ())
+
+
+def _none(word: str) -> str | None:
+    """A `-` in a part action's text is "none" or "clear"."""
+    return None if word == "-" else word
+
+
+async def _parts(
+    memory: MemoryStore,
+    actions: ActionStore | None,
+    guild_id: int,
+    cid: str,
+    a: Action,
+    game_now: GameNowFn | None = None,
+) -> Outcome:
+    """A change to a kept thread's parts or branches from the page (#4476), through the same store
+    calls as Discord's 🧵 card (`add_thread_part`, `correct_thread_part`, `set_thread_part_state`,
+    `show_thread_part`, `remove_thread_part`, `branch_of`, `not_a_branch`), so each is one change
+    and one Undo. The door checked the text's shape; the store checks the rest again, so a part or
+    thread gone meanwhile is `gone`, and a refusal by the rules (a loop of branches, a thread no
+    longer kept, a name that is not allowed) is `bad_target`. ↩ Undo takes back only a change this
+    DM's own done part action made, read again here."""
+    from dmbot.memory import thread_parts as tp
+
+    try:
+        if a.action == "part-undo":
+            assert actions is not None  # (checked by the caller)
+            batch = int(a.text)
+            if not await actions.part_batch_made(guild_id, cid, a.user_id, batch):
+                return _failed(GONE)
+            await memory.undo(guild_id, cid, batch)
+            return Outcome()
+        words = a.text.split(" ")
+        if a.action == "part-date":
+            # N game days from the clock's now, counted here and never sent by the page, so the
+            # website cannot write a date the clock would not; `-` clears (#4503).
+            now = await game_now(cid) if game_now is not None else None
+            if words[1] != "-" and now is None:
+                return _failed(NO_CLOCK)
+            minute = None if words[1] == "-" else tl.days_from(now or 0, int(words[1]))
+            dated = await memory.set_time_limit_date(
+                guild_id, cid, words[0], minute, now=now, source=DM
+            )
+            return _changed(dated.batch)
+        if a.action == "part-add":
+            thread, kind, state, due, limit, who, about, under = words[:8]
+            made = await memory.add_thread_part(
+                guild_id, cid, thread, kind, " ".join(words[8:]), source=DM, state=_none(state),
+                due=_none(due) or "", limit_kind=_none(limit) or "", who_id=_none(who),
+                about_id=_none(about), under_id=_none(under),
+            )  # fmt: skip
+            return Outcome(
+                result_id=made.value.id, batches=(made.batch,) if made.batch is not None else ()
+            )
+        if a.action == "part-fix":
+            part, field, value = a.text.split(" ", 2)
+            changes: dict[str, Any] = {}
+            if field in ("words", "words_story"):
+                changes["words"] = value
+            elif field == "terms":
+                changes["terms"] = "" if value == "-" else value
+            elif field == "due":
+                changes["due"] = _none(value) or ""
+            elif field == "limit":
+                changes["limit_kind"] = _none(value) or ""
+            else:  # who, about, under
+                changes[f"{field}_id"] = _none(value)
+            done = await memory.correct_thread_part(
+                guild_id, cid, part, source=DM, in_story=field == "words_story", **changes
+            )
+            return Outcome(batches=(done.batch,) if done.batch is not None else ())
+        if a.action == "part-state":
+            set_to = await memory.set_thread_part_state(
+                guild_id, cid, words[0], words[1], source=DM
+            )
+            return _changed(set_to.batch)
+        if a.action == "part-show":
+            shown = await memory.show_thread_part(
+                guild_id, cid, words[0], words[1] == "1", source=DM
+            )
+            return _changed(shown.batch)
+        if a.action == "part-remove":
+            removed = await memory.remove_thread_part(guild_id, cid, words[0], source=DM)
+            return _changed(removed.batch)
+        if a.action == "branch-move":
+            moved = await memory.branch_of(
+                guild_id, cid, words[0], words[1], source=DM, move=words[-1] == "move"
+            )
+            return _changed(moved.batch)
+        off = await memory.not_a_branch(guild_id, cid, words[0], source=DM)  # branch-not
+        return _changed(off.batch)
+    except MemoryRuleError as exc:  # (TooLateToUndo is one: something done since is in the way)
+        if str(exc) == ALREADY_UNDONE:
+            return Outcome()  # (a second Undo of the same change: done, as a retry is)
+        if a.action == "part-undo":
+            return _failed(CHANGED)
+        return _failed(GONE if str(exc) == tp.GONE else BAD_TARGET)
+    except ValueError:  # (a kind or state the store does not know)
+        return _failed(BAD_TARGET)
+
+
+async def _languages(
+    memory: MemoryStore, actions: ActionStore | None, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """A change to a character's languages from the page (#4271), through the store calls Discord's
+    🗣️ Languages screen makes (`add_story_language`, `remove_story_language`,
+    `check_story_languages`), so each is one change and one Undo. The door checked the text's shape;
+    the store checks the rest again: a character or language gone meanwhile is `gone`, a rule (not
+    a character, or one with a sheet: its languages are the sheet's) is `bad_target`. ↩ Undo takes
+    back only a change this DM's own done language action made, read again here. Words and ids
+    only; the language's name is the DM's own and is never logged."""
+    from dmbot.memory import language_rows
+
+    try:
+        if a.action == "lang-undo":
+            assert actions is not None  # (checked by the caller)
+            batch = int(a.text)
+            if not await actions.lang_batch_made(guild_id, cid, a.user_id, batch):
+                return _failed(GONE)
+            await memory.undo(guild_id, cid, batch)
+            return Outcome()
+        if a.action == "lang-add":
+            entity, _, name = a.text.partition(" ")
+            added = await memory.add_story_language(guild_id, cid, entity, name, source=DM)
+            return _changed(added.batch)
+        if a.action == "lang-remove":
+            removed = await memory.remove_story_language(guild_id, cid, a.text, source=DM)
+            return _changed(removed.batch)
+        checked = await memory.check_story_languages(guild_id, cid, a.text, source=DM)
+        return _changed(checked.batch)
+    except MemoryRuleError as exc:  # (TooLateToUndo is one: something done since is in the way)
+        if str(exc) == ALREADY_UNDONE:
+            return Outcome()  # (a second Undo of the same change: done, as a retry is)
+        if a.action == "lang-undo":
+            return _failed(CHANGED)
+        return _failed(GONE if str(exc) in (STORE_NOT_FOUND, language_rows.GONE) else BAD_TARGET)
+
+
+async def _secrets(
+    memory: MemoryStore, actions: ActionStore | None, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """A 🤫 Known or secret? answer from the page (#4598), through the store call Discord's card
+    makes (`answer_secret_question`): `secret-keep` is the answer that changes nothing (Keep it
+    known, Keep both, Keep it secret) and `secret-make` the one that changes something (Make it
+    secret, End the old one, Let them know), one change with one Undo. The door checked the id's
+    shape; the store checks the rest again: a question answered meanwhile (in Discord, or a second
+    press) is `gone`. A 🌍 World read's question is answered one upload at a time in Discord, so
+    it is `bad_target` here. ↩ Undo takes back only a change this DM's own done answer made, read
+    again here. Ids only; nothing is logged but counts."""
+    from dmbot.memory import secret_questions as sq
+
+    try:
+        if a.action == "secret-undo":
+            assert actions is not None  # (checked by the caller)
+            batch = int(a.text)
+            if not await actions.secret_batch_made(guild_id, cid, a.user_id, batch):
+                return _failed(GONE)
+            await memory.undo(guild_id, cid, batch)
+            return Outcome()
+        waiting = await memory.secret_questions_waiting(guild_id, cid)
+        asked = next((q for q in waiting if q.id == a.text), None)
+        if asked is None:
+            return _failed(GONE)
+        if asked.kind == sq.REVEAL and asked.change.get("common"):
+            return _failed(BAD_TARGET)
+        # (a reveal's default is the secret: Keep it secret is `make_secret`, Let them know is
+        # the change; for the other two kinds Make it secret / End the old one is the change)
+        make_secret = (
+            (a.action == "secret-keep") if asked.kind == sq.REVEAL else (a.action == "secret-make")
+        )
+        done = await memory.answer_secret_question(guild_id, cid, a.text, make_secret, source=DM)
+        return _changed(done.batch)
+    except MemoryRuleError as exc:  # (TooLateToUndo is one: something done since is in the way)
+        if str(exc) == ALREADY_UNDONE:
+            return Outcome()  # (a second Undo of the same change: done, as a retry is)
+        if a.action == "secret-undo":
+            return _failed(CHANGED)
+        return _failed(GONE if str(exc) == sq.GONE else BAD_TARGET)
+
+
+async def _clues(
+    memory: MemoryStore, actions: ActionStore | None, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """A change to a story thread's clues from the page (#4625), through the store calls Discord's
+    🔎 Clues screen makes: `clue-add` ties the campaign's clue of that name or makes a new one
+    hidden from the players (`tie_clue`), `clue-word` marks it a false lead or not
+    (`set_clue_word`), `clue-off` takes it off the thread (`untie_clue`), each one change with one
+    Undo. The door checked the text's shape; the store checks the rest again: a thread or clue gone
+    meanwhile, or no longer tied, is `gone`; a rule (not a thread, not a clue, already on the
+    thread) is `bad_target`. ↩ Undo takes back only a change this DM's own done clue action made,
+    read again here. Words and ids only; a clue's name is the DM's own and is never logged."""
+    try:
+        if a.action == "clue-undo":
+            assert actions is not None  # (checked by the caller)
+            batch = int(a.text)
+            if not await actions.clue_batch_made(guild_id, cid, a.user_id, batch):
+                return _failed(GONE)
+            await memory.undo(guild_id, cid, batch)
+            return Outcome()
+        thread, _, rest = a.text.partition(" ")
+        if a.action == "clue-add":
+            made = await memory.tie_clue(guild_id, cid, thread, new_name=rest, source=DM)
+            return _changed(made.batch)
+        clue, _, word = rest.partition(" ")
+        if a.action == "clue-word":
+            set_ = await memory.set_clue_word(
+                guild_id, cid, thread, clue, false_lead=word == "false", source=DM
+            )
+            return _changed(set_.batch)
+        off = await memory.untie_clue(guild_id, cid, thread, clue, source=DM)
+        return _changed(off.batch)
+    except MemoryRuleError as exc:  # (TooLateToUndo is one: something done since is in the way)
+        if str(exc) == ALREADY_UNDONE:
+            return Outcome()  # (a second Undo of the same change: done, as a retry is)
+        if a.action == "clue-undo":
+            return _failed(CHANGED)
+        gone = (STORE_NOT_FOUND, clues_mod.NOT_TIED)
+        return _failed(GONE if str(exc) in gone else BAD_TARGET)
+
+
+async def _progress(
+    memory: MemoryStore, actions: ActionStore | None, guild_id: int, cid: str, a: Action
+) -> Outcome:
+    """A "Progress to check" answer from the page (#4616), through the store calls Discord's 🧵
+    card makes. `progress-keep` keeps the ticked lines and turns the unticked down in one change
+    (one Undo); `progress-none` turns the lines down; `progress-undo` takes back only a keep this
+    DM's own done action made (`keep <change>`), or puts turned-down lines back to waiting
+    (`none <ids>`, open to any DM of the campaign, as Discord's ↩ is). The lines are read again
+    here: every one must still wait and belong to one thread, or the answer is `gone` (answered
+    meanwhile) or `bad_target` (lines of two threads, which no card ever sends). A speaker who
+    stopped being recorded is checked inside the keep, which then keeps nothing (`changed`).
+    Ids only; nothing is logged but counts."""
+    from dmbot.memory import thread_progress as tprog
+
+    store = tprog.ThreadProgressStore(memory._db)
+    try:
+        if a.action == "progress-undo":
+            assert actions is not None  # (checked by the caller)
+            how, _, ref = a.text.partition(" ")
+            if how == "keep":
+                if not (ref.isascii() and ref.isdigit()) or len(ref) > 15:
+                    return _failed(GONE)
+                batch = int(ref)
+                if not await actions.progress_batch_made(guild_id, cid, a.user_id, batch):
+                    return _failed(GONE)
+                await memory.undo(guild_id, cid, batch, after=tprog.unkeep_in(batch))
+                return Outcome()
+            await store.unturn(guild_id, cid, ref.split(","))
+            return Outcome()
+        on_text, _, off_text = (
+            a.text.partition(" ") if a.action == "progress-keep" else ("", "", "")
+        )
+        on = [] if on_text in ("", "-") else on_text.split(",")
+        off = [] if off_text in ("", "-") else off_text.split(",")
+        ids = on + off if a.action == "progress-keep" else a.text.split(",")
+        waiting = {x.id: x for x in await store.waiting(guild_id, cid)}
+        if len(set(ids)) != len(ids) or any(i not in waiting for i in ids):
+            return _failed(GONE)
+        if len({waiting[i].thread_id for i in ids}) != 1:
+            return _failed(BAD_TARGET)
+        if a.action == "progress-none":
+            await store.turn_down(guild_id, cid, ids)
+            return Outcome()
+        moved_batch: int | None = None
+        if on:  # (the unticked ones are turned down inside the keep: one change)
+            moved = await memory.keep_thread_progress(guild_id, cid, on, source=DM, turn_down=off)
+            moved_batch = moved.batch
+            if moved_batch is None:
+                # (they no longer fit the thread, or a speaker stopped: nothing was kept; the
+                # unticked still mean it didn't happen, as on Discord's card)
+                await store.turn_down(guild_id, cid, off)
+                return _failed(CHANGED)
+            return _changed(moved_batch)
+        # (nothing ticked: unticked means it didn't happen)
+        await store.turn_down(guild_id, cid, off)
+        return Outcome()
+    except MemoryRuleError as exc:  # (TooLateToUndo is one: something done since is in the way)
+        if str(exc) == ALREADY_UNDONE:
+            return Outcome()  # (a second Undo of the same keep: done, as a retry is)
+        if a.action == "progress-undo":
+            return _failed(CHANGED)
+        return _failed(GONE if str(exc) == tprog.GONE else BAD_TARGET)
 
 
 async def _thread(
@@ -1011,14 +2664,20 @@ async def _thread(
             return _failed(GONE)
         on_text, _, renamed = rest.partition(" ")
         on = set() if on_text == "-" else {int(i) for i in on_text.split(",")}
+        # The lines left on come as `+<n,n,...>` (or `+-`) between the people and the name; a keep
+        # without it (an older page) keeps none of the lines (#4501)
+        lines_on: set[int] = set()
+        first, _, after = renamed.partition(" ")
+        if LINES_WORD.fullmatch(first):
+            lines_on = set() if first == "+-" else {int(i) for i in first[1:].split(",")}
+            renamed = after
         done = await memory.keep_thread(
             guild_id, cid, " ".join(renamed.split()) or shown.name, shown.kind, shown.state,
             aim=shown.aim, parts=[p for i, p in enumerate(shown.parts) if i in on],
             source=DM, suggestion_id=shown.id,
-            # (the website doesn't show a suggestion's steps, rewards and branches yet: a keep
-            # there keeps none of them, as nothing the DM didn't see is kept, §9.6; #4500's web
-            # half shows them)
-            leave_off=range(len(shown.lines)),
+            # (only the lines the page showed and the DM left on are kept; nothing the DM didn't
+            # see is kept, §9.6, so a keep that names no lines keeps none)
+            leave_off=[i for i in range(len(shown.lines)) if i not in lines_on],
         )  # fmt: skip
     except MemoryRuleError as exc:  # (TooLateToUndo is one: a name was changed since)
         if str(exc) == ALREADY_UNDONE:
@@ -1049,6 +2708,7 @@ async def _maps(
     person's own done Maps action made, read again here. The store rechecks the map, so one gone
     meanwhile answers `gone`. Words and ids only."""
     from dmbot.maps.store import (  # (a late import: no cycle)
+        DMS_FILE,
         NOT_YOURS,
         AlreadyAnswered,
         MapError,
@@ -1084,7 +2744,8 @@ async def _maps(
         except MemoryRuleError as exc:
             if str(exc) == ALREADY_UNDONE:
                 return Outcome()  # (taken back already: a retried Undo)
-            return _failed(GONE if str(exc) == STORE_NOT_FOUND else CHANGED)
+            # (the map went with its picture since: "gone", never "changed", #4697)
+            return _failed(GONE if str(exc) in (STORE_NOT_FOUND, MAP_PICTURE_GONE) else CHANGED)
         return Outcome()
     if a.action not in PLAYER_MAPS_ACTIONS and not is_dm:
         return _failed(NOT_ALLOWED)
@@ -1112,7 +2773,8 @@ async def _maps(
         return Outcome()  # (the first answer stands: done, with no change to undo)
     except MapError as exc:
         # a map gone meanwhile, or not the sender's to take back
-        return _failed(NOT_ALLOWED if str(exc) == NOT_YOURS else GONE)
+        # (a DM's file's map is never shown to the table: not allowed, not gone, #4259)
+        return _failed(NOT_ALLOWED if str(exc) in (NOT_YOURS, DMS_FILE) else GONE)
     return Outcome(batches=(made,) if made is not None else ())
 
 
@@ -1207,6 +2869,10 @@ class PlayerLookup:
 # function (it needs the Discord client to move and redraw the clock); the offer row carries the
 # outcome.
 ClockChoiceFn = Callable[[str, str, bool, int], Awaitable[None]]
+
+# The campaign's game clock now, in minutes (the group furthest ahead while the party is split),
+# or None with no clock: what a time limit's date is counted from (#4503). The bot's own function.
+GameNowFn = Callable[[str], Awaitable[int | None]]
 
 # Asks Discord about one ID: None when Discord does not know it. A failed lookup raises, so it is
 # never read as "unknown" (and nothing is linked without the name having been shown).
@@ -1380,13 +3046,17 @@ async def _do(
         if alias_id is None:
             return _failed(NOT_FOUND)
         try:
-            await memory.update_alias(guild_id, cid, alias_id, source=DM, secret=a.flag)
+            await memory.update_alias(
+                guild_id, cid, alias_id, source=DM, secret=a.flag, dm_chose_secret=True
+            )
         except MemoryRuleError:
             return _failed(BAD_TARGET)
         return Outcome(result_id=entity_id)
     if a.action == "hide":  # "Players don't know this one yet", the whole entry
         try:
-            await memory.set_hidden_from_players(guild_id, cid, entity_id, a.flag, source=DM)
+            await memory.set_hidden_from_players(
+                guild_id, cid, entity_id, a.flag, source=DM, dm_chose_secret=True
+            )
         except MemoryRuleError:
             return _failed(BAD_TARGET)
         return Outcome(result_id=entity_id)
@@ -1417,6 +3087,8 @@ async def _do(
             except MemoryRuleError:
                 return _failed(BAD_TARGET)
         return Outcome(result_id=entity_id)
+    if a.action == "lookalike-merge":  # the kept name is the row's entry
+        return await _look_alike_merge(memory, guild_id, cid, entity_id, a)
     if a.action == "remove":
         if not a.flag:
             return _failed(BAD_TARGET)  # (the door asks for the confirmation; so does this)
@@ -1527,7 +3199,9 @@ async def _link(memory: MemoryStore, guild_id: int, cid: str, entity_id: str, a:
             # A job stopped between the two and retried carries only the second.
             who, characters = _who_of(a.text)
             made: list[int] = []
-            await link_edits.set_who_knows(memory, guild_id, cid, link, who, characters, made=made)
+            await link_edits.set_who_knows(
+                memory, guild_id, cid, link, who, characters, made=made, listed=_shown_of(a.text)
+            )
             return replace(pair, batches=tuple(made))
         else:
             return _failed(FAILED)
@@ -1535,6 +3209,8 @@ async def _link(memory: MemoryStore, guild_id: int, cid: str, entity_id: str, a:
         # Showing a connection is refused until its names are shown: say which case it is, so the
         # page can tell the DM what to do first (#3426). The rule itself is unchanged.
         reason = str(exc)
+        if _is_cannot_show(exc):
+            return _failed(CANNOT_SHOW)
         if reason == NAMES_NOT_SHOWN_WORDS:
             return _failed(NAMES_NOT_SHOWN)
         if reason == unnamed_mod.NAME_BEFORE_SHOWING:
@@ -1626,12 +3302,16 @@ async def _answer_waiting(
     checked again, and Undo is the same. A retried job finds the answer already given: done."""
     if a.action in ("claim-pick", "claim-unpick"):
         return await _answer_which_one(guild_id, cid, a, w)
-    if a.action in ("claim-confirm", "claim-reject"):
+    if a.action in ("claim-confirm", "claim-some", "claim-reject"):
         claim = await w.claims.get(guild_id, cid, a.target_id)
         if claim is None or claim.reason == WAITING_NAME_REASON:
             return _failed(NOT_FOUND)  # (a held claim is in no list the DM sees, #3749)
         if claim.status != CLAIM_PROPOSED:
-            done = CLAIM_CONFIRMED if a.action == "claim-confirm" else CLAIM_REJECTED
+            if a.action == "claim-some":
+                # Already kept for everyone (Discord, another tab): a stale 👥 must not read as
+                # "held back and known to exactly these characters".
+                return _failed(GONE)
+            done = CLAIM_REJECTED if a.action == "claim-reject" else CLAIM_CONFIRMED
             return (
                 Outcome(result_id=claim.fact_id or "")
                 if claim.status == done
@@ -1640,13 +3320,24 @@ async def _answer_waiting(
         if a.action == "claim-reject":
             await w.claims.reject(guild_id, cid, a.target_id)
             return Outcome()
+        # 👥 Some know (#4680): the same call as Discord's picker, `confirm(knowers=…)`: the
+        # connection is held back and exactly these characters know it, in the claim's own change
+        some = a.text.split(",") if a.action == "claim-some" else None
         try:
             confirmed = await w.claims.confirm(
-                guild_id, cid, a.target_id, opted_in=await w.opted_in(), secret=a.flag
+                guild_id,
+                cid,
+                a.target_id,
+                opted_in=await w.opted_in(),
+                secret=a.flag,
+                knowers=some,
             )
         except MemoryRuleError as exc:
             # the page words these: the question is gone, a new name has to be answered first,
             # someone who said it stopped being recorded, or the rules refuse the fact now
+            companion = companion_code(str(exc))
+            if companion:
+                return _failed(COMPANION_ERROR + companion)
             return _failed(CLAIM_REFUSALS.get(str(exc), CANNOT_WRITE))
         # The change batch rides on the answer, for the page's one Undo of a press (#3645).
         return Outcome(
@@ -1717,13 +3408,35 @@ async def _answer_waiting(
     # (a hand-over is kept here too, #4122: the website's list says what keeping it ends, as the
     # Discord card does, and the same keep ends the previous holder's part; a hidden keep never
     # ends what the players see. Keep all still leaves it out: only its own press keeps it.)
+    ticked: list[str] = []
+    if a.action == "backstory-keep-some":
+        # 👥 Some know (#4680 part 2): the call Discord's picker makes. Never for a secret name or a
+        # hand-over (the card refuses both: nothing is written), and every ticked id must be a
+        # player character of this campaign now: a stale pick writes nothing rather than leave
+        # the connection known to nobody.
+        ticked = list(dict.fromkeys(a.text.split(",")))
+        if link.secret or link.hand_over or not ticked or len(ticked) > 25:
+            return _failed(BAD_TARGET)
+        for character in ticked:
+            found = await memory.entity(guild_id, cid, character)
+            if (
+                found is None
+                or found.type != "character"
+                or found.role != "player_character"
+                or found.status != "confirmed"
+                or found.merged_into is not None
+            ):
+                return _failed(BAD_TARGET)
     one = replace(link, secret=link.secret or a.flag)  # "keep as secret" only ever hides more
     # (the DM's own "Keep as secret" press hides an existing public twin; a spelling does not)
     kept = await keep.keep_all(
         memory, w.backstory, guild_id, cid, [one], keep_flags=not a.flag, one_press=True,
         players="show" if a.action == "backstory-keep-show" else "",
+        knowers=ticked,
     )  # fmt: skip
-    return Outcome(result_id="1") if kept.kept else _failed(BAD_TARGET)
+    if kept.kept:
+        return Outcome(result_id="1")
+    return _failed(COMPANION_ERROR + kept.companion if kept.companion else BAD_TARGET)
 
 
 def _progress_for(w: Waiting, a: Action) -> Callable[[int, int], Awaitable[None]] | None:

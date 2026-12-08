@@ -38,7 +38,7 @@ from typing import Any
 from dmbot import ai_feed
 from dmbot.ai import OUTPUT_FLOOR, AIError, AIOutOfFunds, Reply, max_output
 from dmbot.memory import background as bg
-from dmbot.memory import descriptions, place_words
+from dmbot.memory import descriptions, place_words, trace_note
 from dmbot.memory import reputation_words as feeling_words
 from dmbot.memory.end_match import usable_alias
 from dmbot.memory.models import name_key
@@ -158,7 +158,7 @@ RELATIONSHIPS
 - Captain Ryl — mentors — Vessa | quote: "Vessa, Orin and Pell rode north, and Captain Ryl mentored them"
 - Captain Ryl — mentors — Orin | quote: "Orin and Pell rode north, and Captain Ryl mentored them"
 - Captain Ryl — mentors — Pell | quote: "Pell rode north, and Captain Ryl mentored them"
-- Danrel — was last seen in — Eastvale | quote: "Danrel, Eastvale"
+- Danrel — went to — Eastvale | quote: "Danrel, Eastvale"
 - Order — knows — Danrel | quote: "Danrel, Eastvale. The Order knows who you are"
 
 Example 5. Input (a list of names, no relationships):
@@ -297,7 +297,8 @@ def read_instructions(own: Mapping[str, str] | None = None) -> str:
         "pack, grabbed and fled with; write owns and carries for one pair only when the text "
         "says both), found (discovered, came upon, dug up), is in (a place inside a place; for a "
         "character or group say whether it lives in, lived in, works in, worked in, comes from "
-        "or was last seen in; an item is only ever kept in a place), leads (also: rules, is the "
+        "or went to (a visit, true whenever it happened); an item is only ever kept in a place), "
+        "leads (also: rules, is the "
         "speaker, mayor or captain of), founded, worships, "
         "is a parent of, is a child of, is a sibling of (a brother or sister), is a spouse of "
         "(a husband or wife), is held captive by "
@@ -331,7 +332,11 @@ def read_instructions(own: Mapping[str, str] | None = None) -> str:
         "NOT INCLUDED with the reason.\n"
         "- A relationship the text plainly implies but never says outright (two people named as "
         "the same captain's crew know each other) may be listed too, with ' | inferred: <why, "
-        "from the text, a few words>' after its quote. Only a "
+        "from the text, a few words>' after its quote. A place the text lists as one of a "
+        "bigger place's own (the towns a region is made of, named in one list) is 'in' it, "
+        "inferred, with ' | sure' after the reason, only when the place itself is named in that "
+        "list; never a place beside them (a mountain or lake near the towns), someone living "
+        "somewhere, a road, or a guess. Only a "
         "relationship of the kinds below, never an event, a motive or a plan, and never family "
         "(DMbot works family out itself). When in doubt, leave it out.\n"
         "- An item that changed hands (sold, given, traded, stolen, taken, lost to someone) is one "
@@ -351,7 +356,7 @@ def read_instructions(own: Mapping[str, str] | None = None) -> str:
         "it says, from the described person to the named one, how they are connected, in the "
         "words of the RELATIONSHIPS kinds (works for, serves, mentors, is an apprentice of, is a "
         "member of, leads, is a rival of, knows with its feeling in brackets, or for a place: "
-        "lives in, works in, comes from, was last seen in) or "
+        "lives in, works in, comes from, went to) or "
         "the text's own few words from the quote ('gave a pouch to'). The text's words for the "
         "person are the "
         "description that best tells them apart from anyone else, copied from the text: where "
@@ -433,7 +438,8 @@ def shape_instructions(own: Mapping[str, str] | None = None) -> str:
         + "). Leave out 'said:'. An "
         "earlier name of a character stays in also or secret: it is never an entry of its own.\n"
         "For each RELATIONSHIPS line give a and b (the two names as in the line), quote (its "
-        "'quote:'), inferred (its 'inferred:', else empty), from (the name in its 'from:', else "
+        "'quote:'), inferred (its 'inferred:', else empty), sure (true when the line has "
+        "' | sure', else false), from (the name in its 'from:', else "
         "empty), change (the word in brackets after that name: sold, gave, traded, stolen or "
         "lost, else empty) and how, which reads 'a <how> b': "
         f"exactly one of {words}{theirs}. They mean: "
@@ -663,6 +669,10 @@ class LoreRead:
     # The TRAITS lines as pass 1 gave them (#2959 item 3): checked by `traits_read` with the
     # campaign's rules, which this pure reader does not hold.
     trait_lines: list[str] = field(default_factory=list)
+    # The names the text gives that the campaign already has, as the text writes them and only
+    # where the text holds them word for word (#4524 slice 1b): a World read reveals the hidden
+    # ones it names plainly.
+    known_named: tuple[str, ...] = ()
 
 
 async def _call(
@@ -999,15 +1009,22 @@ async def _shape(
         if lines <= 1 or depth >= SPLIT_DEPTH or isinstance(exc, AIOutOfFunds):
             # (no credit is no reason to ask again in halves: that only fans the failure out)
             stats.dropped["cut_before_check"] += len(links)
+            stats.dropped[bg.NAMES_UNREAD] += len(names)  # (#5056 point 3: counted, never silent)
+            for n in names:
+                trace_note.note(line_name(n), trace_note.SLICE_UNREAD)
             return [], [], True
         return await _halves(ai, text, names, links, own, gate, stats, depth, aliases, defer)
     stats.shape_calls += 1
     if not reply.cut:
+        shaped = bg.read_answer(reply.text, text)
+        if not shaped and names and not bg.has_name_list(reply.text):
+            for n in names:  # (an answer with no list of names: the slice was not read)
+                trace_note.note(line_name(n), trace_note.SLICE_UNREAD)
         if defer is not None:
             defer.append(reply.text)
-            return bg.read_answer(reply.text, text), [], False
+            return shaped, [], False
         return (
-            bg.read_answer(reply.text, text),
+            shaped,
             bg.read_connections(
                 reply.text, text, set(own), stats.dropped, aliases, stats.unsettled
             ),
@@ -1016,6 +1033,9 @@ async def _shape(
     stats.shape_cut += 1
     if lines <= 1 or depth >= SPLIT_DEPTH:
         stats.dropped["cut_before_check"] += len(links)  # shaped smaller, still cut: lost
+        stats.dropped[bg.NAMES_UNREAD] += len(names)  # (and its names, #5056 point 3)
+        for n in names:
+            trace_note.note(line_name(n), trace_note.SLICE_UNREAD)
         return [], [], True
     return await _halves(ai, text, names, links, own, gate, stats, depth, aliases, defer)
 
@@ -1084,6 +1104,8 @@ def fold_names(
         first, second = (
             (f, g) if skip_name and skip_name(f.name) and not skip_name(g.name) else (g, f)
         )
+        if name_key(second.name) != name_key(first.name):
+            trace_note.note(second.name, trace_note.FOLDED, first.name)
         hidden = {name_key(sp) for sp in (*g.secret, *f.secret)}
         # (when one line called the other's name its disguise, that pair stays hidden whichever
         # name the entry keeps)
@@ -1108,6 +1130,19 @@ def fold_names(
             first.about or second.about,
         )  # fmt: skip
     return out
+
+
+def _says_word_for_word(text: str, name: str) -> bool:
+    """Whether the text holds this name as whole words: what a World read may reveal is only what
+    the text states, never a name the AI listed from nowhere (#4524). A name with capitals must be
+    there with them ("no hope" never names an NPC called Hope); one written all in small letters
+    ("the hooded stranger") is matched as `name_key` writes both."""
+    if name != name.lower():
+        flat = " ".join(text.replace("\u2019", "'").split())
+        said = " ".join(name.replace("\u2019", "'").split())
+        return bool(said) and re.search(rf"(?<!\w){re.escape(said)}(?!\w)", flat) is not None
+    key = name_key(name)
+    return bool(key) and re.search(rf"(?<!\w){re.escape(key)}(?!\w)", name_key(text)) is not None
 
 
 def line_name(line: str) -> str:
@@ -1224,12 +1259,28 @@ async def _read_lore(
         tick, look = _tick, _look
 
     listed, cut = await read_list(read_ai, text, own, gate, stats, tick, look)
+    for n in listed.names:
+        trace_note.note(line_name(n), trace_note.LISTED)
+    for n in listed.left_out:  # (NOT INCLUDED: a name pass 1 saw and chose not to give)
+        if "—" not in n:  # (a relationship left out is not a name)
+            trace_note.note(line_name(n), trace_note.LEFT_OUT)
     words_read[0] = len(text.split())
     _counts()
+    known_named: tuple[str, ...] = ()
     if skip_name is not None:
         # A name the campaign already has is not offered again, but a line that gives it new
         # spellings stays for shaping: a relationship may be written with one (#2841). Those
         # spellings come back in `known_spellings`; the name itself is still not offered.
+        known_named = tuple(
+            dict.fromkeys(
+                line_name(n)
+                for n in listed.names
+                if skip_name(line_name(n)) and _says_word_for_word(text, line_name(n))
+            )
+        )
+        for n in listed.names:
+            if skip_name(line_name(n)) and not _gives_spellings(n):
+                trace_note.note(line_name(n), trace_note.KNOWN)
         listed.names = [
             n for n in listed.names if not skip_name(line_name(n)) or _gives_spellings(n)
         ]
@@ -1275,13 +1326,16 @@ async def _read_lore(
         if tasks:
             _, pending = await asyncio.wait(tasks, timeout=left)
     finally:  # also when the caller is cancelled: no shaping call is left running
-        for task in tasks:
+        for task, (slice_names, _slice_links) in zip(tasks, slices, strict=True):
             if not task.done():
                 task.cancel()
+                # (the trace, #5106: cut at the time limit, or the whole read was stopped)
+                for n in slice_names:
+                    trace_note.note(line_name(n), trace_note.TIME_LIMIT)
         await asyncio.gather(*tasks, return_exceptions=True)
     cut = cut or bool(pending)
     for task in tasks:
-        if task.cancelled():
+        if task.cancelled():  # (noted above, when it was cancelled)
             continue
         found, joined, shape_cut = task.result()
         names += found
@@ -1322,6 +1376,9 @@ async def _read_lore(
             for f in names
             if skip_name(f.name) and (f.also or f.secret)
         }
+        for f in names:
+            if skip_name(f.name):
+                trace_note.note(f.name, trace_note.KNOWN)
         names = [f for f in names if not skip_name(f.name)]
     stats.names_kept, stats.links_kept = len(names), len(links)
     stats.unnamed_listed = len(listed.unnamed)
@@ -1359,4 +1416,7 @@ async def _read_lore(
     )  # fmt: skip
     # "the Ash Wolves, Tavin and Mira": a list a group of this read leads is its members (#3383)
     links = [*links, *bg.group_connections([names], known_keys)]
-    return LoreRead(names, links, cut, stats, known, secrets, unnamed, dedupe_traits(listed.traits))
+    return LoreRead(
+        names, links, cut, stats, known, secrets, unnamed, dedupe_traits(listed.traits),
+        known_named,
+    )  # fmt: skip

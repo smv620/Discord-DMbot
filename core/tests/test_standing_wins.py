@@ -54,7 +54,9 @@ class TheWord(unittest.TestCase):
 
 def _lookup() -> Any:
     def entity(eid: str, name: str) -> Any:
-        return SimpleNamespace(id=eid, name=name, type="character", status=CONFIRMED)
+        return SimpleNamespace(
+            id=eid, name=name, type="character", status=CONFIRMED, described=None
+        )
 
     mira, kesh = entity(MIRA, "Mira"), entity(KESH, "Kesh")
     return SimpleNamespace(entities={MIRA: mira, KESH: kesh}, names=(), guarded=frozenset())
@@ -185,14 +187,14 @@ class TheStoreReader(NamesTest):
         )
         for eid in (self.bel, self.cer):  # (players know both, so a player is shown the card)
             await self.memory.set_hidden_from_players(
-                GUILD, self.campaign.id, eid, False, source="dm"
+                GUILD, self.campaign.id, eid, False, source="dm", dm_chose_secret=True
             )
         lookup = CampaignLookup.build(await self.memory.lookup_data(GUILD, self.campaign.id))
         links = await self.memory.relations(GUILD, self.campaign.id, entity_id=self.bel)
         scores = await self.scores(self.bel)
         dm = card_text(lookup.for_viewer(True), self.bel, links, secrets=True, standing=scores)
-        seen = lookup.for_viewer(False)
-        players = card_text(seen, self.bel, links, secrets=False, standing=scores)
+        seen = lookup.for_viewer(False, frozenset({self.bel, self.cer}))  # (players know both)
+        players = card_text(seen, self.bel, links, secrets=False, standing=scores, seen={self.bel})
         self.assertIn("knows (hostile)", dm or "")
         self.assertNotIn("friendly", dm or "")
         self.assertIn("knows **Cerric**", players or "")

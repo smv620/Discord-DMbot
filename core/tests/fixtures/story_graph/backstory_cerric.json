@@ -1,14 +1,14 @@
 {
   "campaign": "test of the frostmaiden (sample)",
   "source": "Cerric Vanya'elen's secret backstory (backstory 1 in the README's list; the plain-text export)",
-  "version": 1,
+  "version": 2,
   "speaker": "Cerric Vanya'elen",
   "how_to_read": {
     "speaker": "the player character whose secret backstory this is: the upload's speaker",
     "knowers": "who knows the row before anything public names it, written out on every row: a list of names (the speaker, and every person or creature on the row, since what happens between two is known to both: #4523 ruling C, NPCs included), \"party\" (all four player characters), \"everyone\" (common knowledge) or \"dm\" (nobody: a real secret, not even the speaker)",
     "tier": "stated = the words are in the text; inferred = only implied (offered to the DM as a suggestion, never extracted as a fact)",
     "must_find": "false = a good find if present, not a miss if absent",
-    "current": "false = history: it was true and is not now",
+    "current": "false = history: it was true and is not now (never on a was_in row: a visit is an event, #4523's ruling)",
     "line": "the line of the document's plain-text export that supports it (blank lines count)",
     "reveals": "lore_key.json's reveals lists, by id, the rows of this key the public lore states; judged by what the lore says, row by row, never by matching ends alone",
     "threads": "kind quest, hook or mystery; taker = whose own pursuit it is; same_as = the lore key's thread for the same story",
@@ -459,20 +459,6 @@
       ]
     },
     {
-      "id": "c012",
-      "a": "Cerric Vanya'elen",
-      "relation": "leads",
-      "b": "Sparkwalker Spire",
-      "tier": "stated",
-      "must_find": false,
-      "line": 19,
-      "current": false,
-      "note": "Keeper of it",
-      "knowers": [
-        "Cerric Vanya'elen"
-      ]
-    },
-    {
       "id": "c013",
       "a": "Cerric Vanya'elen",
       "relation": "works_in",
@@ -629,12 +615,12 @@
     {
       "id": "c025",
       "a": "Cerric Vanya'elen",
-      "relation": "last_seen_in",
+      "relation": "was_in",
       "b": "Neverwinter",
       "tier": "stated",
       "must_find": true,
       "line": 52,
-      "note": "the newest place in the backstory (he leaves for the Dale next, line 73)",
+      "note": "a place he was (he leaves for the Dale next, line 73); a visit, never ranked",
       "knowers": [
         "Cerric Vanya'elen"
       ]
@@ -642,12 +628,11 @@
     {
       "id": "c026",
       "a": "Cerric Vanya'elen",
-      "relation": "last_seen_in",
+      "relation": "was_in",
       "b": "Spires of the Morning",
       "tier": "stated",
       "must_find": false,
       "line": 43,
-      "current": false,
       "knowers": [
         "Cerric Vanya'elen"
       ]
@@ -655,12 +640,11 @@
     {
       "id": "c027",
       "a": "Cerric Vanya'elen",
-      "relation": "last_seen_in",
+      "relation": "was_in",
       "b": "Blackstaff Tower",
       "tier": "stated",
       "must_find": false,
       "line": 37,
-      "current": false,
       "note": "the tower's garden, by the rune",
       "knowers": [
         "Cerric Vanya'elen"
@@ -669,7 +653,7 @@
     {
       "id": "c028",
       "a": "Danneth",
-      "relation": "last_seen_in",
+      "relation": "was_in",
       "b": "Easthaven",
       "tier": "inferred",
       "must_find": true,
@@ -745,12 +729,11 @@
     {
       "id": "c034",
       "a": "Wit",
-      "relation": "last_seen_in",
+      "relation": "was_in",
       "b": "Sparkwalker Spire",
       "tier": "stated",
       "must_find": false,
       "line": 34,
-      "current": false,
       "knowers": [
         "Cerric Vanya'elen",
         "Wit"

@@ -55,15 +55,18 @@ class TheKeys(unittest.TestCase):
             {n["name"] for n in lore["nodes"]} | {n["name"] for n in session["nodes"]} == names
         )
 
-    def test_the_session_is_the_later_document_for_what_is_current(self) -> None:
+    def test_the_partys_visits_are_events_never_ranked(self) -> None:
+        """Supervisor's ruling on #4523: every visit is was_in, with no current, in every key; the
+        order of visits is DMbot's to work out (#4530), never the key's."""
         master = load("master_key.json")
-        party_places = {
-            p["b"]: p.get("current", True)
-            for p in master["pairs"]
-            if p["a"] == "The party" and p["relation"] == "last_seen_in"
-        }
-        self.assertEqual(party_places["The windbreak shelter"], True)
-        self.assertEqual(party_places["Targos"], False)
+        visits = [p for p in master["pairs"] if p["a"] == "The party" and p["relation"] == "was_in"]
+        self.assertEqual(
+            {p["b"] for p in visits}, {"Targos", "Bryn Shander", "The windbreak shelter"}
+        )
+        self.assertFalse(any("current" in p for p in visits))
+        for name in ("lore_key.json", "session_key.json", "master_key.json"):
+            pairs = load(name)["pairs"]
+            self.assertFalse([p["id"] for p in pairs if p["relation"] == "last_seen_in"], name)
 
 
 def backup(
@@ -222,6 +225,46 @@ class Scoring(unittest.TestCase):
         for detail in ("", "lives in", "was last seen in"):
             data = backup(self.entities(), [rel("2", "m", "located_in", "t", detail)])
             self.assertEqual(self.status(gkc.check(data, KEY))["m4"], gkc.WRONG, detail)
+
+    def visit_key(self, relation: str = "was_in", current: bool | None = None) -> dict[str, Any]:
+        """Valyra was in Aldmoor at some point: a visit (#4530), never which one is the latest."""
+        pair: dict[str, Any] = {
+            "id": "v1", "a": "Valyra", "relation": relation, "b": "Aldmoor", "tier": "stated",
+            "must_find": True, "in": ["lore"],
+        }  # fmt: skip
+        if current is not None:
+            pair["current"] = current
+        return {**KEY, "pairs": [pair]}
+
+    def visit_status(self, detail: str, ended: int | None = None, **key: Any) -> str:
+        data = backup(self.entities(), [rel("1", "v", "located_in", "a", detail, ended=ended)])
+        return self.status(gkc.check(data, self.visit_key(**key)))["v1"]
+
+    def test_an_older_visit_held_as_history_counts_as_found(self) -> None:
+        """Supervisor's ruling on #4523: since #4571 an older visit is stored as history ("was
+        in", ended); it is the same visit, so it is found."""
+        self.assertEqual(self.visit_status("was in", ended=200), gkc.FOUND)
+        self.assertEqual(self.visit_status("was in"), gkc.FOUND)
+
+    def test_the_latest_visit_counts_as_found_too(self) -> None:
+        self.assertEqual(self.visit_status("was last seen in"), gkc.FOUND)
+        self.assertEqual(self.visit_status(""), gkc.FOUND)  # (no word: a sighting, for a mover)
+
+    def test_current_means_nothing_on_a_visit_row(self) -> None:
+        for current in (True, False):
+            with self.subTest(current=current):
+                self.assertEqual(self.visit_status("was last seen in", current=current), gkc.FOUND)
+                self.assertEqual(self.visit_status("was in", ended=200, current=current), gkc.FOUND)
+
+    def test_a_key_from_before_the_ruling_reads_the_same(self) -> None:
+        for detail, ended in (("was last seen in", None), ("was in", 200)):
+            self.assertEqual(
+                self.visit_status(detail, ended=ended, relation="last_seen_in"), gkc.FOUND
+            )
+
+    def test_a_home_or_a_workplace_is_no_visit(self) -> None:
+        for detail in ("lives in", "works in", "lived in"):
+            self.assertEqual(self.visit_status(detail), gkc.WRONG, detail)
 
     def test_a_grandparent_is_not_a_parent(self) -> None:
         key = {
@@ -513,6 +556,12 @@ class ThePlaceholders(unittest.TestCase):
         self.assertEqual(sum(report.extra_entries.values()), 0)
         self.assertIn("Player placeholders left out (not extras): 2", gkc.render(report))
 
+    def test_a_player_without_discord_is_a_placeholder_too(self) -> None:
+        # (#5055: dev1's unmatched list had these four as extra names in every run)
+        data = backup([("p1", "Player 3 (no Discord)", "person")], [])
+        report = gkc.check(data, self.key(), "lore")
+        self.assertEqual((report.placeholders, sum(report.extra_entries.values())), (1, 0))
+
     def test_a_placeholder_that_only_plays_a_character_is_left_out(self) -> None:
         plays = {
             "table": "relation", "id": "r1", "subject_id": "p1", "predicate": "plays",
@@ -631,6 +680,23 @@ class UnnamedPeople(unittest.TestCase):
         (tie,) = [t for t in report.ties if t.id == "l035"]
         self.assertEqual((spirit.status, tie.status), (gkc.FOUND, gkc.FOUND))
 
+    def test_extras_are_listed_by_name_only_when_asked(self) -> None:
+        # (#5055: dev1 lists what each run stored that the key does not match, on #3545)
+        data = backup(
+            [("c1", "Cerric", "character"), ("x1", "Underdark", "place"),
+             ("u1", "unnamed - Cerric's grandfather", "character")],
+            [],
+        )  # fmt: skip
+        data["sections"]["memory"][2]["unnamed"] = True
+        for row in data["sections"]["memory"]:
+            row["source"] = "lore"
+        report = gkc.check(data, KEY)
+        listed = gkc.render(report, counts_only=True, list_extras=True)
+        self.assertIn("place | confirmed | lore | Underdark", listed)
+        self.assertIn("unnamed - Cerric's grandfather", listed)
+        self.assertNotIn("Underdark", gkc.render(report, counts_only=True))
+        self.assertNotIn("| Cerric\n", listed)  # (a key match is never an extra)
+
     def test_other_must_not_names_still_count_as_descriptions(self) -> None:
         key = {**self.raider_key(), "must_not_names": ["maul barbarian", "the attackers"]}
         data = backup([("u1", "unnamed - the attackers", "character")], [])
@@ -640,6 +706,92 @@ class UnnamedPeople(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DescribedThings(unittest.TestCase):
+    """A thing the story describes but never names (#5055 D, Supervisor's ruling): scored on its
+    own line, found as an entry or (a being only) on the met-but-not-named list, never a name
+    miss; its ties are found by the same words."""
+
+    KEY: ClassVar[dict[str, Any]] = {
+        "nodes": [
+            {"name": "The kennel", "kind": "place", "aliases": [], "described": True,
+             "said_as": ["kennel"]},
+            {"name": "Garret's old sled", "kind": "item", "aliases": [], "described": True,
+             "said_as": ["Garret's old sled", "old sled"]},
+            {"name": "Garret's clients", "kind": "group", "aliases": [], "described": True,
+             "said_as": ["Garret's clients"]},
+            {"name": "Garret Velryn", "kind": "person", "aliases": []},
+        ],
+        "pairs": [
+            {"id": "d1", "a": "Garret Velryn", "relation": "owns", "b": "Garret's old sled",
+             "tier": "stated", "must_find": True, "in": ["session"]},
+        ],
+    }  # fmt: skip
+
+    def statuses(self, report: gkc.Report) -> dict[str, str]:
+        return {r.id: r.status for r in report.described}
+
+    def test_found_as_an_entry_with_its_tie_or_a_being_on_the_met_list(self) -> None:
+        data = backup(
+            [("g1", "Garret Velryn", "character"), ("s1", "Old sled", "item")],
+            [rel("r1", "g1", "owns", "s1")],
+        )
+        met = ["Garret's clients, waiting by the dock.", "the dogs in the kennel"]
+        report = gkc.check(data, self.KEY, met=met)
+        self.assertEqual([e.id for e in report.entries], ["Garret Velryn"])  # (not in the names)
+        self.assertEqual(
+            self.statuses(report),
+            {
+                "Garret's old sled": gkc.AS_ENTRY,
+                "Garret's clients": gkc.ON_MET_LIST,  # (punctuation and all)
+                "The kennel": gkc.MISSING,  # (a place is never on the met list: beings only)
+            },
+        )
+        (tie,) = report.ties
+        self.assertEqual(tie.status, gkc.FOUND)  # (the sled's tie, found by its said_as words)
+        self.assertEqual((sum(report.extra_entries.values()), report.extra_ties), (0, 0))
+        self.assertIn(
+            "Described, never named: found 2 of 3 (1 as an entry, 1 on the met list)",
+            gkc.render(report, counts_only=True),
+        )
+        self.assertEqual(gkc.summarize(report)["described"]["total"], 3)
+
+    def test_a_person_the_story_never_named_is_found_by_description(self) -> None:
+        data = backup([("u1", "unnamed - Garret's clients", "character")], [])
+        data["sections"]["memory"][0]["unnamed"] = True
+        self.assertEqual(self.statuses(gkc.check(data, self.KEY))["Garret's clients"], gkc.AS_ENTRY)
+
+    def test_a_word_inside_another_word_is_no_find(self) -> None:
+        report = gkc.check(backup([], []), self.KEY, met=["Garret's clientele"])
+        self.assertIn(
+            "Described, never named: found 0 of 3 (0 as an entry, 0 on the met list)",
+            gkc.render(report, counts_only=True),
+        )
+
+    def test_the_command_reads_the_met_words_from_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder / "key.json").write_text(json.dumps(self.KEY))
+            (folder / "b.json").write_text(json.dumps(backup([], [])))
+            (folder / "met.json").write_text(json.dumps(["Garret's clients"]))
+            (folder / "bad.json").write_text(json.dumps("Garret's clients"))
+            base = [str(folder / "b.json"), "--key", str(folder / "key.json"), "--counts-only"]
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(gkc.main([*base, "--met", str(folder / "met.json")]), 0)
+            self.assertIn("found 1 of 3 (0 as an entry, 1 on the met list)", out.getvalue())
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(gkc.main([*base, "--met", str(folder / "bad.json")]), 2)
+
+    def test_the_sample_keys_mark_the_four_described_rows(self) -> None:
+        for name in ("session_key.json", "master_key.json"):
+            rows = [n["name"] for n in load(name)["nodes"] if n.get("described")]
+            self.assertEqual(
+                sorted(rows),
+                ["Garret's clients", "Garret's old sled", "The kennel", "The windbreak shelter"],
+                name,
+            )
 
 
 class PlaceFacts(unittest.TestCase):
@@ -759,6 +911,34 @@ class Languages(unittest.TestCase):
                 [("Cerric Vanya'elen", "Draconic"), ("Cerric Vanya'elen", "Elvish")],
             )
             self.assertFalse([p for p in key["pairs"] if "language" in p["relation"]])
+
+
+class Feelings(unittest.TestCase):
+    """A place's, group's or people's feeling toward a lineage or a named culture (#4229 slice 4):
+    found at any step, missed, and extra; the sample lore states none."""
+
+    def row(self, holder: str, **toward: Any) -> dict[str, Any]:
+        row: dict[str, Any] = {"table": "attitude", "id": holder + str(len(toward)),
+                               "holder_id": holder, "toward_id": None, "toward_lineage": None,
+                               "toward_culture_id": None, "closed_at": None}  # fmt: skip
+        return {**row, **toward}
+
+    def test_found_missed_and_extra(self) -> None:
+        key = {
+            "nodes": [{"name": "Mithral Keep", "kind": "place", "aliases": [], "note": ""}],
+            "pairs": [],
+            "attitudes": [
+                {"holder": "Mithral Keep", "toward": "elf"},
+                {"holder": "Mithral Keep", "toward": "Varnish"},
+            ],
+        }
+        rows = [self.row("k", toward_lineage="elf"), self.row("k", toward_lineage="orc")]
+        report = gkc.check(backup([("k", "Mithral Keep", "place")], rows), key)
+        self.assertEqual(report.attitudes, Counter(found=1, missed=1, extra=1))
+        self.assertIn("Feelings: found 1, missed 1, extra 1", gkc.render(report))
+
+    def test_the_sample_lore_states_none(self) -> None:
+        self.assertEqual(load("lore_key.json")["attitudes"], [])
 
 
 class Roads(unittest.TestCase):
@@ -950,6 +1130,186 @@ class StoryThreads(unittest.TestCase):
         )  # fmt: skip
         self.assertIn("Thread parts found: objective 1/1, complication 1/1", gkc.render(report))
 
+    def test_clues_on_the_matched_thread(self) -> None:
+        """#4624, quests 6b: a clue tied to the matched thread by words, one on another thread,
+        a good find missed, an extra tie, and a must-not thread with a tie (false)."""
+        key = {
+            "nodes": [{"name": n, "kind": "person", "aliases": [], "note": ""}
+                      for n in ("Hlin", "Sephek", "Cerric")],
+            "pairs": [],
+            "threads": [
+                {"id": "t1", "kind": "quest", "name": "x", "giver": "Hlin", "target": "Sephek",
+                 "taker": "", "missing": [], "in_danger": [], "must_find": True, "hint": False},
+                {"id": "t2", "kind": "quest", "name": "y", "giver": "", "target": "",
+                 "taker": "Cerric", "missing": [], "in_danger": [], "must_find": True,
+                 "hint": False},
+            ],
+            "clues": [
+                {"thread": "t2", "words": ["Tome"]},
+                {"thread": "t2", "words": ["journal"]},
+                {"thread": "t2", "words": ["whisper"], "must_find": False},
+            ],
+            "must_not_clues": [{"thread": "t1"}],
+        }  # fmt: skip
+        people = [("h", "Hlin", "npc"), ("s", "Sephek", "npc"), ("c", "Cerric", "npc")]
+        things = [("q1", "Hlin's job", "quest"), ("q2", "Cerric's search", "quest"),
+                  ("k1", "the warning in the azure tome", "clue"), ("k2", "his journal", "clue"),
+                  ("k3", "a strange mark", "clue")]  # fmt: skip
+
+        def tie(i: str, clue: str, thread: str) -> dict[str, Any]:
+            return {"table": "relation", "id": i, "subject_id": clue, "predicate": "clue_to",
+                    "object_id": thread, "status": "confirmed"}  # fmt: skip
+
+        rows = [
+            self.rel("r1", "h", "q1", "quest giver"), self.rel("r2", "s", "q1", "target"),
+            self.rel("r3", "c", "q2", "takes it on"),
+            tie("c1", "k1", "q2"), tie("c2", "k2", "q1"), tie("c3", "k3", "q2"),
+        ]  # fmt: skip
+        report = gkc.check(backup(people + things, rows), key)
+        self.assertEqual(
+            dict(report.clues),
+            {"found": 1, "wrong thread": 1, "good finds missed": 1, "extra": 1, "false": 1},
+        )
+        self.assertIn("Clues: found 1, missed 0, wrong thread 1", gkc.render(report))
+        self.assertEqual(report.extra_entries["clue"], 0)  # (a tied clue is scored here only)
+
+    def test_a_clue_answers_one_row_and_words_match_from_their_start(self) -> None:
+        key = {
+            "nodes": [{"name": "Cerric", "kind": "person", "aliases": [], "note": ""}],
+            "pairs": [],
+            "threads": [{"id": "t2", "kind": "quest", "name": "y", "giver": "", "target": "",
+                         "taker": "Cerric", "missing": [], "in_danger": [], "must_find": True,
+                         "hint": False}],
+            "clues": [
+                {"thread": "t2", "words": ["coming"], "must_find": False},
+                {"thread": "t2", "words": ["tome"]},  # (must-find rows are answered first)
+                {"thread": "t2", "words": ["Wit"]},  # ("with" is not "Wit": missed)
+                {"thread": "t9", "words": ["map"]},  # (no such thread: missed)
+            ],
+        }  # fmt: skip
+        things = [("c", "Cerric", "npc"), ("q2", "Cerric's search", "quest"),
+                  ("k1", "the tome's warning: they are coming, with blood", "clue")]  # fmt: skip
+        rows = [
+            self.rel("r3", "c", "q2", "takes it on"),
+            {"table": "relation", "id": "c1", "subject_id": "k1", "predicate": "clue_to",
+             "object_id": "q2", "status": "confirmed"},
+        ]  # fmt: skip
+        report = gkc.check(backup(things, rows), key)
+        got = {k: n for k, n in report.clues.items() if n}
+        self.assertEqual(got, {"found": 1, "missed": 2, "good finds missed": 1})
+
+    def test_the_keys_clue_rows_name_their_threads(self) -> None:
+        for name in ("lore_key.json", "master_key.json"):
+            key = load(name)
+            ids = {t["id"] for t in key["threads"]}
+            for c in [*key["clues"], *key["must_not_clues"]]:
+                self.assertIn(c["thread"], ids)
+
+    def test_progress_on_the_matched_thread(self) -> None:
+        """#4522, quests 5c: what the session moved on a lore thread, read off the backup thread
+        its key thread matched: the thread's open state, a part's state now, a session's new part
+        (or an `or` row); a good find's miss apart; a must-not that stands is false."""
+        key = {
+            "nodes": [{"name": n, "kind": "person", "aliases": [], "note": ""}
+                      for n in ("Keegan", "Garret")],
+            "pairs": [],
+            "threads": [
+                {"id": "t1", "kind": "quest", "name": "x", "giver": "Keegan", "target": "Garret",
+                 "taker": "", "missing": [], "in_danger": [], "must_find": True, "hint": False},
+            ],
+            "progress": [
+                {"thread": "t1", "change": "thread_moves", "state": "happening_now"},
+                {"thread": "t1", "change": "part_moves", "part_kind": "reward",
+                 "words": ["50 gold"], "state": "settled",
+                 "or": [{"change": "new_part", "part_kind": "reward_given", "words": ["50"]}]},
+                {"thread": "t1", "change": "new_part", "part_kind": "help", "words": ["SLED"],
+                 "state": "lent"},  # (only a rejected and a closed one lent: missed)
+                {"thread": "t1", "change": "new_part", "part_kind": "time_limit",
+                 "words": ["days"], "must_find": False},
+                {"thread": "t9", "change": "thread_moves", "state": "finished"},
+            ],
+            "must_not_progress": [
+                {"thread": "t1", "change": "part_moves", "part_kind": "objective",
+                 "words": ["Garret"], "state": "done"},
+                {"thread": "t1", "change": "thread_moves", "state": "finished"},
+            ],
+        }  # fmt: skip
+
+        def part(i: str, kind: str, words: str, state: str, source: str) -> dict[str, Any]:
+            return {"table": "thread_part", "id": i, "thread_id": "q1", "kind": kind,
+                    "words": words, "state": state, "source": source, "status": "confirmed",
+                    "to_session_at": None}  # fmt: skip
+
+        rows = [
+            self.rel("r1", "k", "q1", "quest giver"), self.rel("r2", "g", "q1", "target"),
+            {"table": "state", "id": "s1", "entity_id": "q1", "condition": "resolved",
+             "closed_at": 5},  # (closed: the "finished" must-not doesn't stand on it)
+            {"table": "state", "id": "s2", "entity_id": "q1", "condition": "active",
+             "closed_at": None},
+            part("p1", "reward_given", "50 gold up front", "given", "session"),  # (the "or")
+            part("p2", "help", "two sleds", "to_keep", "session"),  # (not lent: missed)
+            part("p3", "objective", "find Garret", "done", "lore"),  # (a must-not that stands)
+            part("p4", "time_limit", "ten DAYS", "running", "lore"),  # (not the session's own)
+            {**part("p5", "help", "two Sleds", "lent", "session"), "status": "rejected"},
+            {**part("p6", "help", "a sled", "lent", "session"), "to_session_at": 9},
+        ]  # fmt: skip
+        people = [("k", "Keegan", "npc"), ("g", "Garret", "npc"), ("q1", "Find him", "quest")]
+        report = gkc.check(backup(people, rows), key)
+        self.assertEqual(
+            dict(report.progress),
+            {"found": 2, "missed": 2, "good finds missed": 1, "false": 1},
+        )
+        self.assertIn("Thread progress: found 2, missed 2, false 1", gkc.render(report))
+        self.assertEqual(gkc.summarize(report)["progress"]["found"], 2)
+
+    def test_a_found_part_move_and_a_double_thread(self) -> None:
+        """A part's own move is found (not only through an "or"), and on the second backup thread
+        a key thread matched as well as on the first."""
+        key = {
+            "nodes": [{"name": n, "kind": "person", "aliases": [], "note": ""}
+                      for n in ("Keegan", "Garret")],
+            "pairs": [],
+            "threads": [{"id": "t1", "kind": "quest", "name": "x", "giver": "Keegan",
+                         "target": "Garret", "taker": "", "missing": [], "in_danger": [],
+                         "must_find": True, "hint": False}],
+            "progress": [{"thread": "t1", "change": "part_moves", "part_kind": "reward",
+                          "words": ["Gold"], "state": "settled"}],
+        }  # fmt: skip
+        rows = [
+            self.rel("r1", "k", "q1", "quest giver"), self.rel("r2", "g", "q1", "target"),
+            self.rel("r3", "k", "q2", "quest giver"), self.rel("r4", "g", "q2", "target"),
+            {"table": "thread_part", "id": "p1", "thread_id": "q2", "kind": "reward",
+             "words": "50 gold", "state": "settled", "source": "lore", "status": "confirmed",
+             "to_session_at": None},
+        ]  # fmt: skip
+        people = [("k", "Keegan", "npc"), ("g", "Garret", "npc"),
+                  ("q1", "Find him", "quest"), ("q2", "Find him again", "quest")]  # fmt: skip
+        report = gkc.check(backup(people, rows), key)
+        self.assertEqual(dict(report.progress), {"found": 1})
+
+    def test_the_master_keys_progress_rows_are_ones_the_reader_can_make(self) -> None:
+        """A typo in a row would only ever be scored as missed: each names a lore thread of the
+        key, a change the reader makes, a part kind and a state that kind has."""
+        from dmbot.memory.session_progress import THREAD_WORDS
+        from dmbot.memory.thread_parts import STATES
+
+        key = load("master_key.json")
+        ids = {t["id"] for t in key["threads"]}
+        rows = [*key["progress"], *key["must_not_progress"]]
+        self.assertTrue(rows)
+        for p in rows:
+            self.assertIn(p["thread"], ids)
+            for r in (p, *p.get("or", [])):
+                with self.subTest(p.get("id", p["note"]), change=r["change"]):
+                    if r["change"] == "thread_moves":
+                        self.assertIn(r["state"], THREAD_WORDS)
+                        continue
+                    self.assertIn(r["change"], ("part_moves", "new_part"))
+                    self.assertIn(r["part_kind"], STATES)
+                    self.assertTrue(r["words"])
+                    if r.get("state"):
+                        self.assertIn(r["state"], STATES[r["part_kind"]])
+
     def test_the_quest_cases_key_reads_and_scores_its_must_nots(self) -> None:
         key = load("quest_cases_key.json")
         self.assertEqual(len(key["threads"]), 5)
@@ -957,3 +1317,71 @@ class StoryThreads(unittest.TestCase):
         report = gkc.check(backup([("p", "Old Pell", "npc"), *threads], []), key)
         self.assertEqual(report.threads["false"], 1)
         self.assertEqual(report.threads["missed"], 5)
+
+
+class WrongShape(unittest.TestCase):
+    """docs/design/session_names.md, section 8: a key name missed while a part of it is stored
+    ("Valley" for Dwarven Valley) is counted as a wrong shape, beside the miss."""
+
+    def key(self) -> dict[str, Any]:
+        return {
+            "nodes": [
+                {"name": "Dwarven Valley", "kind": "place"},
+                {"name": "Kelvin's Cairn", "kind": "place", "aliases": ["Kelvin Cairn"]},
+                {"name": "Targos", "kind": "place"},
+            ],
+            "pairs": [],
+        }
+
+    def test_a_part_of_a_missed_name_is_a_wrong_shape(self) -> None:
+        data = backup([("e1", "Valley", "place"), ("e2", "the Kelvin", "place")], [])
+        report = gkc.check(data, self.key())
+        self.assertEqual(report.wrong_shape, 2)  # (each key entry once; "the" never counts)
+        self.assertEqual(gkc.summarize(report)["wrong_shape"], 2)
+        self.assertIn("Missed, but part of the name stored (wrong shape): 2", gkc.render(report))
+
+    def test_a_found_name_or_an_unrelated_extra_is_no_wrong_shape(self) -> None:
+        data = backup(
+            [
+                ("e1", "Dwarven Valley", "place"),
+                ("e2", "Valley", "place"),
+                ("e3", "Bremen", "place"),
+            ],
+            [],
+        )
+        report = gkc.check(data, self.key())
+        self.assertEqual(report.wrong_shape, 0)  # (Dwarven Valley is found; Bremen is no part)
+
+    def test_two_parts_of_one_name_count_it_once(self) -> None:
+        data = backup([("e1", "Dwarven", "place"), ("e2", "Valley", "place")], [])
+        self.assertEqual(gkc.check(data, self.key()).wrong_shape, 1)
+
+    def test_an_article_alone_or_a_description_is_no_part(self) -> None:
+        key = {"nodes": [{"name": "Valley of the Dead", "kind": "place"}], "pairs": []}
+        data = backup([("e1", "The", "place")], [])
+        self.assertEqual(gkc.check(data, key).wrong_shape, 0)
+        unnamed = backup([("e2", "Dead", "person")], [])
+        unnamed["sections"]["memory"][0]["unnamed"] = True
+        self.assertEqual(gkc.check(unnamed, key).wrong_shape, 0)
+
+
+class FoundBySource(unittest.TestCase):
+    """Which reader stored each found key entry (the Expert, on session_names slice 2c)."""
+
+    def test_found_entries_are_counted_by_their_stored_source(self) -> None:
+        key = {
+            "nodes": [
+                {"name": "Targos", "kind": "place"},
+                {"name": "Hrothgar", "kind": "person"},
+                {"name": "Bryn Shander", "kind": "place"},
+            ],
+            "pairs": [],
+        }
+        data = backup([("e1", "Targos", "place"), ("e2", "Hrothgar", "npc")], [])
+        rows = data["sections"]["memory"]
+        rows[0]["source"], rows[1]["source"] = "scan", "extractor"
+        report = gkc.check(data, key)
+        self.assertEqual(dict(report.found_by), {"scan": 1, "extractor": 1})
+        self.assertIn(
+            "Found, by the stored entry's source: extractor 1, scan 1", gkc.render(report)
+        )

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, LiteralString
 
 from dmbot.memory import beliefs, gate, unnamed
 from dmbot.memory._changes import (
@@ -40,6 +40,7 @@ from dmbot.memory.models import (
     PLAYER_CHARACTER,
     REVEALED_FACT,
     SECRET_PLOT,
+    THREAD_TYPES,
     MemoryRuleError,
     new_id,
 )
@@ -75,6 +76,171 @@ _COLUMNS = {
     "connection": ("relation_id", RELATIONS),
     "alias": ("alias_id", ALIASES),
 }
+
+
+_GUARDED_TABLE = {  # the statements the owner's rule covers (#4524): names and connections
+    "entry": "memory_entities",
+    "connection": "memory_relations",
+    "alias": "memory_aliases",
+}
+
+
+async def _players_kept(
+    w: Changes, kind: str, item_id: str, chosen: Collection[str]
+) -> tuple[set[str], set[str]]:
+    """The player characters a setter would take off this item who knew it before this write
+    (#4524: public never becomes secret by itself), as (their entry ids, their points of view),
+    each kept and asked as one 🤫 question; none when the DM chose it (`dm_chose_secret`), for an
+    Undo, or for a kind the rule doesn't cover. A row this same write made was not known before
+    it (an upload setting its own new name's knowers), so it is never kept."""
+    if w.dm_chose_secret or w.undoes is not None or w.joining or kind not in _GUARDED_TABLE:
+        return set(), set()
+    column, _ = _COLUMNS[kind]
+    pcs = {
+        str(r["id"]): str(r["entity_id"])
+        for r in await w.select(PERSPECTIVES, " AND kind = %s", [PC_VIEW])
+        if r["entity_id"] is not None
+    }
+    if not pcs:
+        return set(), set()
+    rows = await w.select(KNOWERS, f" AND {column} = %s AND created_at < %s", [item_id, w.now])
+    if kind == "alias":
+        rows += await w.select(
+            ALIAS_KNOWERS, " AND alias_id = %s AND created_at < %s", [item_id, w.now]
+        )
+    before = {pcs[str(r["perspective_id"])] for r in rows if str(r["perspective_id"]) in pcs}
+    if kind == "connection":  # (the old lists: a player character's belief in it)
+        before |= set((await connection_knowers(w, [item_id])).get(item_id, [])) & set(pcs.values())
+    dropping = before - set(chosen)
+    if not dropping:
+        return set(), set()
+    from dmbot.memory import public_guard
+
+    await public_guard.ask_knowers(w, _GUARDED_TABLE[kind], item_id, dropping)
+    return dropping, {view for view, entity in pcs.items() if entity in dropping}
+
+
+async def take_off(w: Changes, kind: str, item_id: str, entity_ids: Collection[str]) -> None:
+    """Make it secret on a 🤫 knowers question (#4524): exactly these player characters stop knowing
+    this name or connection, as the DM's own choice. Only their rows go (who-knows rows, a name's
+    older list, and for a connection a 0.0 belief in place of theirs, as `set_connection_knowers`
+    does); everyone else keeps what they know and how sure they are."""
+    if not w.dm_chose_secret:
+        raise ValueError("Only the DM's own choice takes someone off.")
+    off = set(entity_ids)
+    if not off or kind not in _GUARDED_TABLE:
+        return
+    column, _ = _COLUMNS[kind]
+    views = {
+        str(r["id"]): str(r["entity_id"])
+        for r in await w.select(PERSPECTIVES, " AND entity_id = ANY(%s)", [sorted(off)])
+    }
+    if not views:
+        return
+    for row in await w.select(
+        KNOWERS, f" AND {column} = %s AND perspective_id = ANY(%s)", [item_id, sorted(views)],
+        dormant=True,
+    ):  # fmt: skip
+        await w.delete(KNOWERS, row["id"])
+    if kind == "alias":
+        old = await w.select(
+            ALIAS_KNOWERS,
+            " AND alias_id = %s AND perspective_id = ANY(%s)",
+            [item_id, sorted(views)],
+        )
+        for row in old:
+            await w.delete(ALIAS_KNOWERS, row["id"])
+    elif kind == "connection":
+        believed = set((await connection_knowers(w, [item_id])).get(item_id, []))
+        for view_id, entity_id in views.items():
+            if entity_id in believed:
+                await beliefs.add_belief(w, view_id, item_id, 0.0, SECRET_PLOT)
+
+
+async def add_common(
+    w: Changes, kind: str, statement_ids: Sequence[str], certainty: float = KNOWN
+) -> int:
+    """Common knowledge (#4537, docs/design/party_knowledge.md §4): these statements are known to
+    every character, now or later, as one row each for the campaign's "everyone" point of view. For
+    a World read's statements (a smart guess's "world" ones at its guess certainty) and, in slice
+    1b, the DM's "Everyone knows this". Only adds: a row already there keeps its certainty unless
+    this one is surer. The gate counts it while the statement's own flags show it. Returns how many
+    rows were added or raised."""
+    from dmbot.memory import beliefs as views_of
+
+    if kind not in _COLUMNS:
+        raise MemoryRuleError(NO_SUCH_STATEMENT)
+    if not 0.0 < certainty <= KNOWN:
+        raise MemoryRuleError(BAD_CERTAINTY)
+    ids = sorted(set(statement_ids))
+    if not ids:
+        return 0
+    column, table = _COLUMNS[kind]
+    live = {
+        str(r["id"])
+        for r in await w.select(table, " AND id = ANY(%s)", [ids])
+        if r.get("status") not in ("rejected", "merged")
+    }
+    view = await views_of.everyone_id(w)
+    have = {
+        str(r[column]): r
+        for r in await w.select(
+            KNOWERS, f" AND {column} = ANY(%s) AND perspective_id = %s", [ids, view], dormant=True
+        )
+    }
+    changed = 0
+    for statement_id in ids:
+        if statement_id not in live:
+            continue
+        row = have.get(statement_id)
+        if row is None:
+            await w.insert(
+                KNOWERS, {**_row(column, statement_id, view, w.now), "confidence": certainty}
+            )
+            changed += 1
+        elif float(row["confidence"]) < certainty:
+            await w.update(KNOWERS, row["id"], {"confidence": certainty})
+            changed += 1
+    return changed
+
+
+async def remove_common(w: Changes, kind: str, statement_ids: Sequence[str]) -> int:
+    """Common knowledge taken back (#4537 slice 1b): the DM's own choice (`dm_chose_secret`), as
+    another answer on "Who knows this?". The "everyone" rows of these statements go, logged, so
+    Undo brings them back. Returns how many went."""
+    if not w.dm_chose_secret:
+        raise ValueError("Only the DM's own choice takes common knowledge back.")
+    if kind not in _COLUMNS or not statement_ids:
+        return 0
+    column, _ = _COLUMNS[kind]
+    views = [str(r["id"]) for r in await w.select(PERSPECTIVES, " AND kind = 'everyone'")]
+    if not views:
+        return 0
+    rows = await w.select(
+        KNOWERS, f" AND {column} = ANY(%s) AND perspective_id = ANY(%s)",
+        [list(statement_ids), views], dormant=True,
+    )  # fmt: skip
+    for row in rows:
+        await w.delete(KNOWERS, row["id"])
+    return len(rows)
+
+
+async def common_of(scope: Scope, kind: str, statement_ids: Sequence[str]) -> set[str]:
+    """Which of these statements hold a common-knowledge row (#4537), whatever their flags say.
+    Awake rows only, unlike `remove_common` (which also takes sleeping ones): nothing puts an
+    "everyone" row to sleep today (`_sleep` touches player views only). If that changes, decide
+    here whether a sleeping row still makes the page say 🌍, or the two will disagree."""
+    if kind not in _COLUMNS or not statement_ids:
+        return set()
+    column, _ = _COLUMNS[kind]
+    views = [str(r["id"]) for r in await scope.select(PERSPECTIVES, " AND kind = 'everyone'")]
+    if not views:
+        return set()
+    rows = await scope.select(
+        KNOWERS, f" AND {column} = ANY(%s) AND perspective_id = ANY(%s)",
+        [list(statement_ids), views],
+    )  # fmt: skip
+    return {str(r[column]) for r in rows}
 
 
 async def _known_characters(w: Scope, character_ids: Sequence[str]) -> dict[str, bool]:
@@ -141,7 +307,7 @@ async def set_statement_knowers(
         raise MemoryRuleError(BAD_CERTAINTY)
     chosen = await _known_characters(w, list(sure))
     views = {i: await _view_for(w, i, player) for i, player in chosen.items()}
-    await _drop_asleep(w, column, statement_id)
+    marks = await _drop_asleep(w, column, statement_id)
     have = {
         r["perspective_id"]: r
         for r in await w.select(KNOWERS, f" AND {column} = %s", [statement_id])
@@ -152,12 +318,21 @@ async def set_statement_knowers(
                 KNOWERS,
                 {"id": new_id(), "perspective_id": view_id, "about_entity_id": None,
                  "state_id": None, "relation_id": None, "alias_id": None,
-                 column: statement_id, "created_at": w.now, "confidence": sure[entity_id]},
+                 column: statement_id, "created_at": w.now, "confidence": sure[entity_id],
+                 "backstory_of": marks.get(view_id)},
             )  # fmt: skip
         elif have[view_id]["confidence"] != sure[entity_id]:
             await w.update(KNOWERS, have[view_id]["id"], {"confidence": sure[entity_id]})
+    _kept, kept_views = await _players_kept(w, kind, statement_id, list(chosen))
+    # Common knowledge (#4537): the DM's own list (`dm_chose_secret`: Who knows this) says exactly
+    # who knows it, so it replaces "everyone"; any other write keeps it (public stays public, #4524)
+    common = (
+        set()
+        if w.dm_chose_secret
+        else {str(r["id"]) for r in await w.select(PERSPECTIVES, " AND kind = 'everyone'")}
+    )
     for view_id, row in have.items():
-        if view_id not in views.values():
+        if view_id not in views.values() and view_id not in kept_views and view_id not in common:
             await w.delete(KNOWERS, row["id"])
     return list(chosen)
 
@@ -258,13 +433,15 @@ async def learn(w: Changes, kind: str, statement_id: str, character_id: str) -> 
         raise MemoryRuleError(NOT_ONE_CHARACTER)
     player = found[0]["role"] == PLAYER_CHARACTER
     view = await _view_for(w, character_id, player)
-    await _drop_asleep(w, column, statement_id, [view])
+    marks = await _drop_asleep(w, column, statement_id, [view])
     changed = False
     have = await w.select(
         KNOWERS, f" AND {column} = %s AND perspective_id = %s", [statement_id, view]
     )
     if not have:
-        await w.insert(KNOWERS, _row(column, statement_id, view, w.now))
+        await w.insert(
+            KNOWERS, _row(column, statement_id, view, w.now) | {"backstory_of": marks.get(view)}
+        )
         changed = True
     elif have[0]["confidence"] < KNOWN:
         await w.update(KNOWERS, have[0]["id"], {"confidence": 1.0})  # (never down: up to sure)
@@ -311,7 +488,9 @@ async def know_own_disguise(w: Changes, relation_id: str, entity_id: str) -> Non
         await w.insert(KNOWERS, _row("relation_id", relation_id, view, w.now))
 
 
-async def mark_guess(w: Changes, kind: str, statement_ids: Sequence[str], certainty: float) -> int:
+async def mark_guess(
+    w: Changes, kind: str, statement_ids: Sequence[str], certainty: float, made_since: int
+) -> int:
     """The player characters who know these statements only because the AI guessed so (an upload's
     Smart guess, #2959) are recorded as sure to `certainty`, not 1.0: a guess is not the DM's word.
     Only the player characters' rows are touched, only down from sure, and no row is made or
@@ -332,6 +511,10 @@ async def mark_guess(w: Changes, kind: str, statement_ids: Sequence[str], certai
         f" AND {column} = ANY(%s) AND perspective_id = ANY(%s) AND confidence > %s",
         [list(statement_ids), views, certainty],
     )
+    # Only rows the caller's keep made (`made_since`, its own start: the keep ran in an earlier
+    # write, so this write's clock may have moved on): a player character already sure of it
+    # stays sure (#4524). Making someone less sure is never asked about, it is simply not done.
+    rows = [r for r in rows if r["created_at"] >= made_since]
     for row in rows:
         await w.update(KNOWERS, row["id"], {"confidence": certainty})
     return len(rows)
@@ -340,23 +523,53 @@ async def mark_guess(w: Changes, kind: str, statement_ids: Sequence[str], certai
 async def statement_knowers(
     scope: Scope, kind: str, statement_ids: Sequence[str]
 ) -> dict[str, list[str]]:
-    """For each of these statements, the characters who know it (their entry ids)."""
+    """For each of these statements, the characters who know it (their entry ids). Common
+    knowledge lists every player character (#4537), so the DM's list never reads as "only the
+    DM" for something every player knows."""
     out: dict[str, list[str]] = {}
     if not statement_ids:
         return out
     column, _ = _COLUMNS[kind]
     views = {
         r["id"]: r["entity_id"]
-        for r in await scope.select(PERSPECTIVES, " AND entity_id IS NOT NULL")
+        for r in await scope.select(
+            PERSPECTIVES, " AND (entity_id IS NOT NULL OR kind = 'everyone')"
+        )
     }
-    for row in await scope.select(KNOWERS, f" AND {column} = ANY(%s)", [list(statement_ids)]):
-        if row["perspective_id"] in views:
-            out.setdefault(row[column], []).append(views[row["perspective_id"]])
+    pcs: list[str] | None = None
+    rows = await scope.select(KNOWERS, f" AND {column} = ANY(%s)", [list(statement_ids)])
+    # (common knowledge counts as the gate counts it: only while the statement is shown, #4537)
+    common: dict[tuple[str, str], dict[str, float]] = {
+        (kind, str(r[column])): {gate.COMMON: 1.0}
+        for r in rows
+        if r["perspective_id"] in views and views[r["perspective_id"]] is None
+    }
+    await gate.common_while_shown(scope, common, {}, {})
+    for row in rows:
+        if row["perspective_id"] not in views:
+            continue
+        who = views[row["perspective_id"]]
+        if who is None and (kind, str(row[column])) not in common:
+            continue
+        if who is None:  # (common knowledge, #4537: every member of the party knows it, rule 13.1)
+            if pcs is None:
+                from dmbot.memory import party_record
+
+                pcs = await party_record.current_members(scope)
+            have = out.setdefault(row[column], [])
+            have.extend(p for p in pcs if p not in have)
+        elif who not in out.get(row[column], []):
+            out.setdefault(row[column], []).append(who)
     return out
 
 
 async def set_connection_knowers(
-    w: Changes, relation_id: str, character_ids: Sequence[str], *, players_only: bool = False
+    w: Changes,
+    relation_id: str,
+    character_ids: Sequence[str],
+    *,
+    players_only: bool = False,
+    listed: Collection[str] | None = None,
 ) -> list[str]:
     """Exactly these characters know this hidden connection (none: only the DM). A character not
     listed who knew it stops knowing (a 0.0 belief, so the history stays). The connection must be
@@ -364,7 +577,11 @@ async def set_connection_knowers(
     to choose. Returns the characters now knowing.
 
     `players_only`: the caller's list holds player characters only (the Discord menu), so only the
-    player characters' rows are replaced and an NPC who knows it keeps knowing (#3197)."""
+    player characters' rows are replaced and an NPC who knows it keeps knowing (#3197).
+
+    `listed`: the characters the caller's list showed (the website's, #4968). A character it didn't
+    show (DMbot guessed them after the page was read) is left as they are, and DMbot's guess of an
+    NPC it showed and the DM kept becomes the DM's word (see `_follow_player_list`)."""
     if w.source != DM:
         raise MemoryRuleError(ONLY_THE_DM)
     relation = await w.get(RELATIONS, relation_id)
@@ -373,6 +590,8 @@ async def set_connection_knowers(
     if not (relation["secret"] or relation["unrevealed"]):
         raise MemoryRuleError(NOT_HIDDEN)
     known = await _known_characters(w, character_ids)
+    for entity_id in (await _players_kept(w, "connection", relation_id, list(known)))[0]:
+        known[entity_id] = True  # (a player character who knew it keeps knowing: #4524)
     chosen = list(known)
     now = await connection_knowers(w, [relation_id])
     current = set(now.get(relation_id, []))
@@ -384,10 +603,12 @@ async def set_connection_knowers(
                 w, await _view_of(w, entity_id), relation_id, KNOWN, REVEALED_FACT
             )
     for entity_id in current - set(chosen):
+        if listed is not None and entity_id not in listed:
+            continue  # (the list never showed them: nothing the DM said is about them, #4968)
         await beliefs.add_belief(w, await _view_of(w, entity_id), relation_id, 0.0, SECRET_PLOT)
     # The same list in the one table the gate reads (#2995, slice 2b); the old beliefs stay what
     # the old readers read until slice 3.
-    await _follow_player_list(w, "connection", relation_id, known, players_only)
+    await _follow_player_list(w, "connection", relation_id, known, players_only, listed)
     return chosen
 
 
@@ -402,6 +623,8 @@ async def set_alias_knowers(
     if alias is None or alias["status"] == "rejected" or not alias["secret"]:
         raise MemoryRuleError(NOT_SECRET)
     known = await _known_characters(w, character_ids)
+    for entity_id in (await _players_kept(w, "alias", alias_id, list(known)))[0]:
+        known[entity_id] = True  # (a player character who knew it keeps knowing: #4524)
     chosen = list(known)
     views = {
         entity_id: await _view_for(w, entity_id, player) for entity_id, player in known.items()
@@ -425,6 +648,39 @@ async def set_alias_knowers(
     return chosen
 
 
+_ROW_OF: dict[str, LiteralString] = {
+    "about_entity_id": " AND about_entity_id = %s AND perspective_id = %s",
+    "state_id": " AND state_id = %s AND perspective_id = %s",
+    "relation_id": " AND relation_id = %s AND perspective_id = %s",
+    "alias_id": " AND alias_id = %s AND perspective_id = %s",
+}
+
+
+async def holds(w: Scope, kind: str, statement_id: str, entity_id: str) -> bool:
+    """Whether the character holds a row for this statement now (asleep or awake): a backstory's
+    write marks only a row it made, never one learned before (#4795)."""
+    column, _ = _COLUMNS[kind]
+    views = await w.select(PERSPECTIVES, " AND entity_id = %s", [entity_id])
+    if not views:
+        return False
+    return bool(
+        await w.select(KNOWERS, _ROW_OF[column], [statement_id, views[0]["id"]], dormant=True)
+    )
+
+
+async def mark_backstory(w: Changes, kind: str, statement_id: str, entity_id: str) -> None:
+    """The character's row for this statement came from the character's own backstory (#4795,
+    migration 0556): marked, in the caller's change (one Undo), so the party's copies never pass
+    it to another character (§5). Nothing when the character holds no row for it."""
+    column, _ = _COLUMNS[kind]
+    views = await w.select(PERSPECTIVES, " AND entity_id = %s", [entity_id])
+    if not views:
+        return
+    for row in await w.select(KNOWERS, _ROW_OF[column], [statement_id, views[0]["id"]]):
+        if row["backstory_of"] != entity_id:
+            await w.update(KNOWERS, row["id"], {"backstory_of": entity_id})
+
+
 async def _character_views(w: Scope, players_only: bool) -> set[str]:
     """The views a "who knows" save may replace: every character's, or only the player
     characters' (a list that never offered an NPC must not drop one, #3197). The table's own and
@@ -439,24 +695,53 @@ async def _follow_player_list(
     statement_id: str,
     chosen: Mapping[str, bool],
     players_only: bool = False,
+    listed: Collection[str] | None = None,
 ) -> None:
     """The old "Who knows this?" writers (`chosen`: each character, with whether it is a player's):
     make the characters in the new list exactly those (players and NPCs, #3197: one not picked
     stops knowing), keep every other view's rows and the certainty of a character who stays
-    (#2995, slice 2b)."""
+    (#2995, slice 2b).
+
+    `listed`: the characters the DM's list showed (the website's, which shows NPCs and marks
+    DMbot's guesses; #4968, Supervisor's ruling). When it is given:
+    - DMbot's guess of an NPC the DM keeps (a row below 1.0, `add_guessed`) becomes the DM's word,
+      1.0: the DM picked them on a list that showed the guess;
+    - a character the list didn't show (a guess added after the page was read) is left as it is.
+    Without it (Discord, every other caller), everything is as before. A row a hide put to sleep
+    still goes whatever the list showed (`_drop_asleep`: the DM's list replaces those)."""
     column, _ = _COLUMNS[kind]
     views = {i: await _view_for(w, i, player) for i, player in chosen.items()}
-    await _drop_asleep(w, column, statement_id)
+    marks = await _drop_asleep(w, column, statement_id)
     pcs = await _character_views(w, players_only)
     have = {
         r["perspective_id"]: r
         for r in await w.select(KNOWERS, f" AND {column} = %s", [statement_id])
     }
+    npcs: set[str] = set()
+    owner: dict[str, str] = {}
+    if listed is not None:
+        npcs = {str(r["id"]) for r in await w.select(PERSPECTIVES, " AND kind = %s", [NPC_VIEW])}
+        owner = {
+            str(r["id"]): str(r["entity_id"])
+            for r in await w.select(PERSPECTIVES, " AND id = ANY(%s)", [sorted(have)])
+        }
     for view_id in views.values():
         if view_id not in have:
-            await w.insert(KNOWERS, _row(column, statement_id, view_id, w.now))
+            await w.insert(
+                KNOWERS,
+                _row(column, statement_id, view_id, w.now) | {"backstory_of": marks.get(view_id)},
+            )
+        elif (
+            listed is not None
+            and not players_only
+            and view_id in npcs
+            and float(have[view_id]["confidence"]) < KNOWN
+        ):
+            await w.update(KNOWERS, have[view_id]["id"], {"confidence": KNOWN})
     for view_id, row in have.items():
         if view_id in pcs and view_id not in views.values():
+            if listed is not None and owner.get(view_id) not in listed:
+                continue  # (the list never showed them: nothing the DM said is about them)
             await w.delete(KNOWERS, row["id"])
 
 
@@ -823,40 +1108,91 @@ async def fold_knowers(
         column = next(c for c in columns if moved.get(c, row[c]) is not None)
         return column, str(moved.get(column, row[column])), str(moved["perspective_id"])
 
-    seen: set[tuple[str, str, str]] = set()
+    seen: dict[tuple[str, str, str], dict[str, Any]] = {}
     changing: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for row in rows:
         moved = after(row)
         if moved["perspective_id"] == row["perspective_id"] and (
             moved["about_entity_id"] == row["about_entity_id"]
         ):
-            seen.add(key(row, moved))
+            seen[key(row, moved)] = row
         else:
             changing.append((row, moved))
     for row, moved in changing:
         k = key(row, moved)
-        if k in seen:
+        held = seen.get(k)
+        if held is not None and not _stronger(row, held):
             await w.delete(KNOWERS, row["id"])
-        else:
-            seen.add(k)
-            await w.update(KNOWERS, row["id"], moved)
+            continue
+        if held is not None:  # (the moving row is the stronger: it stays, the weaker goes, #4524)
+            await w.delete(KNOWERS, held["id"])
+        seen[k] = row
+        await w.update(KNOWERS, row["id"], moved)
     await rehome_hidden_by(w, keep_id, gone_id, rows)
 
 
-async def move_rows(w: Changes, column: str, old_id: str, new_id: str) -> None:
+def _stronger(row: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Of two who-knows rows for one character and statement (a fold or merge meets both), whether
+    `row` is the one to keep: awake beats asleep, then the surer (#4524: knowledge is never taken
+    away or lowered by a merge). A tie keeps `other`."""
+    return (not row["hidden_by"], float(row["confidence"])) > (
+        not other["hidden_by"],
+        float(other["confidence"]),
+    )
+
+
+async def move_rows(w: Changes, column: str, old_id: str, new_id: str, *, asleep: str = "") -> None:
     """A statement is folded into its twin (the same name or connection Ken already had, #3037):
     whoever knew the folded one knows the twin, and nothing is lost with the copy that goes. A
-    character the twin already lists keeps its own row. `column`: which statement column of the
-    list (`relation_id` or `alias_id`)."""
+    character on both keeps the stronger of its two rows (`_stronger`), so a fold never takes
+    knowledge away or makes anyone less sure (#4524). `column`: which statement column of the
+    list (`relation_id` or `alias_id`). `asleep`: a 🤫 question's id: a row that arrives for
+    someone the twin didn't list sleeps under it until the DM answers (`wake_under`)."""
     mine = await w.select(KNOWERS, f" AND {column} = %s", [new_id], dormant=True)
-    have = {r["perspective_id"] for r in mine}
+    have = {r["perspective_id"]: r for r in mine}
     folded = await w.select(KNOWERS, f" AND {column} = %s", [old_id], dormant=True)
-    for row in sorted(folded, key=lambda r: bool(r["hidden_by"])):
-        if row["perspective_id"] in have:
+    for row in folded:
+        held = have.get(row["perspective_id"])
+        if held is not None and not _stronger(row, held):
             await w.delete(KNOWERS, row["id"])
+            continue
+        if held is not None:  # (the folded row is the stronger: it stays, the weaker goes, #4524)
+            await w.delete(KNOWERS, held["id"])
+        have[row["perspective_id"]] = row
+        moved: dict[str, Any] = {column: new_id}
+        if asleep and held is None:  # (asleep until the DM answers `asleep`, a 🤫 question)
+            moved["hidden_by"] = _joined(row["hidden_by"], [asleep])
+        await w.update(KNOWERS, row["id"], moved)
+
+
+async def move_alias_list(w: Changes, old_id: str, new_id: str) -> None:
+    """`move_rows` for a name's older per-name list (#2935): whoever was on the folded copy's list
+    is on the twin's; one already there keeps its own row (#4524: nobody stops knowing). The list
+    has no certainty and no sleep mark, so two rows for one character say the same thing and
+    either one keeps it (`_stronger` has nothing to compare)."""
+    have = {
+        r["perspective_id"] for r in await w.select(ALIAS_KNOWERS, " AND alias_id = %s", [new_id])
+    }
+    for row in await w.select(ALIAS_KNOWERS, " AND alias_id = %s", [old_id]):
+        if row["perspective_id"] in have:
+            await w.delete(ALIAS_KNOWERS, row["id"])
         else:
             have.add(row["perspective_id"])
-            await w.update(KNOWERS, row["id"], {column: new_id})
+            await w.update(ALIAS_KNOWERS, row["id"], {"alias_id": new_id})
+
+
+async def wake_under(w: Changes, column: str, statement_id: str, mark: str) -> None:
+    """The rows of this statement that slept under `mark` (a 🤫 question's id, `move_rows`) wake:
+    the DM answered Let them know (#4524). Logged, so the answer's Undo puts them back to sleep."""
+    rows = await w.select(KNOWERS, f" AND {column} = %s", [statement_id], dormant=True)
+    await w.update_rows(
+        KNOWERS,
+        {
+            r["id"]: {"hidden_by": [h for h in r["hidden_by"] if h != mark]}
+            for r in rows
+            if mark in r["hidden_by"]
+        },
+    )
 
 
 # ---- the old flags keep the lists in step (slice 2b) --------------------------------------------
@@ -890,20 +1226,29 @@ _KNOWN_COLUMN_OF = {
 
 
 async def _player_views(w: Changes) -> list[str]:
-    """The player characters' points of view, made for a player's character that has none. Cached
-    for the write and dropped when a character entry is written (`Changes._knowers_follow`). A
-    player character added later knows nothing that was shown before it (Supervisor's answer on
-    #2995: it learns from then on; the DM adds older knowledge with Who knows this)."""
+    """The current party's points of view (`party_record.current_members`, #4537), made for a
+    player's character that has none. Cached for the write and dropped when a character entry is
+    written (`Changes._knowers_follow`). A player character added later knows nothing that was
+    shown before it (Supervisor's answer on #2995: it learns from then on; the DM adds older
+    knowledge with Who knows this)."""
     cached = w.player_views
     if cached is None:
-        pcs = await w.select(
-            ENTITIES,
-            " AND type = 'character' AND role = %s AND status = %s",
-            [PLAYER_CHARACTER, CONFIRMED],
-        )
-        cached = [await _view_of(w, str(e["id"])) for e in pcs]
+        from dmbot.memory import party_record  # ("the party" is one function, #4537 rule 13.1)
+
+        pcs = await party_record.current_members(w)
+        cached = [await _view_of(w, e) for e in pcs]
         w.player_views = cached
     return cached
+
+
+async def _all_player_views(w: Changes) -> list[str]:
+    """Every player character's point of view, one who left the party included (#4537): what
+    takes knowledge away or gives it back (a hide, a sleep, a wake) is about the players, not the
+    party. A character who left keeps what they knew (§6), so a statement hidden after they left
+    is put out of their reach too, and one woken again comes back to them as to everyone."""
+    from dmbot.memory import party_record
+
+    return [await _view_of(w, e) for e in await party_record.player_characters(w)]
 
 
 def _row(column: str, statement_id: str, view_id: str, now: int) -> dict[str, Any]:
@@ -916,12 +1261,15 @@ def _row(column: str, statement_id: str, view_id: str, now: int) -> dict[str, An
 
 async def _drop_asleep(
     w: Changes, column: str, statement_id: str, views: Collection[str] | None = None
-) -> None:
+) -> dict[str, str]:
     """The DM names who knows a statement: the rows a hide put to sleep for it are final now, the
     DM's list replaces them (they go, Undo brings them back), and a hide's 0.0 belief in a
     connection becomes the DM's own, so nothing the hide marked comes back over what the DM said
     (#3082). A (statement, point of view) is one thing: the row and the belief change together.
-    `views`: only these points of view (one character learning it, `learn`), else all."""
+    `views`: only these points of view (one character learning it, `learn`), else all. Returns the
+    marks of the rows it dropped (point of view → whose backstory, #4795), so a row written again
+    for the same point of view keeps it: a list saved over a hidden backstory row never unmarks
+    it."""
     asleep = await w.select(
         KNOWERS,
         f" AND {column} = %s AND cardinality(hidden_by) > 0"
@@ -930,10 +1278,13 @@ async def _drop_asleep(
         dormant=True,
     )
     if not asleep:
-        return
+        return {}
+    kept_marks = {
+        str(r["perspective_id"]): str(r["backstory_of"]) for r in asleep if r["backstory_of"]
+    }
     await w.delete_where_in(KNOWERS, "id", [r["id"] for r in asleep])
     if column != "relation_id":
-        return
+        return kept_marks
     marked: dict[str, dict[str, Any]] = {}
     for row in await w.select(
         BELIEFS,
@@ -945,6 +1296,7 @@ async def _drop_asleep(
         else:
             marked.pop(row["perspective_id"], None)  # (a newer belief is the DM's already)
     await w.update_rows(BELIEFS, {r["id"]: {"hidden_by": []} for r in marked.values()})
+    return kept_marks
 
 
 async def rehome_hidden_by(
@@ -978,10 +1330,22 @@ async def _open(w: Changes, column: str, items: Sequence[tuple[str, bool]]) -> N
     """Make these statements known to every player character (`items`: id, is it new). A statement
     that existed may already have rows (the DM's own list): those stay."""
     views = await _player_views(w)
-    if not views or not items:
+    if not items:
         return
     have: set[tuple[str, str]] = set()
     old = [i for i, new in items if not new]
+    if old:  # (a row `_close` put to sleep for a character who had left wakes, #4537 §6)
+        rows = await w.select(KNOWERS, f" AND {column} = ANY(%s)", [old], dormant=True)
+        await w.update_rows(
+            KNOWERS,
+            {
+                r["id"]: {"hidden_by": [h for h in r["hidden_by"] if h != r[column]]}
+                for r in rows
+                if r[column] in r["hidden_by"]
+            },
+        )
+    if not views:
+        return
     if old:
         for r in await w.select(KNOWERS, f" AND {column} = ANY(%s)", [old], dormant=True):
             have.add(
@@ -1009,52 +1373,442 @@ async def inherit_table_rows(w: Changes, joined: Sequence[str]) -> int:
     character holds it), nor a DM-only, NPC-only or sleeping row (those are held by no player
     character, or are left out of `select`). With no other player character there is no table
     to copy, so what the flags show the players is given instead (the rule of `follow_flags`).
-    Logged in the joining change, so one Undo takes it back. Returns the rows made."""
+    Logged in the joining change, so one Undo takes it back. With `DMBOT_PARTY_JOIN` on it runs
+    only on the DM's word (#4537 rule 13.4: "What the party knows"). Returns how many statements
+    were given (to one character or several), the number `party_known_count` showed."""
     if not joined:
         return 0
-    chars = await w.select(
-        ENTITIES,
-        " AND type = 'character' AND role = %s AND status = %s",
-        [PLAYER_CHARACTER, CONFIRMED],
-    )
-    ids = {str(e["id"]) for e in chars}
+    from dmbot.memory import party_record  # ("the party" is one function, #4537 rule 13.1)
+
+    ids = set(await party_record.current_members(w))
     new = [i for i in dict.fromkeys(joined) if i in ids]
     if not new:
         return 0
     new_views = {i: await _view_of(w, i) for i in new}
     w.player_views = None  # (made views may have changed the list)
-    others = {await _view_of(w, i) for i in ids - set(new)}
+    others = {await _view_of(w, i) for i in await _caught_up(w, ids - set(new))}
+    made = await _inherit_plan(w, list(new_views.values()), others)
+    await w.insert_many(
+        KNOWERS, [_row(c, st, v, w.now) | {"confidence": sure} for c, st, v, sure in made]
+    )
+    return len({(c, st) for c, st, _, _ in made})
+
+
+async def party_known_count(r: Scope, joined: Sequence[str]) -> int:
+    """How many statements `inherit_table_rows` would give these characters now, read without
+    writing (the join question's "212 things", which the answer then copies: Supervisor's ruling
+    on #4537, "the count uses the gate's own count"). A character with no point of view yet holds
+    nothing."""
+    from dmbot.memory import party_record
+
+    ids = set(await party_record.current_members(r))
+    new = [i for i in dict.fromkeys(joined) if i in ids]
+    if not new:
+        return 0
+    views = {
+        str(p["entity_id"]): str(p["id"])
+        for p in await r.select(PERSPECTIVES, " AND entity_id = ANY(%s)", [sorted(ids)])
+    }
+    caught_up = await _caught_up(r, ids - set(new))
+    if any(i not in views for i in caught_up):
+        return 0  # (another member with no point of view holds nothing: nothing is shared by all)
+    others = {views[i] for i in caught_up}
+    new_views = [views.get(i, f"(none:{i})") for i in new]
+    made = await _inherit_plan(r, new_views, others)
+    return len({(c, st) for c, st, _, _ in made})
+
+
+async def _caught_up(r: Scope, members: set[str]) -> set[str]:
+    """The other members a copy is taken from (Supervisor's ruling on #4780): not one whose own
+    join question is still waiting (not yet caught up, so its gaps aren't the party's). One told
+    "Only what everyone knows" stays in (§5). With none left, the copy falls back to what the
+    flags show, as for a campaign's first characters (`_inherit_plan` with no others)."""
+    from dmbot.memory import join_questions
+
+    waiting = await join_questions.waiting_entities(r.conn, *r.ids)
+    return members - waiting
+
+
+async def _inherit_plan(
+    r: Scope,
+    new_views: Sequence[str],
+    others: set[str],
+    only: Mapping[str, Collection[str]] | None = None,
+) -> list[tuple[str, str, str, float]]:
+    """(column, statement, view, sureness) for each row `inherit_table_rows` would make, or with
+    `only` (column → statement ids: one card's, "Tell Mira") just those statements, read in SQL
+    so a card's draw never reads the whole campaign; with `only` and no others, nothing (there is
+    no party to tell from)."""
+    if only is not None and not others:
+        return []
+    where, params = _only_where(only)
     held: dict[tuple[str, str], dict[str, float]] = {}
     asleep: set[tuple[str, str, str]] = set()  # (column, statement, view) put to sleep by a hide
-    for r in await w.select(KNOWERS, " AND cardinality(hidden_by) > 0", dormant=True):
+    for row in await r.select(
+        KNOWERS, " AND cardinality(hidden_by) > 0" + where, params, dormant=True
+    ):
         for column in ("about_entity_id", "state_id", "relation_id", "alias_id"):
-            if r[column] is not None:
-                asleep.add((column, r[column], r["perspective_id"]))
-    for r in await w.select(KNOWERS):
+            if row[column] is not None:
+                asleep.add((column, row[column], row["perspective_id"]))
+    plain: dict[tuple[str, str], set[str]] = {}  # (who holds it NOT from their own backstory)
+    for row in await r.select(KNOWERS, where, params):
         for column in ("about_entity_id", "state_id", "relation_id", "alias_id"):
-            if r[column] is not None:
-                held.setdefault((column, r[column]), {})[r["perspective_id"]] = float(
-                    r["confidence"]
+            if row[column] is not None:
+                held.setdefault((column, row[column]), {})[row["perspective_id"]] = float(
+                    row["confidence"]
                 )
+                if row["backstory_of"] is None:
+                    plain.setdefault((column, row[column]), set()).add(row["perspective_id"])
     wanted: dict[tuple[str, str], float] = {}
     if others:
         for key, who in held.items():
-            if others <= set(who):
+            # (all the others know it, and one of them NOT only from their own backstory: §5,
+            # another character's backstory is never copied, #4795)
+            if others <= set(who) and others & plain.get(key, set()):
                 wanted[key] = min(who[o] for o in others)
     else:
-        wanted = await _shown_by_flags(w)
-    made = [
-        _row(column, statement, view, w.now) | {"confidence": sure}
+        wanted = await _shown_by_flags(r)
+    return [
+        (column, statement, view, sure)
         for (column, statement), sure in wanted.items()
-        for view in new_views.values()
+        for view in new_views
         if view not in held.get((column, statement), {})
         and (column, statement, view) not in asleep  # (a sleeping row wakes by itself)
     ]
-    await w.insert_many(KNOWERS, made)
-    return len(made)
 
 
-async def _shown_by_flags(w: Changes) -> dict[tuple[str, str], float]:
+_ONLY_COLUMNS = ("about_entity_id", "state_id", "relation_id", "alias_id")
+# "Catch up" copies what every other member knows, so one other is enough: a row from that
+# character's own backstory is marked (`backstory_of`, #4795) and never counts (`_inherit_plan`).
+TELL_FROM = 1
+
+
+def _only_where(only: Mapping[str, Collection[str]] | None) -> tuple[LiteralString, list[Any]]:
+    """The SQL that keeps `_inherit_plan` to one card's statements (none: everything)."""
+    if only is None:
+        return "", []
+    return (
+        " AND (about_entity_id = ANY(%s) OR state_id = ANY(%s) OR relation_id = ANY(%s)"
+        " OR alias_id = ANY(%s))",
+        [sorted(only.get(c, ())) for c in _ONLY_COLUMNS],
+    )
+
+
+async def card_statements(r: Scope, entity_id: str) -> dict[str, set[str]]:
+    """What one name card shows, for "Tell Mira" (#4537 slice 4b, §5): the entry, its other names,
+    its conditions and its connections, and for a story thread (a quest, a mystery…) the entries
+    its connections name too (who is involved, its clues and parts). Column → statement ids."""
+    out: dict[str, set[str]] = {c: set() for c in _ONLY_COLUMNS}
+    found = await r.select(ENTITIES, " AND id = %s", [entity_id])
+    if not found:
+        return out
+    out["about_entity_id"].add(entity_id)
+    out["alias_id"] |= {
+        str(a["id"]) for a in await r.select(ALIASES, " AND entity_id = %s", [entity_id])
+    }
+    out["state_id"] |= {
+        str(a["id"]) for a in await r.select(STATES, " AND entity_id = %s", [entity_id])
+    }
+    thread = found[0]["type"] in THREAD_TYPES
+    for rel in await r.select(
+        RELATIONS, " AND (subject_id = %s OR object_id = %s)", [entity_id, entity_id]
+    ):
+        out["relation_id"].add(str(rel["id"]))
+        if thread:  # (a quest's card names its people and places: they come with it)
+            other = rel["object_id"] if rel["subject_id"] == entity_id else rel["subject_id"]
+            out["about_entity_id"].add(str(other))
+    return out
+
+
+async def tell_plan(
+    r: Scope,
+    member_id: str,
+    only: Mapping[str, Collection[str]],
+    view: str | None = None,
+    *,
+    choosing: Collection[str] = (),
+) -> list[tuple[str, str, str, float]]:
+    """The rows "Tell Mira" would write (#4537 slice 4b): every statement in `only` that all the
+    OTHER current members know (not one whose own join question still waits, as the join copy
+    does) and Mira doesn't, at the least sure of theirs; never what only some know, a backstory,
+    or a row a hide put to sleep (`_inherit_plan`). Nothing for one not in the party now, or with
+    nobody else in it. `view`: Mira's point of view (None: not made yet, so Mira holds nothing)."""
+    from dmbot.memory import join_questions, party_record
+
+    ids = set(await party_record.current_members(r))
+    if member_id not in ids:
+        return []
+    if member_id not in choosing and member_id in await join_questions.waiting_entities(
+        r.conn, *r.ids
+    ):
+        return []  # (one whose own join question waits is caught up by answering it)
+    # (`choosing`: the characters of one join question, caught up together by "Let me choose":
+    # none of them is one of "the others")
+    caught_up = await _caught_up(r, ids - {member_id} - set(choosing))
+    if len(caught_up) < TELL_FROM:
+        return []
+    views = {
+        str(p["entity_id"]): str(p["id"])
+        for p in await r.select(PERSPECTIVES, " AND entity_id = ANY(%s)", [sorted(caught_up)])
+    }
+    if any(i not in views for i in caught_up):
+        return []  # (a member with no point of view holds nothing: nothing is known by all)
+    if view is None:
+        mine = await r.select(PERSPECTIVES, " AND entity_id = %s", [member_id])
+        view = str(mine[0]["id"]) if mine else f"(none:{member_id})"
+    return await _inherit_plan(r, [view], set(views.values()), only)
+
+
+async def tell_counts(r: Scope, only: Mapping[str, Collection[str]]) -> dict[str, int]:
+    """For a card's draw: how many things `tell_plan` would give each current member (only those
+    with any), with every row read once, never once per member. The same rule as `tell_plan`."""
+    from dmbot.memory import join_questions, party_record
+
+    members = await party_record.current_members(r)
+    waiting = await join_questions.waiting_entities(r.conn, *r.ids)
+    caught = [m for m in members if m not in waiting]
+    if len(caught) < TELL_FROM:
+        return {}
+    views = {
+        str(p["entity_id"]): str(p["id"])
+        for p in await r.select(PERSPECTIVES, " AND entity_id = ANY(%s)", [sorted(members)])
+    }
+    where, params = _only_where(only)
+    held: dict[tuple[str, str], set[str]] = {}
+    plain: dict[tuple[str, str], set[str]] = {}  # (not from the holder's own backstory, #4795)
+    asleep: set[tuple[str, str, str]] = set()
+    for row in await r.select(
+        KNOWERS, " AND cardinality(hidden_by) > 0" + where, params, dormant=True
+    ):
+        for column in _ONLY_COLUMNS:
+            if row[column] is not None:
+                asleep.add((column, row[column], row["perspective_id"]))
+    for row in await r.select(KNOWERS, where, params):
+        for column in _ONLY_COLUMNS:
+            if row[column] is not None:
+                held.setdefault((column, row[column]), set()).add(row["perspective_id"])
+                if row["backstory_of"] is None:
+                    plain.setdefault((column, row[column]), set()).add(row["perspective_id"])
+    out: dict[str, int] = {}
+    for member in caught:
+        others = [o for o in caught if o != member]
+        if len(others) < TELL_FROM or any(o not in views for o in others):
+            continue
+        mine, theirs = views.get(member), {views[o] for o in others}
+        n = sum(
+            1
+            for (column, statement), who in held.items()
+            if theirs <= who
+            and theirs & plain.get((column, statement), set())
+            and mine not in who
+            and (column, statement, mine or "") not in asleep
+        )
+        if n:
+            out[member] = n
+    return out
+
+
+async def session_statements(r: Scope, started_at: int) -> dict[str, set[str]]:
+    """What came up in one session ("Let me choose", by session; Supervisor's ruling G on #4537):
+    the entries mentioned in it, the names first heard in it, and the connections and conditions
+    dated from it. Lore and what the DM typed have no session, so they are never in one."""
+    out: dict[str, set[str]] = {c: set() for c in _ONLY_COLUMNS}
+    cur = await r.conn.execute(
+        "SELECT DISTINCT entity_id FROM memory_mentions WHERE guild_id = %s AND campaign_id = %s"
+        " AND session_started_at = %s",
+        (*r.ids, started_at),
+    )
+    out["about_entity_id"] |= {str(x["entity_id"]) for x in await cur.fetchall()}
+    cur = await r.conn.execute(
+        "SELECT a.id FROM memory_aliases a JOIN memory_name_sessions n ON n.guild_id = a.guild_id"
+        " AND n.campaign_id = a.campaign_id AND n.entity_id = a.entity_id"
+        " WHERE a.guild_id = %s AND a.campaign_id = %s AND n.session_started_at = %s",
+        (*r.ids, started_at),
+    )
+    out["alias_id"] |= {str(x["id"]) for x in await cur.fetchall()}
+    out["relation_id"] |= {
+        str(x["id"]) for x in await r.select(RELATIONS, " AND from_session_at = %s", [started_at])
+    }
+    out["state_id"] |= {
+        str(x["id"]) for x in await r.select(STATES, " AND from_session_at = %s", [started_at])
+    }
+    return out
+
+
+async def sessions_statements(r: Scope, starts: Collection[int]) -> dict[int, dict[str, set[str]]]:
+    """`session_statements` for many sessions at once (the "Let me choose" page): four reads in
+    all, never four per session. Names: only public ones, of an entry first named in that session
+    (a name's own session isn't kept, and a secret one is never credited to a session)."""
+    out: dict[int, dict[str, set[str]]] = {s: {c: set() for c in _ONLY_COLUMNS} for s in starts}
+    if not out:
+        return out
+    wanted = sorted(out)
+    cur = await r.conn.execute(
+        "SELECT DISTINCT session_started_at AS at, entity_id FROM memory_mentions"
+        " WHERE guild_id = %s AND campaign_id = %s AND session_started_at = ANY(%s)",
+        (*r.ids, wanted),
+    )
+    for x in await cur.fetchall():
+        out[int(x["at"])]["about_entity_id"].add(str(x["entity_id"]))
+    cur = await r.conn.execute(
+        "SELECT n.session_started_at AS at, a.id FROM memory_aliases a"
+        " JOIN memory_name_sessions n ON n.guild_id = a.guild_id"
+        " AND n.campaign_id = a.campaign_id AND n.entity_id = a.entity_id"
+        " WHERE a.guild_id = %s AND a.campaign_id = %s AND n.session_started_at = ANY(%s)"
+        " AND NOT a.secret",
+        (*r.ids, wanted),
+    )
+    for x in await cur.fetchall():
+        out[int(x["at"])]["alias_id"].add(str(x["id"]))
+    for table, column in ((RELATIONS, "relation_id"), (STATES, "state_id")):
+        for x in await r.select(table, " AND from_session_at = ANY(%s)", [wanted]):
+            out[int(x["from_session_at"])][column].add(str(x["id"]))
+    return out
+
+
+async def cards_statements(r: Scope, entity_ids: Collection[str]) -> dict[str, dict[str, set[str]]]:
+    """`card_statements` for many entries at once (the "Let me choose" page's story threads): four
+    reads in all."""
+    out: dict[str, dict[str, set[str]]] = {e: {c: set() for c in _ONLY_COLUMNS} for e in entity_ids}
+    if not out:
+        return out
+    wanted = sorted(out)
+    kinds = {
+        str(e["id"]): e["type"] for e in await r.select(ENTITIES, " AND id = ANY(%s)", [wanted])
+    }
+    for e in list(out):
+        if e not in kinds:
+            del out[e]
+        else:
+            out[e]["about_entity_id"].add(e)
+    for a in await r.select(ALIASES, " AND entity_id = ANY(%s)", [wanted]):
+        if str(a["entity_id"]) in out:
+            out[str(a["entity_id"])]["alias_id"].add(str(a["id"]))
+    for st in await r.select(STATES, " AND entity_id = ANY(%s)", [wanted]):
+        if str(st["entity_id"]) in out:
+            out[str(st["entity_id"])]["state_id"].add(str(st["id"]))
+    for rel in await r.select(
+        RELATIONS, " AND (subject_id = ANY(%s) OR object_id = ANY(%s))", [wanted, wanted]
+    ):
+        for end, other in (
+            (rel["subject_id"], rel["object_id"]),
+            (rel["object_id"], rel["subject_id"]),
+        ):
+            if str(end) in out:
+                out[str(end)]["relation_id"].add(str(rel["id"]))
+                if kinds[str(end)] in THREAD_TYPES:
+                    out[str(end)]["about_entity_id"].add(str(other))
+    return out
+
+
+async def caught_up_others(r: Scope, members: Collection[str]) -> list[str]:
+    """The current members a "Let me choose" pick copies from: not the question's own characters,
+    and not one whose own question still waits."""
+    from dmbot.memory import join_questions, party_record
+
+    waiting = await join_questions.waiting_entities(r.conn, *r.ids)
+    return [
+        m for m in await party_record.current_members(r) if m not in waiting and m not in members
+    ]
+
+
+async def choose_counts(
+    r: Scope, members: Collection[str], groups: Mapping[str, Mapping[str, Collection[str]]]
+) -> dict[str, dict[str, int]]:
+    """ "Let me choose": for each group of statements (a session's, a story thread's), how many
+    things it would give the question's characters (`members`), read once for all groups: what
+    every other caught-up member knows, one of them not only from their own backstory (#4795), and
+    that character doesn't: group → character → how many, only groups and characters with any."""
+    from dmbot.memory import join_questions, party_record
+
+    ids = await party_record.current_members(r)
+    waiting = await join_questions.waiting_entities(r.conn, *r.ids)
+    mine = [m for m in ids if m in members]
+    caught = [m for m in ids if m not in waiting and m not in members]
+    if not mine or len(caught) < TELL_FROM:
+        return {}
+    views = {
+        str(p["entity_id"]): str(p["id"])
+        for p in await r.select(PERSPECTIVES, " AND entity_id = ANY(%s)", [sorted(ids)])
+    }
+    if any(o not in views for o in caught):
+        return {}
+    union: dict[str, set[str]] = {c: set() for c in _ONLY_COLUMNS}
+    for only in groups.values():
+        for column in _ONLY_COLUMNS:
+            union[column] |= set(only.get(column, ()))
+    where, params = _only_where(union)
+    held: dict[tuple[str, str], set[str]] = {}
+    plain: dict[tuple[str, str], set[str]] = {}
+    asleep: set[tuple[str, str, str]] = set()
+    for row in await r.select(
+        KNOWERS, " AND cardinality(hidden_by) > 0" + where, params, dormant=True
+    ):
+        for column in _ONLY_COLUMNS:
+            if row[column] is not None:
+                asleep.add((column, row[column], row["perspective_id"]))
+    for row in await r.select(KNOWERS, where, params):
+        for column in _ONLY_COLUMNS:
+            if row[column] is not None:
+                held.setdefault((column, row[column]), set()).add(row["perspective_id"])
+                if row["backstory_of"] is None:
+                    plain.setdefault((column, row[column]), set()).add(row["perspective_id"])
+    theirs = {views[o] for o in caught}
+    new_views = {m: views.get(m, f"(none:{m})") for m in mine}
+    out: dict[str, dict[str, int]] = {}
+    for key, only in groups.items():
+        each: dict[str, int] = {}
+        for column in _ONLY_COLUMNS:
+            for statement in only.get(column, ()):
+                who = held.get((column, statement), set())
+                if not (theirs <= who and theirs & plain.get((column, statement), set())):
+                    continue
+                for member, v in new_views.items():
+                    if v not in who and (column, statement, v) not in asleep:
+                        each[member] = each.get(member, 0) + 1
+        if each:
+            out[key] = each
+    return out
+
+
+async def choose_write(
+    w: Changes, members: Sequence[str], only: Mapping[str, Collection[str]]
+) -> dict[str, int]:
+    """One "Let me choose" pick: each of the question's characters is given what the rest of the
+    party knows of `only`, in the caller's change (one Undo). How many things each was given."""
+    told: dict[str, int] = {}
+    for member in members:
+        if not await tell_plan(w, member, only, choosing=members):
+            continue
+        view = await _view_of(w, member)
+        w.player_views = None
+        made = await tell_plan(w, member, only, view, choosing=members)
+        await w.insert_many(
+            KNOWERS, [_row(c, st, v, w.now) | {"confidence": sure} for c, st, v, sure in made]
+        )
+        if made:
+            told[member] = len({(c, st) for c, st, _, _ in made})
+    return told
+
+
+async def tell_member(w: Changes, member_id: str, entity_id: str) -> int:
+    """ "Tell Mira" on a card: the rows `tell_plan` names, written in the caller's change (one
+    Undo). Returns how many statements Mira was told."""
+    only = await card_statements(w, entity_id)
+    if not await tell_plan(w, member_id, only):
+        return 0
+    view = await _view_of(w, member_id)
+    w.player_views = None  # (a made view may have changed the list)
+    made = await tell_plan(w, member_id, only, view)
+    if not made:  # (never a change with nothing in it: it would have no Undo to show)
+        return 0
+    await w.insert_many(
+        KNOWERS, [_row(c, st, v, w.now) | {"confidence": sure} for c, st, v, sure in made]
+    )
+    return len({(c, st) for c, st, _, _ in made})
+
+
+async def _shown_by_flags(w: Scope) -> dict[tuple[str, str], float]:
     """Every statement the flags show the players (entries, conditions, names, connections), for
     `inherit_table_rows` when the first player character joins: the same rule as `follow_flags`."""
     entities = {str(r["id"]): r for r in await w.select(ENTITIES)}
@@ -1109,6 +1863,11 @@ async def follow_flags(
             if _is_player_character(after)
             and not (before is not None and _is_player_character(before))
         ]
+        if joined:  # (the party record: each one's stretch opens in the same change, #4537 2a)
+            from dmbot.memory import party_record
+
+            for entity_id in joined:
+                await party_record.open_span(w, entity_id)
     elif table_name == "memory_states":  # a condition is shown with its entry, once, when made
         fresh = [after for before, after in rows if before is None]
         owners = await _entities_by_id(w, {a["entity_id"] for a in fresh})
@@ -1173,7 +1932,43 @@ async def follow_flags(
     if closed:
         await _close(w, column, closed)
     if table_name == "memory_entities" and joined:
-        await inherit_table_rows(w, joined)
+        if w.party_join:
+            await _ask_about(w, joined)
+        else:
+            await inherit_table_rows(w, joined)
+
+
+async def _ask_about(w: Changes, joined: Sequence[str]) -> None:
+    """`DMBOT_PARTY_JOIN` on (#4537 slice 2b, rule 13.4): characters who joined a party that
+    already had members are asked about; nothing is copied until the DM answers. A campaign's
+    first characters have no "before" and are asked nothing (§5): those made before its first
+    session, when there is nothing yet to have missed. They are given what the flags show, as
+    always (the party's table to copy is only being set up)."""
+    from dmbot.memory import join_questions, party_record
+
+    ids = await party_record.current_members(w)
+    new = [i for i in dict.fromkeys(joined) if i in ids]
+    if not new:
+        return
+    if set(ids) - set(new) and await party_record.first_session_start(w) is not None:
+        await join_questions.ask(w, new)
+    else:
+        await inherit_table_rows(w, new)
+
+
+async def catch_up_returner(w: Changes, entity_id: str) -> None:
+    """A character came back to the party in this change (#4537 slice 4a, §6). With
+    `DMBOT_PARTY_JOIN` on and someone else in the party, the DM is asked what the character knows
+    of what happened while away (a BACK question, answered as a join's); nothing is written until
+    then (rule 13.4). Alone in the party there is nobody to catch up with, so nothing is asked.
+    With the switch off it is given what the rest of the party knows now, as a join is."""
+    from dmbot.memory import join_questions, party_record
+
+    if not w.party_join:
+        await inherit_table_rows(w, [entity_id])
+        return
+    if set(await party_record.current_members(w)) - {entity_id}:
+        await join_questions.ask(w, [entity_id], join_questions.BACK)
 
 
 async def forget_moved(
@@ -1205,11 +2000,29 @@ async def forget_moved(
 async def _close(w: Changes, column: str, ids: Sequence[str]) -> None:
     """These statements stopped being shown to the players on their own flags: the player
     characters stop knowing them. An NPC's or a group's row stays: secret means kept from the
-    players, not unknown to the world (Supervisor, #3018). Logged, so Undo brings the rows back."""
+    players, not unknown to the world (Supervisor, #3018). Logged, so Undo brings the rows back.
+    A character who has left the party keeps what they knew (#4537 §6) and is not at the table to
+    be shown it again, so their row is put to sleep instead, marked with the statement itself
+    (`hidden_by`, which every reader honours), and `_open` wakes it when it is shown again."""
     views = await _player_views(w)
-    if not views:
-        return
-    await w.delete_where_in(KNOWERS, column, ids, views)
+    gone = sorted(set(await _all_player_views(w)) - set(views))
+    if views:
+        await w.delete_where_in(KNOWERS, column, ids, views)
+    if gone:
+        rows = await w.select(
+            KNOWERS,
+            f" AND {column} = ANY(%s) AND perspective_id = ANY(%s)",
+            [list(ids), gone],
+            dormant=True,
+        )
+        await w.update_rows(
+            KNOWERS,
+            {
+                r["id"]: {"hidden_by": _joined(r["hidden_by"], [r[column]])}
+                for r in rows
+                if r[column] not in r["hidden_by"]
+            },
+        )
 
 
 def _joined(held: Collection[str], more: Collection[str]) -> list[str]:
@@ -1224,7 +2037,7 @@ async def _sleep(w: Changes, column: str, hiders: Mapping[str, Collection[str]])
     is followed by a 0.0 belief carrying the same mark. Several entries can close the same row
     (a connection with two hidden ends), and the mark is what lets each be shown again in any
     order. Everything is logged, and one statement per table however many."""
-    views = await _player_views(w)
+    views = await _all_player_views(w)
     if not views or not hiders:
         return
     rows = await w.select(
@@ -1291,7 +2104,7 @@ async def _wake(
     the pair and the pair has no row the DM made since: a belief or row the DM wrote while it
     slept stays as the DM left it, both of them, since a (statement, point of view) is one
     thing (#3082)."""
-    views = await _player_views(w)
+    views = await _all_player_views(w)
     gone = set(shown)
     if not views or not gone:
         return

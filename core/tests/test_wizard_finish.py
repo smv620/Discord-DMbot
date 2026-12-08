@@ -135,9 +135,10 @@ class FinishTest(DatabaseTest):
                 if rows:
                     self.seen.append((rows[0]["choice"], rows[0]["text"]))
                     await self.sql(
-                        "UPDATE lore_uploads SET state = 'done', text = '' WHERE id = %s",
-                        rows[0]["id"],
-                    )
+                        "UPDATE lore_uploads SET state = 'done', text = '', names_cut = %s"
+                        " WHERE id = %s",
+                        getattr(self, "cut", 0), rows[0]["id"],
+                    )  # fmt: skip
                 await asyncio.sleep(0.01)
 
         self.worker = asyncio.create_task(work())
@@ -303,12 +304,39 @@ class TheProgress(FinishTest):
         await self.queue()
         self.slow_reader()
         seen = await self.watch()
-        with patch.object(wizard_finish, "LORE_POLL_S", 0.02):  # (polls every 20 ms, cap 1 s)
-            await wizard_finish.run_round(self.bot, GUILD)
+        # The writer's clock is held still: whatever the runner's speed, no second passes, so the
+        # one-a-second rule allows exactly one counted write (it used to read the wall clock, and
+        # a slow runner let the read run past a second, #4593).
+        with patch.object(wizard_finish, "LORE_POLL_S", 0.02):
+            await wizard_finish.run_round(self.bot, GUILD, clock=lambda: NOW)
         self.worker and self.worker.cancel()
         self.watcher.cancel()
         counted = {row for row in seen if row[1] > 0}
-        self.assertLessEqual(len(counted), 1)  # (the whole read took under a second)
+        self.assertLessEqual(len(counted), 1)
+
+    async def test_the_one_write_a_second_rule_lets_the_next_second_through(self) -> None:
+        """The rule itself, on a clock the test moves: a second count within a second is dropped,
+        and one a whole second later is written (so holding the clock still above proves the
+        limit, not a broken writer)."""
+        await self.draft(docs=(("lore", "l.txt", "Words."),))
+        await self.queue()
+        ticks = [float(NOW)]
+        runs = wizard_finish.WizardFinishes(self.db, clock=lambda: ticks[0])
+        run = await runs.claim_next(GUILD)
+        assert run is not None
+
+        async def done_count() -> int:
+            [row] = await self.sql("SELECT pass_done FROM wizard_finishes WHERE id = %s", RUN)
+            return int(row["pass_done"])
+
+        await runs.progress(GUILD, run, ("first_read", 10, 120, 2, 1))
+        self.assertEqual(await done_count(), 10)
+        ticks[0] += 0.9
+        await runs.progress(GUILD, run, ("first_read", 60, 120, 5, 1))
+        self.assertEqual(await done_count(), 10)  # (within the second: dropped)
+        ticks[0] += 0.1
+        await runs.progress(GUILD, run, ("first_read", 60, 120, 5, 1))
+        self.assertEqual(await done_count(), 60)  # (a whole second later: written)
 
     async def test_the_state_door_sends_the_counts_and_the_stage_word_and_only_a_word_fits(
         self,
@@ -519,6 +547,23 @@ class TheLinks(FinishTest):
         [up] = await self.sql("SELECT source, text, link, choice FROM lore_uploads")
         self.assertEqual((up["source"], up["text"], up["choice"]), ("link", "", "world"))
         self.assertTrue(up["link"].startswith("https://docs.google.com/"))
+
+    async def test_names_a_limit_left_out_are_counted_in_the_notes(
+        self,
+    ) -> None:
+        self.cut = 7
+        await self.draft()
+        await self.add_doc("lore", "https://docs.google.com/document/d/abcdefghijklmnopqrstu/edit")
+        await self.add_doc("lore", "https://docs.google.com/document/d/bbcdefghijklmnopqrstu/edit")
+        row = await self.finish()
+        self.assertEqual((row["state"], row["error"]), ("done", ""))
+        self.assertEqual(row["notes"], "names_cut:14")  # (summed over the two documents)
+
+    async def test_no_names_cut_leaves_the_notes_empty(self) -> None:
+        await self.draft()
+        await self.add_doc("lore", "https://docs.google.com/document/d/abcdefghijklmnopqrstu/edit")
+        row = await self.finish()
+        self.assertEqual(row["notes"], "")
 
     async def test_a_bad_address_in_a_lore_step_is_a_failed_read_and_nothing_is_queued(
         self,
@@ -1015,6 +1060,57 @@ class TheCharacters(FinishTest):
         await wizard_finish.run_round(self.bot, GUILD)
         texts = [t for t, _, _ in await self.aliases_of("Cerric Vanya'elen")]
         self.assertEqual(texts, ["Cerric Vanya'elen", "Ric"])  # (no "Cerric" beside it)
+
+    async def test_every_name_the_table_calls_a_character_is_kept_with_its_comma(self) -> None:
+        """#4300: a list of names, each its own; a comma belongs to a name."""
+        chars = [
+            {
+                "full": "Cerric Vanya'elen",
+                "party_names": ["Ric", "Hector, Savior of the Keep"],
+                "sheet_url": "",
+                "player": "pending",
+            }
+        ]
+        await self.draft({"name": "Frostmaiden", "characters": chars})
+        await self.queue()
+        await wizard_finish.run_round(self.bot, GUILD)
+        texts = [t for t, _, _ in await self.aliases_of("Cerric Vanya'elen")]
+        self.assertEqual(texts, ["Cerric Vanya'elen", "Hector, Savior of the Keep", "Ric"])
+
+    async def test_a_name_another_character_is_called_blocks_a_first_name(self) -> None:
+        """#4300: the collision check reads every name the table calls the other character."""
+        chars = [
+            {"full": "Mira Dawn", "party_name": "", "sheet_url": "", "player": "pending"},
+            {"full": "Zed Rook", "party_names": ["Mira"], "sheet_url": "", "player": "pending"},
+        ]
+        await self.draft({"name": "Frostmaiden", "characters": chars})
+        await self.queue()
+        await wizard_finish.run_round(self.bot, GUILD)
+        texts = [t for t, _, _ in await self.aliases_of("Mira Dawn")]
+        self.assertEqual(texts, ["Mira Dawn"])  # (no "Mira" beside it)
+        self.assertEqual([t for t, _, _ in await self.aliases_of("Zed Rook")], ["Mira", "Zed Rook"])
+
+    async def test_a_draft_with_only_the_old_single_name_still_finishes(self) -> None:
+        """#4300: `party_name` alone (no list) is kept; an empty one still gets the first name."""
+        chars = [
+            {
+                "full": "Cerric Vanya'elen",
+                "party_name": "Ric",
+                "sheet_url": "",
+                "player": "pending",
+            },
+            {"full": "Dane Holt", "party_name": "", "sheet_url": "", "player": "pending"},
+        ]
+        await self.draft({"name": "Frostmaiden", "characters": chars})
+        await self.queue()
+        await wizard_finish.run_round(self.bot, GUILD)
+        self.assertEqual(
+            [t for t, _, _ in await self.aliases_of("Cerric Vanya'elen")],
+            ["Cerric Vanya'elen", "Ric"],
+        )
+        self.assertEqual(
+            [t for t, _, _ in await self.aliases_of("Dane Holt")], ["Dane", "Dane Holt"]
+        )
 
     async def test_two_characters_with_one_first_name_get_none(self) -> None:
         chars = [

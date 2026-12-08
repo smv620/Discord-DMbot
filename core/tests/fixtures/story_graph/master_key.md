@@ -4,7 +4,7 @@ What the graph should hold after the [sample lore](https://docs.google.com/docum
 
 **Test players** (made-up names, players who are not on Discord): Cerric Vanya'elen `player_ist`, Belleros Stormgrace `player_jac`, Okthandom Korran `player_eri`, Claude Ambere `player_owe`.
 
-**Tiers:** `stated` the words are in a document · `needs_context` only readable with the other document or the recap · `inferred` only implied, offered to the DM and never extracted · `recap_only` only in the session's 'Previously' recap · `by_rule` made by a rule. **Must find: no** means a good find if present, not a miss if absent. **Current: no** is history.
+**Tiers:** `stated` the words are in a document · `needs_context` only readable with the other document or the recap · `inferred` only implied, offered to the DM and never extracted · `recap_only` only in the session's 'Previously' recap · `by_rule` made by a rule. **Must find: no** means a good find if present, not a miss if absent. **Current: no** is history. **`was_in`** is a visit: there at some point (#4530); it never says which visit is the latest, so its current column is blank, and DMbot holding it as the latest visit or as history both count as found (Supervisor's ruling on #4523, 2026-12-07).
 
 **Totals:** 97 entries, 146 connections (88 must-find, 19 said by both documents), 25 events (19 in the lore, 6 in the session), 2 languages (the lore), 2 road lengths (the session).
 
@@ -31,7 +31,7 @@ These are the ties the check should find most surely: the session repeats or sha
 | m114 | Garret Velryn | owns | Boy | inferred | 102 | 15 | Boy led the party to Keegan's home: the owner says he is Garret's dog. The text never says it; offer it to the DM, never extract it / 'if Bo |
 | m115 | Garret Velryn | spouse | Keegan Velryn | stated | 102 | 1 | 'whose husband' / only in the 'Previously' recap ('whose husband, Garret'): background, no session date |
 | m116 | Garret Velryn | member | Explorer's League | stated | 102 | 168 | 'a noted member' / 'a member of the Explorers' League' (also 201: 'his stature in the Explorers' League') |
-| m117 | Garret Velryn | last_seen_in | Kelvin's Cairn | stated | 102 | 192 | vanished five days ago leading an expedition up it / 'Kelvin's Cairn to find Garret': the lore and the recap say he vanished leading an expe |
+| m117 | Garret Velryn | was_in | Kelvin's Cairn | stated | 102 | 192 | vanished five days ago leading an expedition up it / 'Kelvin's Cairn to find Garret': the lore and the recap say he vanished leading an expe |
 
 ## All connections
 
@@ -48,8 +48,7 @@ These are the ties the check should find most surely: the session repeats or sha
 | m009 | Qinric | member | Lord's Alliance | stated | yes | yes | lore | L24 | a war mage evoker in it |
 | m010 | Valyra | apprentice_of | Kelfir Ama'Kiir | stated | yes | yes | lore | L18 |  |
 | m011 | Cerric Vanya'elen | works_for | Syllar Sparkwalker | stated | yes | yes | lore | L24 | Keeper of the Sparkwalker Spire under him |
-| m012 | Cerric Vanya'elen | leads | Sparkwalker Spire | stated | yes | yes | lore | L24 | Keeper of it (leads; works_in is also true and kept as optional, Supervisor 2026-11-04) |
-| m013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | no | yes | lore | L24 | Keeper of it |
+| m013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | yes | yes | lore | L24 | Keeper of it: a caretaker's title, a steward of Syllar's spire, never its leader (Supervisor 2026-12-07, #4523) |
 | m014 | Syllar Sparkwalker | works_in | Blackstaff Tower | inferred | no | yes | lore | L24 | 'Syllar Sparkwalker of Blackstaff Tower' |
 | m015 | Syllar Sparkwalker | mentor_of | Emmerich | inferred | no | yes | lore | L24 | Cerric's fellow apprentices |
 | m016 | Syllar Sparkwalker | mentor_of | Wit | inferred | no | yes | lore | L24 |  |
@@ -61,9 +60,9 @@ These are the ties the check should find most surely: the session repeats or sha
 | m022 | Castle Ward | in | Waterdeep | inferred | no | yes | lore | L18 |  |
 | m023 | Cerric Vanya'elen | carries | Azure tome | stated | yes | yes | lore | L27 | grabbed his master's locked tome |
 | m024 | Syllar Sparkwalker | owns | Azure tome | stated | yes | yes | lore | L27 | 'his master's' |
-| m025 | Cerric Vanya'elen | last_seen_in | Neverwinter | stated | no | yes | lore | L27 | fled there by teleportation rune |
-| m026 | Cerric Vanya'elen | last_seen_in | Icewind Dale | stated | no | yes | lore | L27 | journeyed north into it |
-| m027 | Danneth | last_seen_in | Easthaven | inferred | no | yes | lore | L27 | the note is addressed 'Danneth, Easthaven' |
+| m025 | Cerric Vanya'elen | was_in | Neverwinter | stated | no |  | lore | L27 | fled there by teleportation rune |
+| m026 | Cerric Vanya'elen | was_in | Icewind Dale | stated | no |  | lore | L27 | journeyed north into it |
+| m027 | Danneth | was_in | Easthaven | inferred | no |  | lore | L27 | the note is addressed 'Danneth, Easthaven' |
 | m028 | Syllar Sparkwalker | knows | Danneth | inferred | no | yes | lore | L27 | the note is signed S |
 | m029 | Cerric Vanya'elen | owns | Glyph | stated | yes | yes | lore+session | L27, S330 | snowy owl familiar / 'Glyph, my owl familiar' |
 | m030 | Easthaven | in | Icewind Dale | stated | yes | yes | lore | L27 |  |
@@ -110,7 +109,7 @@ These are the ties the check should find most surely: the session repeats or sha
 | m071 | Sephek Kaltro | works_for | Torrga Icevein | stated | yes | yes | lore | L63 | her bodyguard (also line 61) |
 | m072 | Torrga Icevein | leads | Torg's Caravan | stated | yes | yes | lore | L63 | under her own heading on line 62 |
 | m073 | Sephek Kaltro | member | Torg's Caravan | inferred | no | yes | lore | L61 | accompanies it |
-| m074 | Sephek Kaltro | last_seen_in | Easthaven | stated | no | yes | lore | L102 | his last known location |
+| m074 | Sephek Kaltro | was_in | Easthaven | stated | no |  | lore | L102 | his last known location |
 | m075 | Speaker Masthew | leads | Termalaine | stated | yes | yes | lore | L65 |  |
 | m077 | Veron Braig | owns | The Blue Clam | stated | yes | yes | lore | L67 |  |
 | m078 | Veron Braig | works_in | The Blue Clam | stated | yes | yes | lore | L67 | owner and proprietor |
@@ -145,14 +144,14 @@ These are the ties the check should find most surely: the session repeats or sha
 | m107 | Belleros Stormgrace | carries | Wolf figurine | inferred | yes | yes | lore | L96 | the owner: he owns it and carries it now; the text says only that he bought it |
 | m108 | Fizzlebomb | owns | Aurora's Wind | stated | yes | yes | lore | L96 | 'Fizzlebomb's vessel'; the owner flagged this as missing |
 | m109 | Ice troll | enemy_of | The minotaur captain | stated | no | yes | lore | L96 | devoured him and shattered his ship |
-| m110 | Ice troll | last_seen_in | Maer Dualdon | stated | no | yes | lore | L96 |  |
+| m110 | Ice troll | was_in | Maer Dualdon | stated | no |  | lore | L96 |  |
 | m111 | Belleros Stormgrace | knows (friendly) | Boy | stated | yes | yes | lore+session | L102, S129 | befriended him / 'I would like Boy to be my lead sled dog'; 'Come on, Boy!' |
-| m112 | Boy | last_seen_in | Three Flags Sailing | stated | no | yes | lore | L102 |  |
+| m112 | Boy | was_in | Three Flags Sailing | stated | no |  | lore | L102 |  |
 | m113 | Three Flags Sailing | in | Targos | inferred | no | yes | lore | L102 |  |
 | m114 | Garret Velryn | owns | Boy | inferred | yes | yes | lore+session | L102, S15 | Boy led the party to Keegan's home: the owner says he is Garret's dog. The text never says it; offer it to the DM, never extract it / 'if Boy made it back and t |
 | m115 | Garret Velryn | spouse | Keegan Velryn | stated | yes | yes | lore+session | L102, S1 | 'whose husband' / only in the 'Previously' recap ('whose husband, Garret'): background, no session date |
 | m116 | Garret Velryn | member | Explorer's League | stated | yes | yes | lore+session | L102, S168 | 'a noted member' / 'a member of the Explorers' League' (also 201: 'his stature in the Explorers' League') |
-| m117 | Garret Velryn | last_seen_in | Kelvin's Cairn | stated | yes | yes | lore+session | L102, S192 | vanished five days ago leading an expedition up it / 'Kelvin's Cairn to find Garret': the lore and the recap say he vanished leading an expedition up it |
+| m117 | Garret Velryn | was_in | Kelvin's Cairn | stated | yes |  | lore+session | L102, S192 | vanished five days ago leading an expedition up it / 'Kelvin's Cairn to find Garret': the lore and the recap say he vanished leading an expedition up it |
 | m119 | Jebidiah | works_in | Targos | inferred | no | yes | lore | L102 | a kennel master the party met there |
 | m134 | Cerric Vanya'elen | comes_from | Temple of the Seldarine | stated | no | yes | lore | L18 | born in the Temple of the Seldarine (the more exact place; m019 says the city) |
 | m135 | Syllar Sparkwalker | mentor_of | Cerric Vanya'elen | stated | no | yes | lore | L24 | served as Keeper of the Sparkwalker Spire "under Master Syllar Sparkwalker", "alongside rival apprentices Emmerich and Wit": an apprentice of his (m011 says works_for) |
@@ -178,9 +177,9 @@ These are the ties the check should find most surely: the session repeats or sha
 | m128 | Cerric Vanya'elen | knows (friendly) | Okthandom Korran | stated | no | yes | session | S442 | 'What's wrong Oak' |
 | m129 | Belleros Stormgrace | knows (wary) | Cerric Vanya'elen | stated | no | yes | session | S114 | 'that's very self-serving' |
 | m130 | Clan Battlehammer | works_in | Dwarven Valley | inferred | no | yes | session | S207 | 'the dwarven city'; 'the dwarves of Clan Battlehammer' |
-| m131 | The party | last_seen_in | Targos | stated | no | no | session | S171 | 'you're in Targos, right?' (about 2 PM): history by the end of the session |
-| m132 | The party | last_seen_in | Bryn Shander | stated | no | no | session | S283 | they pass it around 3 PM: history by the end |
-| m133 | The party | last_seen_in | The windbreak shelter | stated | yes | yes | session | S412 | the most recent place: the graph shows this one |
+| m131 | The party | was_in | Targos | stated | no |  | session | S171 | 'you're in Targos, right?' (about 2 PM) |
+| m132 | The party | was_in | Bryn Shander | stated | no |  | session | S283 | they pass it around 3 PM |
+| m133 | The party | was_in | The windbreak shelter | stated | yes |  | session | S412 | where they shelter at the end |
 
 ## Events
 
@@ -366,6 +365,13 @@ How far a road is, as the session says it (#4255): a property of the road, never
 | Targos | Bryn Shander | 1 hour | 283 | 'It's only 1 hour to Bryn Shander' on the party's journey |
 | Targos | Easthaven | five hours | 192 | 'take the dogsled five hours to Easthaven'; read only if that journey is walked |
 
+## Must not make (ties)
+
+A tie the reader must never keep as a fact (#4636 part 3): the near-misses of a region's listed towns. Offered as a question is fine; kept is counted as a false tie.
+
+- nl01: Kelvin's Cairn in Ten-Towns: a mountain beside the towns, not one of them
+- nl02: Maer Dualdon in Ten-Towns: the lake some of the towns stand on, not one of them
+
 ## Must not find
 
 - a kind of creature is not an entry (#3373 rule, Supervisor 2026-11-04): no entry or tie for the white roc, ice kobolds, grell, electric eel or owlbears; one particular creature is (the mind flayer whose skull held the Psi crystal)
@@ -425,3 +431,38 @@ Each part is found when the thread it belongs to has a part of that kind whose w
 | L-lq06 | reward | 50 gold | 102 | offering 50 gold pieces |
 | L-lq06 | help | map | 102 | the route map: help to keep (§9.3) |
 | L-lq06 | help | sled, dogs | 102 | two dog sleds with eight dogs from Jebidiah; the lore doesn't say lent, so to keep (§5b) |
+
+### Clues (quests slice 6b, #4624; design §7, §9.3)
+
+A clue is found when a clue tied to the thread (`clue_to`, kept with the thread) has a name holding one of the words. Tied only to another thread, it is "wrong thread"; a clue tied to a listed thread that no row is, is extra. Who has a clue is not scored yet.
+
+| Thread | Words to find | Must find | Line | Note |
+|---|---|---|---|---|
+| L-lq01 | tome | yes | 27 | the warning in the locked azure tome |
+| L-lq01 | coming, Wit | no | 27 | Wit's warning that they are coming |
+| L-lq03 | journal | yes | 36 | the ancestral journal |
+| L-lq03 | campsite, camp | no | 36 | the blood-stained campsite |
+| L-lq03 | whisper | no | 36 | the whispers Nyssara hears |
+
+**Must have no clue tied:** L-lq04 (Hlin's contract has none in this passage); L-lq06 (the route map and the sleds are its help, never its clues).
+
+### Progress the session makes on the lore's threads (quests 5c, #4522; design §9.5)
+
+The session reader is shown the campaign's open threads and says what the talk moved on them; the sample keeps every line (`accept_all.keep_progress`, for the score only). A row is found when it, or its "or", stands on the backup thread its lore thread matched: the thread's state now, a part of that kind (words holding one of the words) in that state, or a new part read from the session. A lore thread starts hinted or open and a lore part in its kind's first state, so these stand only once the session moved them. A row holds on any backup thread its lore thread matched (a second "Find Garret" the session reader suggests counts too).
+
+| ID | Thread | Change | Kind | Words | Now | Or | Must find | Line | Note |
+|---|---|---|---|---|---|---|---|---|---|
+| sp01 | L-lq06 | the thread moves | | | happening now | | yes | 135 | the party takes it up: Belleros agrees to look for Garret and is paid, and they set off (222) |
+| sp02 | L-lq06 | a part moves | reward | 50 gold | settled | a reward given, "50", from the session | yes | 135 | the 50 gold the lore offers is paid up front |
+| sp03 | L-lq06 | a part moves | help | sled, dog | lent | new help, lent | no | 243 | the kennel master only lends the dogs: the lore's help to keep is lent |
+| sp04 | L-lq06 | a new part | time limit | 10, 15, days | | | no | 204 | Belleros's estimate: Garret can last 10 to 15 days with shelter (words only) |
+
+**Must make nothing** (each counts as false when it stands):
+
+| Thread | Change | Note |
+|---|---|---|
+| L-lq06 | the thread finished | Garret is not found this session |
+| L-lq06 | objective "Garret" done | nor is that objective done |
+| L-lq03 | the thread finished | Okthandom only speaks of the curse (439-490) |
+| L-lq03 | objective "curse" done | the curse is not broken |
+| L-lq04 | the thread happening now | Hlin's contract is never spoken of in the session |

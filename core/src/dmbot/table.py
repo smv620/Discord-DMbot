@@ -9,6 +9,7 @@ import asyncio
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import Any
 
 import discord
 
@@ -81,6 +82,8 @@ class Table:
     hint_parts: HintParts | None = None
     # What the ontology steward decided this session (#1303), for one line in the server log.
     steward_tally: Tally = field(default_factory=Tally)
+    # The one message that shows the after-session reads while they run (#5124).
+    after_card: Any | None = None
     # Spell, feature and item names from the players' D&D Beyond sheets (#723).
     sheet_hints: tuple[str, ...] = ()
     # Names someone spelled out at the table this session (#2168): watched for in every cleaned
@@ -320,6 +323,10 @@ class Table:
     # Test recordings (#1019): the saved session, only in a test server.
     test_session: TestSession | None = None
     sidebar_limiter: AskLimiter = field(default_factory=AskLimiter)
+    # A map's private note held until this session's end (#4259 8a: nothing alerts during play):
+    # (text, view). On the session itself, so a new session never takes an old one's notes.
+    # In memory: a restart loses a held note, but its rows still wait in World notes.
+    held_map_notes: list[tuple[str, Any]] = field(default_factory=list)
 
     @property
     def chat_id(self) -> int:

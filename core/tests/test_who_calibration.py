@@ -17,9 +17,11 @@ class TheSet(unittest.TestCase):
     def setUp(self) -> None:
         self.passages = load(SET)
 
-    def test_about_fifty_passages_with_unique_ids(self) -> None:
-        self.assertEqual(len(self.passages), 52)
-        self.assertEqual(len({p.id for p in self.passages}), 52)
+    def test_sixty_two_passages_with_unique_ids(self) -> None:
+        # 52 for the first run, and 10 more the text leaves open after it (#2790, 2026-11-29)
+        self.assertEqual(len(self.passages), 62)
+        self.assertEqual(len({p.id for p in self.passages}), 62)
+        self.assertEqual(sum(p.kind == "ambiguous" for p in self.passages), 17)
 
     def test_every_passage_holds_its_phrase_and_has_a_possible_answer(self) -> None:
         for p in self.passages:
@@ -98,25 +100,25 @@ class TheScorer(unittest.TestCase):
         self.assertEqual(total, self.n)
         self.assertLess(right, total)
 
-    def test_the_band_comes_from_the_cleaned_top_not_the_raw_numbers(self) -> None:
-        """A raw 150 is held to 100, and a NaN is dropped: 85 and 90 both clear 80 either way,
-        but a lone 60 next to a NaN must land in the band, not in the high line."""
+    def test_sure_comes_from_the_cleaned_top_not_the_raw_numbers(self) -> None:
+        """A raw 150 is held to 100, and a NaN is dropped: a lone 60 next to a NaN is asked,
+        never accepted."""
         one = [p for p in self.passages if p.kind == "pronoun"][:1]
         report = score(one, lambda p: [Candidate(p.answer, 60), Candidate("X", float("nan"))])
         counts = report.counts()
-        self.assertEqual((counts["accepted_high"][0], counts["accepted_band"][0]), (0, 1))
+        self.assertEqual((counts["accepted_high"][0], counts["asked"]), (0, (1, 1)))
         report = score(one, lambda p: [Candidate(p.answer, 150)])
         self.assertEqual(report.counts()["accepted_high"], (1, 1))
 
-    def test_unsure_answers_go_to_the_band_and_the_questions(self) -> None:
+    def test_unsure_answers_are_all_questions(self) -> None:
         def unsure(p: Passage) -> list[Candidate]:
             rival = [Candidate(n, 44) for n in p.known if n != p.answer][:1]
             return [Candidate(p.answer, 45), *(rival if int(p.id[1:]) % 2 else [])]
 
         named = [p for p in self.passages if p.kind in ("pronoun", "description")]
         counts = score(named, unsure).counts()
-        self.assertGreater(counts["asked"][0], 0)  # 45 against 44 is a question
-        self.assertGreater(counts["accepted_band"][0], 0)  # 45 alone is not
+        # 45 against 44 is a question, and 45 alone is one too: only "sure" is accepted (#2790)
+        self.assertEqual(counts["asked"], (len(named), len(named)))
         self.assertEqual(counts["accepted_high"][0], 0)
 
     def test_nothing_known_is_an_unnamed_person_for_the_settled_ones(self) -> None:

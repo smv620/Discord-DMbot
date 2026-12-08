@@ -1,6 +1,6 @@
 # Backstory answer keys (sample campaign)
 
-What the graph should hold after each player character's secret backstory is read (#4523, stage 1a), and who may know each row. The documents are linked in the [README](README.md), not copied; these keys give names, kinds, ties and knowers only. **Knows** is who knows the row before anything public names it: the names (the speaker and every person on the row, NPCs too), `party`, `everyone` or `dm` (nobody, not even the speaker). **(check)**: the owner should check it (a knower who may not really know: dead, vanished or unknowable, or the row is only implied). **Lore** is the sample lore's row that later makes it the party's (`lore_key.json` `reveals`); a row with none stays its knowers' secret.
+What the graph should hold after each player character's secret backstory is read (#4523, stage 1a), and who may know each row. The documents are linked in the [README](README.md), not copied; these keys give names, kinds, ties and knowers only. **Knows** is who knows the row before anything public names it: the names (the speaker and every person on the row, NPCs too), `party`, `everyone` or `dm` (nobody, not even the speaker). **(check)**: the owner should check it (a knower who may not really know: dead, vanished or unknowable, or the row is only implied). **Lore** is the sample lore's row that later makes it the party's (`lore_key.json` `reveals`); a row with none stays its knowers' secret. **`was_in`** is a visit: the character was there at some point (#4530); it never says which visit is the latest, so its current column is blank, and DMbot holding it as the latest visit or as history both count as found (Supervisor's ruling on #4523, 2026-12-07).
 
 ## Cerric Vanya'elen
 
@@ -19,7 +19,6 @@ What the graph should hold after each player character's secret backstory is rea
 | c009 | Qinric | member | Lord's Alliance | stated | yes | yes | 16 | Cerric Vanya'elen, Qinric | l009 |
 | c010 | Valyra | apprentice_of | Kelfir Ama'Kiir | stated | yes | yes | 13 | Cerric Vanya'elen, Kelfir Ama'Kiir, Valyra | l010 |
 | c011 | Cerric Vanya'elen | works_for | Syllar Sparkwalker | stated | yes | no | 16 | Cerric Vanya'elen, Syllar Sparkwalker | l011 |
-| c012 | Cerric Vanya'elen | leads | Sparkwalker Spire | stated | no | no | 19 | Cerric Vanya'elen | l012 |
 | c013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | yes | no | 19 | Cerric Vanya'elen | l013 |
 | c014 | Syllar Sparkwalker | member | Council of the Blackstaff | stated | yes | yes | 16 | Cerric Vanya'elen, Syllar Sparkwalker |  |
 | c015 | Syllar Sparkwalker | mentor_of | Emmerich Ravenstride | stated | yes | yes | 25 | Cerric Vanya'elen, Emmerich Ravenstride, Syllar Sparkwalker | l015 |
@@ -32,16 +31,16 @@ What the graph should hold after each player character's secret backstory is rea
 | c022 | Castle Ward | in | Waterdeep | inferred | yes | yes | 4 | everyone | l022 |
 | c023 | Cerric Vanya'elen | carries | Azure tome | stated | yes | yes | 37 | Cerric Vanya'elen | l023 |
 | c024 | Syllar Sparkwalker | owns | Azure tome | stated | yes | yes | 34 | Cerric Vanya'elen, Syllar Sparkwalker | l024 |
-| c025 | Cerric Vanya'elen | last_seen_in | Neverwinter | stated | yes | yes | 52 | Cerric Vanya'elen | l025 |
-| c026 | Cerric Vanya'elen | last_seen_in | Spires of the Morning | stated | no | no | 43 | Cerric Vanya'elen |  |
-| c027 | Cerric Vanya'elen | last_seen_in | Blackstaff Tower | stated | no | no | 37 | Cerric Vanya'elen |  |
-| c028 | Danneth | last_seen_in | Easthaven | inferred | yes | yes | 59 | Cerric Vanya'elen, Danneth (check) | l027 |
+| c025 | Cerric Vanya'elen | was_in | Neverwinter | stated | yes |  | 52 | Cerric Vanya'elen | l025 |
+| c026 | Cerric Vanya'elen | was_in | Spires of the Morning | stated | no |  | 43 | Cerric Vanya'elen |  |
+| c027 | Cerric Vanya'elen | was_in | Blackstaff Tower | stated | no |  | 37 | Cerric Vanya'elen |  |
+| c028 | Danneth | was_in | Easthaven | inferred | yes |  | 59 | Cerric Vanya'elen, Danneth (check) | l027 |
 | c029 | Syllar Sparkwalker | knows | Danneth | inferred | yes | yes | 59 | Cerric Vanya'elen, Danneth, Syllar Sparkwalker (check) | l028 |
 | c030 | Easthaven | in | Ten-Towns | stated | yes | yes | 70 | everyone | l046 |
 | c031 | Ten-Towns | in | Icewind Dale | stated | yes | yes | 70 | everyone | l053 |
 | c032 | Spires of the Morning | associate | Lathander | stated | no | yes | 40 | everyone |  |
 | c033 | Syllar Sparkwalker | works_in | Blackstaff Tower | inferred | yes | yes | 37 | Cerric Vanya'elen, Syllar Sparkwalker (check) | l014 |
-| c034 | Wit | last_seen_in | Sparkwalker Spire | stated | no | no | 34 | Cerric Vanya'elen, Wit |  |
+| c034 | Wit | was_in | Sparkwalker Spire | stated | no |  | 34 | Cerric Vanya'elen, Wit |  |
 | c035 | Khelben Arunsun | leads | The Harpers | stated | no | yes | 37 | everyone |  |
 | c036 | Cerric Vanya'elen | knows | The Brotherhood | inferred | no | yes | 64 | Cerric Vanya'elen (check) | e01 |
 | c037 | Qinric | associate | Syllar Sparkwalker | stated | yes | yes | 16 | Cerric Vanya'elen, Qinric, Syllar Sparkwalker |  |
@@ -147,7 +146,7 @@ What the graph should hold after each player character's secret backstory is rea
 | b013 | Thrain Coppervein | owns | Brass compass | stated | yes | no | 114 | Belleros Stormgrace, Thrain Coppervein |  |
 | b014 | Belleros Stormgrace | carries | Brass compass | stated | yes | yes | 114 | Belleros Stormgrace |  |
 | b015 | Belleros Stormgrace | owns | Grand Map | stated | yes | yes | 120 | Belleros Stormgrace |  |
-| b016 | Belleros Stormgrace | last_seen_in | Ten-Towns | stated | yes | yes | 91 | Belleros Stormgrace |  |
+| b016 | Belleros Stormgrace | was_in | Ten-Towns | stated | yes |  | 91 | Belleros Stormgrace |  |
 | b017 | Ten-Towns | in | Icewind Dale | stated | yes | yes | 91 | everyone | l053 |
 | b019 | Gandalug Battlehammer | member | Clan Battlehammer | inferred | yes | yes | 69 | everyone |  |
 | b018 | Belleros's parents | parent_of | Belleros Stormgrace | stated | no | yes | 80 | Belleros Stormgrace, Belleros's parents |  |

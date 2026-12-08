@@ -26,6 +26,11 @@ log = logging.getLogger(__name__)
 GONE = "That picture isn't kept any more."
 NOT_YOURS = "Only the person who posted it or a DM can do that."
 DMS_ONLY = "Only a DM can do that."
+# A picture from a DM's file stays with the campaign's DMs (#4003 slice c).
+DM_ONLY_STAYS = (
+    "This picture came from a DM's file, so it can't be shared by link. "
+    "Only the campaign's DMs can see it."
+)
 DONE = {
     "public": "Anyone with the link can see it now.",
     "private": "It is private to the campaign now.",
@@ -75,9 +80,11 @@ class PictureActions:
             return Outcome("refused", GONE)
         dm = await self._is_dm(guild_id, campaign_id, user_id)
         poster = picture.poster_id == user_id
-        if action in ("permanent", "unpermanent"):
-            if not dm:
+        if action in ("permanent", "unpermanent") or picture.dm_only:
+            if not dm:  # (a DM-only picture is the DMs' alone, whoever uploaded it)
                 return Outcome("refused", DMS_ONLY)
+            if picture.dm_only and action == "public":
+                return Outcome("refused", DM_ONLY_STAYS)
         elif not (dm or poster):
             return Outcome("refused", NOT_YOURS)
         if action in ("public", "private"):
@@ -110,13 +117,13 @@ class PictureActions:
                 (guild_id, now - EXPIRES_S),
             )
             cur = await conn.execute(
-                "UPDATE picture_actions SET state = 'working', claimed_at = %s"
+                "UPDATE picture_actions SET state = 'working', claimed_at = %s, updated_at = %s"
                 " WHERE (guild_id, id) = (SELECT guild_id, id FROM picture_actions"
                 " WHERE guild_id = %s AND (state = 'waiting'"
                 " OR (state = 'working' AND claimed_at < %s)) ORDER BY seq LIMIT 1"
                 " FOR UPDATE SKIP LOCKED)"
                 " RETURNING id, campaign_id, user_id, picture_id, action",
-                (now, guild_id, now - RECLAIM_S),
+                (now, now, guild_id, now - RECLAIM_S),
             )
             row = await cur.fetchone()
         return None if row is None else dict(row)
@@ -124,8 +131,9 @@ class PictureActions:
     async def finish(self, guild_id: int, action_id: str, outcome: Outcome) -> None:
         async with self._db.guild(guild_id) as conn:
             await conn.execute(
-                "UPDATE picture_actions SET state = %s, note = %s WHERE guild_id = %s AND id = %s",
-                (outcome.state, outcome.note[:300], guild_id, action_id),
+                "UPDATE picture_actions SET state = %s, note = %s, updated_at = %s"
+                " WHERE guild_id = %s AND id = %s",
+                (outcome.state, outcome.note[:300], int(self._clock()), guild_id, action_id),
             )
 
     async def run_once(self, guild_id: int) -> int:

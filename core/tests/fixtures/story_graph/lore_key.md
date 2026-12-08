@@ -11,7 +11,7 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 | Okthandom Korran | `player_eri` |
 | Claude Ambere | `player_owe` |
 
-**Tiers:** `stated` the words are in the text · `inferred` only implied, offered as a suggestion and never extracted · `by_rule` made by a rule, not read. **Must find: no** means a good find if present, not a miss if absent. An `inferred` tie marked must-find is scored on whether DMbot *offers* it to the DM. **Current: no** is history: it was true and is not now.
+**Tiers:** `stated` the words are in the text · `inferred` only implied, offered as a suggestion and never extracted · `by_rule` made by a rule, not read. **Must find: no** means a good find if present, not a miss if absent. An `inferred` tie marked must-find is scored on whether DMbot *offers* it to the DM. **Current: no** is history: it was true and is not now. **`was_in`** is a visit: someone was in a place at some point (#4530). It never says which visit is the latest, so its current column is blank; DMbot holding it as the latest visit or as history both count as found (Supervisor's ruling on #4523, 2026-12-07).
 
 **Totals:** 89 entries, 126 connections (80 must-find), 19 events, 2 languages.
 
@@ -45,7 +45,6 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 | l009 | Qinric | member | Lord's Alliance | stated | yes | yes | 24 | a war mage evoker in it |
 | l010 | Valyra | apprentice_of | Kelfir Ama'Kiir | stated | yes | yes | 18 |  |
 | l011 | Cerric Vanya'elen | works_for | Syllar Sparkwalker | stated | yes | yes | 24 | Keeper of the Sparkwalker Spire under him |
-| l012 | Cerric Vanya'elen | leads | Sparkwalker Spire | stated | yes | yes | 24 | Keeper of it (leads; works_in is also true and kept as optional, Supervisor 2026-11-04) |
 | l015 | Syllar Sparkwalker | mentor_of | Emmerich | inferred | no | yes | 24 | Cerric's fellow apprentices |
 | l016 | Syllar Sparkwalker | mentor_of | Wit | inferred | no | yes | 24 |  |
 | l037 | Belleros Stormgrace | member | Explorer's League | stated | yes | yes | 42 | 'a scout associated with the Explorer's League' |
@@ -104,15 +103,15 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 
 | id | from | tie | to | tier | must find | current | line | note |
 |---|---|---|---|---|---|---|---|---|
-| l013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | no | yes | 24 | Keeper of it |
+| l013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | yes | yes | 24 | Keeper of it: a caretaker's title, a steward of Syllar's spire, never its leader (Supervisor 2026-12-07, #4523) |
 | l014 | Syllar Sparkwalker | works_in | Blackstaff Tower | inferred | no | yes | 24 | 'Syllar Sparkwalker of Blackstaff Tower' |
 | l019 | Cerric Vanya'elen | comes_from | Waterdeep | stated | yes | yes | 18 | born in the Temple of the Seldarine |
 | l020 | Temple of the Seldarine | in | Waterdeep | stated | yes | yes | 18 |  |
 | l021 | Cerric Vanya'elen | lived_in | Castle Ward | stated | no | no | 18 | raised in a mansion there |
 | l022 | Castle Ward | in | Waterdeep | inferred | no | yes | 18 |  |
-| l025 | Cerric Vanya'elen | last_seen_in | Neverwinter | stated | no | yes | 27 | fled there by teleportation rune |
-| l026 | Cerric Vanya'elen | last_seen_in | Icewind Dale | stated | no | yes | 27 | journeyed north into it |
-| l027 | Danneth | last_seen_in | Easthaven | inferred | no | yes | 27 | the note is addressed 'Danneth, Easthaven' |
+| l025 | Cerric Vanya'elen | was_in | Neverwinter | stated | no |  | 27 | fled there by teleportation rune |
+| l026 | Cerric Vanya'elen | was_in | Icewind Dale | stated | no |  | 27 | journeyed north into it |
+| l027 | Danneth | was_in | Easthaven | inferred | no |  | 27 | the note is addressed 'Danneth, Easthaven' |
 | l030 | Easthaven | in | Icewind Dale | stated | yes | yes | 27 |  |
 | l035 | The wind spirit | associate | Okthandom Korran | stated | yes | yes | 36 | guides and guards him |
 | l038 | Claude Ambere | comes_from | Spine of the World | stated | yes | yes | 48 |  |
@@ -144,7 +143,7 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 | l066 | Auril the Frostmaiden | associate | The Everlasting Rime | stated | yes | yes | 57 | casts it each night before midnight (line 4) |
 | l067 | The Everlasting Rime | in | Icewind Dale | stated | yes | yes | 4 | holds the Ten-Towns in a frozen vice |
 | l068 | Hlin Trollbane | works_in | Lonelywood | stated | yes | yes | 59 | operates out of it |
-| l074 | Sephek Kaltro | last_seen_in | Easthaven | stated | no | yes | 102 | his last known location |
+| l074 | Sephek Kaltro | was_in | Easthaven | stated | no |  | 102 | his last known location |
 | l078 | Veron Braig | works_in | The Blue Clam | stated | yes | yes | 67 | owner and proprietor |
 | l079 | The Blue Clam | in | Termalaine | stated | yes | yes | 67 |  |
 | l080 | The Lucky Liar | in | Lonelywood | stated | yes | yes | 73 |  |
@@ -153,10 +152,10 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 | l096 | Trex | associate | The ghost | stated | no | yes | 90 | a possessed ghost emerged when he fell |
 | l104 | Psi crystal | was_kept_in | The gemstone mine | inferred | yes | no | 90 | found there in the mind flayer's skull, then taken: the place is history |
 | l105 | Psi crystal | associate | Mind flayer | stated | no | yes | 90 | from its petrified skull |
-| l110 | Ice troll | last_seen_in | Maer Dualdon | stated | no | yes | 96 |  |
-| l112 | Boy | last_seen_in | Three Flags Sailing | stated | no | yes | 102 |  |
+| l110 | Ice troll | was_in | Maer Dualdon | stated | no |  | 96 |  |
+| l112 | Boy | was_in | Three Flags Sailing | stated | no |  | 102 |  |
 | l113 | Three Flags Sailing | in | Targos | inferred | no | yes | 102 |  |
-| l117 | Garret Velryn | last_seen_in | Kelvin's Cairn | stated | no | yes | 102 | vanished five days ago leading an expedition up it |
+| l117 | Garret Velryn | was_in | Kelvin's Cairn | stated | no |  | 102 | vanished five days ago leading an expedition up it |
 | l119 | Jebidiah | works_in | Targos | inferred | no | yes | 102 | a kennel master the party met there |
 | l120 | Cerric Vanya'elen | comes_from | Temple of the Seldarine | stated | no | yes | 18 | born in the Temple of the Seldarine (the more exact place; l019 says the city) |
 | l121 | Syllar Sparkwalker | mentor_of | Cerric Vanya'elen | stated | no | yes | 24 | served as Keeper of the Sparkwalker Spire "under Master Syllar Sparkwalker", "alongside rival apprentices Emmerich and Wit": an apprentice of his (l011 says works_for) |
@@ -337,6 +336,13 @@ A language is a property of the character, never a tie (owner, 2026-11-14; #4229
 
 No other character's language is stated, so any other language row is extra.
 
+## Must not make (ties)
+
+A tie the reader must never keep as a fact (#4636 part 3): the near-misses of a region's listed towns. Offered as a question is fine; kept is counted as a false tie.
+
+- nl01: Kelvin's Cairn in Ten-Towns: a mountain beside the towns, not one of them
+- nl02: Maer Dualdon in Ten-Towns: the lake some of the towns stand on, not one of them
+
 ## Must not find
 
 - a kind of creature is not an entry (#3373 rule, Supervisor 2026-11-04): no entry or tie for the white roc, ice kobolds, grell, electric eel or owlbears; one particular creature is (the mind flayer whose skull held the Psi crystal)
@@ -385,3 +391,17 @@ Each part is found when the thread it belongs to has a part of that kind whose w
 | lq06 | reward | 50 gold | 102 | offering 50 gold pieces |
 | lq06 | help | map | 102 | the route map: help to keep (§9.3) |
 | lq06 | help | sled, dogs | 102 | two dog sleds with eight dogs from Jebidiah; the lore doesn't say lent, so to keep (§5b) |
+
+### Clues (quests slice 6b, #4624; design §7, §9.3)
+
+A clue is found when a clue tied to the thread (`clue_to`, kept with the thread) has a name holding one of the words. Tied only to another thread, it is "wrong thread"; a clue tied to a listed thread that no row is, is extra. Who has a clue is not scored yet.
+
+| Thread | Words to find | Must find | Line | Note |
+|---|---|---|---|---|
+| lq01 | tome | yes | 27 | the warning in the locked azure tome |
+| lq01 | coming, Wit | no | 27 | Wit's warning that they are coming |
+| lq03 | journal | yes | 36 | the ancestral journal |
+| lq03 | campsite, camp | no | 36 | the blood-stained campsite |
+| lq03 | whisper | no | 36 | the whispers Nyssara hears |
+
+**Must have no clue tied:** lq04 (Hlin's contract has none in this passage); lq06 (the route map and the sleds are its help, never its clues).

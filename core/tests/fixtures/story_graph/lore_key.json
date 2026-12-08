@@ -1,10 +1,11 @@
 {
  "campaign": "test of the frostmaiden (sample)",
  "source": "the public sample lore, https://docs.google.com/document/d/1zbt7g3r6uFfiSYr3fl_gyaxARhwJPizauI0jmiEa2aw/edit?usp=sharing (the plain-text export; each connection names its line)",
- "version": 6,
+ "version": 7,
  "how_to_read": {
-  "tier": "stated = the words are in the text; inferred = only implied (offered to the DM as a suggestion, never extracted as a fact); by_rule = made by a rule, not read",
-  "relation": "parent_of, grandparent_of, sibling, spouse, uncle_of, apprentice_of, mentor_of, owns, carries, knows (+ one of nine feeling words), member, leads, works_for, enemy_of, rival_of, held_captive_by, found, associate; place ties by word: lives_in, lived_in, works_in, comes_from, last_seen_in (a character, creature or group), kept_in, was_kept_in (an item); in (only a place inside a place)",
+  "attitudes": "#4229 slice 4: a place's, group's or people's feeling toward a lineage or a named culture that the lore states, {holder, toward}. The sample lore states none, so every one read is extra",
+  "tier": "stated = the words are in the text; inferred = only implied (offered to the DM as a suggestion, never extracted as a fact; one exception, #4636 part 3: a place the text lists as one of a region's, 'in', sure, with no other parent, is kept by an upload's sure step, and the key's row for it is stated); by_rule = made by a rule, not read",
+  "relation": "parent_of, grandparent_of, sibling, spouse, uncle_of, apprentice_of, mentor_of, owns, carries, knows (+ one of nine feeling words), member, leads, works_for, enemy_of, rival_of, held_captive_by, found, associate; place ties by word: lives_in, lived_in, works_in, comes_from, was_in (a visit: a character, creature or group was there at some point, never which visit is the latest; current means nothing on it, #4523's ruling), kept_in, was_kept_in (an item); in (only a place inside a place)",
   "direction": "a to b: parent_of (a is the parent), owns (a owns b), leads (a leads b), member (a belongs to b), in (a place is inside place b); sibling, spouse and rival_of read the same both ways",
   "must_find": "false = a good find if present, not a miss if absent; an inferred tie that must be found is scored as an offered suggestion",
   "current": "false = history: it was true and is not now (the graph shows the most recent relationship, #3363)",
@@ -14,7 +15,8 @@
   "threads": "a story thread (quests design, #4450 §9.3; #4453): kind quest, hook or mystery; giver, target and taker (who takes it on, for a pursuit that is one character's own) are key names; missing and in_danger list who the thread is about. The party is never named: a thread is the party's unless it has a taker. hint = a question the text leaves open, counted when found and never missed. Scored as found, missed, wrong (another kind), doubles and extra (a thread the key does not list)",
   "knowers": "who knows each row (#4523): \"everyone\" = common knowledge, the world's (#4537); \"party\" = the four player characters, told as their own story. The player characters' backgrounds here are the party's: what they state from a secret backstory becomes the party's (see reveals)",
   "reveals": "each lore row, event or thread id, and the backstory key rows (backstory_*.json) it makes known to its knowers; every backstory row not listed stays its own knowers' secret. A backstory node is revealed when this key has a node of the same name or alias. Judged by what the lore says, row by row, never by matching ends alone (the lore's rival_of Wit is not the backstory's respect)",
-  "thread_knowers": "the lore's threads are all the party's: \"thread_knowers\""
+  "thread_knowers": "the lore's threads are all the party's: \"thread_knowers\"",
+  "clues": "a clue to a thread (#4624, quests 6b; design \u00a77, \u00a79.3): found when a clue tied with clue_to to the backup thread its key thread matched has a name holding one of words (casefold); wrong thread when tied only elsewhere; must_not_clues name a thread that must have no clue tied. Who has a clue is not scored yet (the text's holders are the DM's to confirm)"
  },
  "players": {
   "Cerric Vanya'elen": "player_ist",
@@ -262,7 +264,9 @@
   {
    "name": "Cerric's paternal grandfather",
    "kind": "person",
-   "aliases": [],
+   "aliases": [
+    "Cerric Vanya'elen's paternal grandfather"
+   ],
    "note": "Unnamed. Died in a storm.",
    "knowers": "party"
   },
@@ -279,7 +283,8 @@
    "name": "Brewner's daughter",
    "kind": "person",
    "aliases": [
-    "Brewner's daughter (name unknown)"
+    "Brewner's daughter (name unknown)",
+    "Brewner's daughter, who led her father home"
    ],
    "note": "Unnamed. Leads Brewner home.",
    "knowers": "party"
@@ -298,7 +303,8 @@
    "name": "The beggar woman",
    "kind": "person",
    "aliases": [
-    "beggar woman"
+    "beggar woman",
+    "beggar woman at the docks"
    ],
    "note": "Unnamed. Gives a prophecy.",
    "knowers": "party"
@@ -387,7 +393,9 @@
   {
    "name": "Explorer's League",
    "kind": "group",
-   "aliases": [],
+   "aliases": [
+    "Explorer League"
+   ],
    "note": "guild of explorers",
    "knowers": "everyone"
   },
@@ -587,7 +595,9 @@
   {
    "name": "Kelvin's Cairn",
    "kind": "place",
-   "aliases": [],
+   "aliases": [
+    "Kelvin Cairn"
+   ],
    "note": "",
    "knowers": "everyone"
   },
@@ -661,7 +671,9 @@
   {
    "name": "Aurora's Wind",
    "kind": "item",
-   "aliases": [],
+   "aliases": [
+    "Aurora"
+   ],
    "note": "Fizzlebomb's ship",
    "knowers": "party"
   },
@@ -820,25 +832,14 @@
    "knowers": "party"
   },
   {
-   "id": "l012",
-   "a": "Cerric Vanya'elen",
-   "relation": "leads",
-   "b": "Sparkwalker Spire",
-   "tier": "stated",
-   "must_find": true,
-   "line": 24,
-   "note": "Keeper of it (leads; works_in is also true and kept as optional, Supervisor 2026-11-04)",
-   "knowers": "party"
-  },
-  {
    "id": "l013",
    "a": "Cerric Vanya'elen",
    "relation": "works_in",
    "b": "Sparkwalker Spire",
    "tier": "stated",
-   "must_find": false,
+   "must_find": true,
    "line": 24,
-   "note": "Keeper of it",
+   "note": "Keeper of it: a caretaker's title, a steward of Syllar's spire, never its leader (the owner's key check, Supervisor 2026-12-07, #4523)",
    "knowers": "party"
   },
   {
@@ -962,7 +963,7 @@
   {
    "id": "l025",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Neverwinter",
    "tier": "stated",
    "must_find": false,
@@ -973,7 +974,7 @@
   {
    "id": "l026",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Icewind Dale",
    "tier": "stated",
    "must_find": false,
@@ -984,7 +985,7 @@
   {
    "id": "l027",
    "a": "Danneth",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Easthaven",
    "tier": "inferred",
    "must_find": false,
@@ -1499,7 +1500,7 @@
   {
    "id": "l074",
    "a": "Sephek Kaltro",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Easthaven",
    "tier": "stated",
    "must_find": false,
@@ -1880,7 +1881,7 @@
   {
    "id": "l110",
    "a": "Ice troll",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Maer Dualdon",
    "tier": "stated",
    "must_find": false,
@@ -1902,7 +1903,7 @@
   {
    "id": "l112",
    "a": "Boy",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Three Flags Sailing",
    "tier": "stated",
    "must_find": false,
@@ -1955,7 +1956,7 @@
   {
    "id": "l117",
    "a": "Garret Velryn",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Kelvin's Cairn",
    "tier": "stated",
    "must_find": false,
@@ -2199,6 +2200,10 @@
   {"character": "Cerric Vanya'elen", "language": "Elvish", "line": 21, "note": "'raised fluent in Elvish' (from his elven heritage); the owner added this paragraph on 2026-11-14"},
   {"character": "Cerric Vanya'elen", "language": "Draconic", "line": 21, "note": "'earned him fluency in Draconic as well' (from his studies of arcane texts)"}
  ],
+ "must_not_ties": [
+  {"id": "nl01", "a": "Kelvin's Cairn", "relation": "in", "b": "Ten-Towns", "note": "a mountain beside the towns, not one of them: a region's listed towns (#4636 part 3) never reach a place the list doesn't name"},
+  {"id": "nl02", "a": "Maer Dualdon", "relation": "in", "b": "Ten-Towns", "note": "the lake some of the towns stand on, not one of them (#4636 part 3)"}
+ ],
  "must_not_find": [
   "a kind of creature is not an entry (#3373 rule, Supervisor 2026-11-04): no entry or tie for the white roc, ice kobolds, grell, electric eel or owlbears; one particular creature is (the mind flayer whose skull held the Psi crystal)",
   "any link made from dice rolls, hit points, wasp stings or spear wounds, spells (Moment to Think, Detect Magic) or marching order",
@@ -2218,5 +2223,17 @@
   {"id": "lq06", "kind": "quest", "name": "Find Garret Velryn", "giver": "Keegan Velryn", "target": "Garret Velryn", "taker": "", "missing": [], "in_danger": [], "parts": [{"kind": "objective", "words": ["Garret"], "line": 102, "note": "locate Garret"}, {"kind": "reward", "words": ["50 gold"], "line": 102, "note": "offering 50 gold pieces"}, {"kind": "help", "words": ["map"], "line": 102, "note": "the route map: help to keep (§9.3)"}, {"kind": "help", "words": ["sled", "dogs"], "line": 102, "note": "two dog sleds with eight dogs from Jebidiah; the lore doesn't say lent, so to keep (§5b)"}], "must_find": true, "hint": false, "line": 102, "note": "an ask and a taker (Belleros agrees for the party); replaces l118"}
  ],
  "thread_knowers": "party",
- "reveals": {"l001": ["c001"], "l002": ["c002"], "l003": ["c003"], "l004": ["c004"], "l005": ["c005"], "l006": ["c006", "ce02"], "l007": ["c007"], "l008": ["c008"], "l009": ["c009"], "l010": ["c010", "ce01"], "l011": ["c011"], "l012": ["c012"], "l013": ["c013"], "l014": ["c033"], "l015": ["c015"], "l016": ["c016"], "l017": ["c017"], "l019": ["c019"], "l020": ["c020"], "l021": ["c021"], "l022": ["c022"], "l023": ["c023"], "l024": ["c024"], "l025": ["c025"], "l027": ["c028"], "l028": ["c029"], "l046": ["c030"], "l053": ["c031", "b017"], "l031": ["o001"], "l032": ["o002"], "l033": ["o003"], "l034": ["o004"], "l036": ["o006"], "l123": ["o010"], "l040": ["a001"], "l086": ["a004"], "l037": ["b001"], "e01": ["ce03", "ce04", "ce05", "ce06", "c036"], "e02": ["oe01"], "e03": ["ae01", "ae02", "ae03", "ba01"], "lq01": ["bc01", "bc02"], "lq03": ["bo01", "o007", "o008", "oe02"]}
+ "reveals": {"l001": ["c001"], "l002": ["c002"], "l003": ["c003"], "l004": ["c004"], "l005": ["c005"], "l006": ["c006", "ce02"], "l007": ["c007"], "l008": ["c008"], "l009": ["c009"], "l010": ["c010", "ce01"], "l011": ["c011"], "l013": ["c013"], "l014": ["c033"], "l015": ["c015"], "l016": ["c016"], "l017": ["c017"], "l019": ["c019"], "l020": ["c020"], "l021": ["c021"], "l022": ["c022"], "l023": ["c023"], "l024": ["c024"], "l025": ["c025"], "l027": ["c028"], "l028": ["c029"], "l046": ["c030"], "l053": ["c031", "b017"], "l031": ["o001"], "l032": ["o002"], "l033": ["o003"], "l034": ["o004"], "l036": ["o006"], "l123": ["o010"], "l040": ["a001"], "l086": ["a004"], "l037": ["b001"], "e01": ["ce03", "ce04", "ce05", "ce06", "c036"], "e02": ["oe01"], "e03": ["ae01", "ae02", "ae03", "ba01"], "lq01": ["bc01", "bc02"], "lq03": ["bo01", "o007", "o008", "oe02"]},
+ "clues": [
+  {"thread": "lq01", "words": ["tome"], "must_find": true, "line": 27, "doc": "lore", "note": "the warning in the locked azure tome"},
+  {"thread": "lq01", "words": ["coming", "Wit"], "must_find": false, "line": 27, "doc": "lore", "note": "Wit's warning that they are coming (a good find)"},
+  {"thread": "lq03", "words": ["journal"], "must_find": true, "line": 36, "doc": "lore", "note": "the ancestral journal"},
+  {"thread": "lq03", "words": ["campsite", "camp"], "must_find": false, "line": 36, "doc": "lore", "note": "the blood-stained campsite (a good find)"},
+  {"thread": "lq03", "words": ["whisper"], "must_find": false, "line": 36, "doc": "lore", "note": "the whispers Nyssara hears (a good find)"}
+ ],
+ "must_not_clues": [
+  {"thread": "lq04", "note": "Hlin's contract has no clue in this passage"},
+  {"thread": "lq06", "note": "the route map and the sleds are Find Garret's help, never its clues"}
+ ],
+ "attitudes": []
 }

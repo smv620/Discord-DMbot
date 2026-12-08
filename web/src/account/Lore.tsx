@@ -4,14 +4,20 @@
 // shown back; the page keeps nothing of them. Only a campaign's DM gets a page; the door says so too.
 import { useEffect, useRef, useState } from "preact/hooks";
 
+import { ADVENTURE_LIVE } from "../content/adventure-switch";
 import { AUTO_ADD_LIVE } from "../content/auto-add-switch";
 import { AI_FEED_LIVE } from "../content/ai-feed-switch";
+import { LORE_PDF_LIVE } from "../content/lore-pdf-switch";
+import { lorePdfWords as pdfWords } from "../content/lore-pdf-words";
 import { lorePage as words, LORE_TEXT_MAX } from "../content/lore-words";
 import { stageWords } from "../content/work-progress";
 import { type AccountApi, ApiError, type LoreInput, type LoreUpload, type NameRow } from "./api";
 import LazyPanel from "./LazyPanel";
+import { useWaitCounts } from "./useWaitCounts";
 import WorkProgress from "./WorkProgress";
 import AddAll from "./AddAll";
+import { LorePdfButtons, LorePdfPicker, useLorePdf } from "./LorePdf";
+import CampaignNav from "./CampaignNav";
 
 /** The campaign's address, read from `/account/lore/<server>.<campaign>`. */
 export function campaignFromPath(path: string): string | null {
@@ -24,7 +30,7 @@ const POLL_MAX_MS = 30_000;
 /** A taken upload quiet this long reads as stalled (the door puts it back at ten minutes). */
 const STALLED_S = 300;
 
-type Source = LoreInput["source"];
+type Source = LoreInput["source"] | "pdf"; // (a PDF is its own part, behind LORE_PDF_LIVE, #4762)
 type Known = LoreInput["choice"];
 
 function problemFor(err: unknown): string {
@@ -84,6 +90,8 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
   }, [api, ref]);
 
   const open = upload !== null && (upload.state === "waiting" || upload.state === "working");
+  // Twice a second while it runs and this tab is seen (#3534 part 3, behind WAIT_COUNTS_LIVE): only the numbers come sooner.
+  const fast = useWaitCounts(api, ref ?? null, "lore", upload?.id ?? null, open);
   useEffect(() => {
     if (!ref || !open || !upload || !api.loreRead) return;
     let live = true;
@@ -117,6 +125,9 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
     if (problem) alertBox.current?.focus();
   }, [problem]);
 
+  // (before the early return below: a hook is called on every render)
+  const pdfState = useLorePdf(api, ref, LORE_PDF_LIVE && source === "pdf", startedPdf, () => void pdfBusy());
+
   if (!ref) return <p>{words.notFound}</p>;
 
   async function chooseFile(file: File | undefined) {
@@ -138,11 +149,31 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
     }
   }
 
+  // The open read the PDF's yes ran into, or the upload it started: shown like any lore (#4762).
+  function startedPdf(got: LoreUpload) {
+    seen.current = -1;
+    idle.current = 0;
+    setStopped(false);
+    setOpened(false);
+    setUpload(got);
+    setRights(false);
+  }
+  async function pdfBusy() {
+    const got = await api.loreRead?.(ref as string).catch(() => null);
+    if (got) {
+      seen.current = -1;
+      idle.current = 0;
+      setStopped(false);
+      setOpened(true);
+      setUpload(got);
+    }
+  }
+
   const ready = source === "link" ? link.trim() !== "" : text.trim() !== "";
 
   async function send(e: Event) {
     e.preventDefault();
-    if (!api.loreAdd || !ref) return;
+    if (!api.loreAdd || !ref || source === "pdf") return;
     if (!ready) return setProblem(words.nothingYet);
     if (!rights) return setProblem(words.rightsNeeded);
     setBusy(true);
@@ -173,9 +204,12 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
   }
 
   const back = (
-    <p>
-      <a href={`/account/campaigns/${encodeURIComponent(ref)}`}>{words.back}</a>
-    </p>
+    <>
+      {ref && <CampaignNav api={api} campaignRef={ref} page="lore" name={null} />}
+      <p>
+        <a href={`/account/campaigns/${encodeURIComponent(ref)}`}>{words.back}</a>
+      </p>
+    </>
   );
 
   if (upload) {
@@ -186,6 +220,10 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
     // The server's own word on stalled wins when it sends the shared shape (a queued upload never reads as stalled, #3535).
     const p = upload.progress;
     const state = failed ? "failed" : done ? "done" : p ? (p.state === "stalled" ? "stalled" : "running") : quiet > STALLED_S ? "stalled" : "running";
+    // A quick reading older than the last full look is ignored (what is shown only ever moves forward).
+    const quick = fast && fast.updatedAt > upload.updatedAt ? fast : null;
+    // The quick reading's own count is shown only where it is the same count the full look gives (the same total), never a different unit.
+    const sameCount = quick !== null && quick.total > 0 && (p ? p.total === quick.total : upload.total === quick.total);
     const counted = p ? typeof p.done === "number" && typeof p.total === "number" && p.total > 0 : upload.total > 0;
     return (
       <div class="stack">
@@ -193,13 +231,13 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
         {opened && open && <p>{words.openNote}</p>}
         <WorkProgress
           stage={stageWords(words.stages, p?.stage ?? upload.stage)}
-          done={counted ? (p ? p.done : upload.done) : null}
+          done={counted ? (quick && sameCount ? quick.done : p ? p.done : upload.done) : null}
           total={counted ? (p ? p.total : upload.total) : null}
           unit={p?.unit ? (words.units[p.unit] ?? words.unit) : words.unit}
-          counts={p?.counts}
+          counts={quick ? { ...p?.counts, words: Math.max(p?.counts?.words ?? 0, quick.wordsDone), calls: Math.max(p?.counts?.calls ?? 0, quick.callsMade) } : p?.counts}
           startedAt={upload.createdAt}
-          updatedAt={upload.updatedAt}
-          serverNow={upload.serverNow}
+          updatedAt={quick ? quick.updatedAt : upload.updatedAt}
+          serverNow={quick ? quick.serverNow : upload.serverNow}
           state={state}
           frozen={stopped}
           reason={failed ? (words.failedReasons[upload.error] ?? words.failedFallback) : null}
@@ -210,6 +248,7 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
         {done && (
           <div class="stack">
             <p role="status">{upload.namesFound + upload.linksFound === 0 ? words.foundNothing : words.found(upload.namesFound, upload.linksFound)}</p>
+            {(upload.namesCut ?? 0) > 0 && <p role="status">{words.cut(upload.namesCut ?? 0)}</p>}
             {upload.namesFound + upload.linksFound > 0 && (
               <>
                 {upload.choice === "smart" && <p>{words.guessed}</p>}
@@ -252,6 +291,7 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
               }
               setUpload(null);
               setProblem("");
+              pdfState.reset();
             }}
           >
             {done ? words.again : words.retry}
@@ -262,14 +302,15 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
   }
 
   return (
+    <>
     <form class="stack" onSubmit={send} noValidate>
       {back}
       <p>{words.lead}</p>
       <fieldset class="stack">
         <legend>{words.whereLegend}</legend>
-        {(["paste", "file", "link"] as const).map((s) => (
+        {((LORE_PDF_LIVE ? ["paste", "file", "link", "pdf"] : ["paste", "file", "link"]) as readonly Source[]).map((s) => (
           <label key={s} class="choice">
-            <input type="radio" name="lore-source" value={s} checked={source === s} onChange={() => { setSource(s); setProblem(""); }} /> {words.sources[s]}
+            <input type="radio" name="lore-source" value={s} checked={source === s} onChange={() => { setSource(s); setProblem(""); pdfState.reset(); if ((s === "pdf") !== (source === "pdf")) setRights(false); }} /> {words.sources[s]}
           </label>
         ))}
       </fieldset>
@@ -288,6 +329,9 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
           {fileName && <p role="status">{words.fileChosen(fileName)}</p>}
           {fileProblem && <p role="alert">{fileProblem}</p>}
         </div>
+      )}
+      {source === "pdf" && LORE_PDF_LIVE && (
+        <LorePdfPicker s={pdfState} />
       )}
       {source === "link" && (
         <div class="stack">
@@ -316,13 +360,18 @@ export default function Lore({ api, path }: { api: AccountApi; path: string }) {
         ))}
       </fieldset>
       <label class="choice">
-        <input type="checkbox" checked={rights} onChange={(e) => setRights((e.target as HTMLInputElement).checked)} /> {words.rights}
+        <input type="checkbox" checked={rights} onChange={(e) => setRights((e.target as HTMLInputElement).checked)} /> {source === "pdf" ? pdfWords.rights : words.rights}
       </label>
-      <p class="small">{words.rightsNote}</p>
-      {problem && <p role="alert" ref={alertBox} tabIndex={-1}>{problem}</p>}
-      <p>
-        <button type="submit" class="button" disabled={busy}>{busy ? words.sending : words.submit}</button>
-      </p>
+      <p class="small">{source === "pdf" ? pdfWords.rightsNote : words.rightsNote}</p>
+      {source === "pdf" && LORE_PDF_LIVE && <LorePdfButtons s={pdfState} onYes={() => void pdfState.yes({ choice: known, speaker, rights })} />}
+      {(source === "pdf" ? pdfState.problem || problem : problem) && <p role="alert" ref={alertBox} tabIndex={-1}>{source === "pdf" ? pdfState.problem || problem : problem}</p>}
+      {source !== "pdf" && (
+        <p>
+          <button type="submit" class="button" disabled={busy}>{busy ? words.sending : words.submit}</button>
+        </p>
+      )}
     </form>
+    {ADVENTURE_LIVE && ref && api.adventureApi && <LazyPanel key={ref} load={() => import("./Adventure")} what="your adventure" props={{ api, refId: ref }} />}
+    </>
   );
 }
