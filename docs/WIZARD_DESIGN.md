@@ -33,7 +33,7 @@ has no campaign), and they are removed with the account (`accounts.delete_person
 | column | meaning |
 |---|---|
 | `guild_id`, `user_id` | primary key. `user_id > 0`. |
-| `step` | the step the DM is on (1 to 9), so a reload returns there. |
+| `step` | the step the DM is on (1 to 10: the tenth is "Where is your story set?", #4292; the finish page after it is the page's own), so a reload returns there. |
 | `answers` | JSONB, one object, shape checked by the door (see below). Ids, names the DM typed, choices. |
 | `created_at`, `updated_at` | seconds. |
 | `expires_at` | `updated_at + 7 days`; a press of any door pushes it. Rows past it are deleted by the hourly sweep and refused by every door. |

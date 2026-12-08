@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 import { WIZARD_DRIVE_LIVE, WIZARD_LINKS_LIVE, WIZARD_OWN_RULESET_LIVE, WIZARD_SHEETS_LIVE } from "../content/wizard-switch";
 import { SUPPLEMENTS, wizardWords as w } from "../content/wizard-words";
+import { worldWords } from "../content/world-words";
 import PlayerPicker from "./PlayerPicker";
 import { problemWords } from "./wizard-problems";
 import { maxBytesFor, toBase64, type DataChoice, type WizardAnswers, type WizardApi, type WizardCharacter, type WizardDoc, type WizardDraft, type WizardMember, type WizardSlot } from "./wizard-api";
@@ -26,7 +27,7 @@ export interface StepProps {
    * again (#4204); never sent to the server except to be read, and gone on a reload. */
   pasted?: string;
   onPasted?(text: string): void;
-  /** Step 10 tells the shell a finish run is working, so Back is hidden (#4302): Back does not stop the run. */
+  /** The finish step tells the shell a finish run is working, so Back is hidden (#4302): Back does not stop the run. */
   onRunning?(running: boolean): void;
 }
 
@@ -571,6 +572,69 @@ export function DataStep({ dataChoice = "none", onDataChoice }: StepProps) {
         <label class="row"><input type="radio" name="wizard-data" checked={dataChoice === "no"} onChange={() => onDataChoice?.("no")} /> {t.no}</label>
       </div>
       {dataChoice === "none" && <p class="small" role="status">{t.pick}</p>}
+      <p class="small">{t.note}</p>
+    </section>
+  );
+}
+
+/** Step 10 (#4292): where the story is set. A pick from the DM's list saves at once; a typed world saves with its button. Nothing is
+ * guessed here: the campaign does not exist yet, so there is nothing for DMbot to have read. Skip leaves the campaign with no setting. */
+export function WorldStep({ draft, onPatch }: StepProps) {
+  const t = w.world;
+  const words = worldWords;
+  const choices = draft.worldChoices ?? [];
+  const kept = draft.answers.world;
+  const [pick, setPick] = useState(kept.startsWith("own:") ? "own" : kept.startsWith("world:") ? kept.slice(6) : "");
+  const [typed, setTyped] = useState(kept.startsWith("own:") ? kept.slice(4) : "");
+  const savedOwn = kept.startsWith("own:") ? kept.slice(4) : "";
+  const chosenName = savedOwn || (choices.find((c) => `world:${c.key}` === kept)?.label ?? "");
+  // Own is picked but its name is not saved yet: the old pick must not read as the choice (the review's blocking finding).
+  const unsaved = pick === "own" && typed.trim() !== savedOwn;
+  function saveOwn(): void {
+    if (typed.trim() !== "") void onPatch({ world: `own:${typed.trim()}` });
+  }
+  function change(value: string): void {
+    setPick(value);
+    if (value === "own") return;
+    void onPatch({ world: value === "" ? "" : `world:${value}` });
+  }
+  return (
+    <section>
+      <h2>{t.heading}</h2>
+      <p>{t.lead}</p>
+      <label class="stack">
+        <span>{words.pickLabel}</span>
+        <select value={pick} onChange={(e) => change((e.target as HTMLSelectElement).value)}>
+          <option value="">{words.pickPlaceholder}</option>
+          {choices.map((c) => (
+            <option key={c.key} value={c.key}>
+              {words.option(c.label, c.description)}
+            </option>
+          ))}
+          <option value="own">{words.option(words.own, words.ownDescription)}</option>
+        </select>
+      </label>
+      {pick === "own" && (
+        <form
+          class="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveOwn();
+          }}
+        >
+          <label class="stack">
+            <span>{words.ownLabel}</span>
+            <input type="text" value={typed} maxLength={80} placeholder={words.ownHint} onInput={(e) => setTyped((e.target as HTMLInputElement).value)} />
+          </label>
+          <button type="submit" class="button" disabled={typed.trim() === ""}>
+            {t.own}
+          </button>
+          {typed.trim() === "" && <span class="small">{words.ownNeeded}</span>}
+        </form>
+      )}
+      <p class="small" role="status">
+        {unsaved ? t.unsaved : chosenName ? t.chosen(chosenName) : t.none}
+      </p>
       <p class="small">{t.note}</p>
     </section>
   );

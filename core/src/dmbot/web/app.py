@@ -5693,7 +5693,15 @@ def create_app(
             found = await wizard.get(db, session, guild)
         except RecapError as err:
             raise wizard_refusal(err) from None
-        return {**found, "answers": wizard.to_page(found["answers"])} if found else {}
+        if not found:
+            return {}
+        # The worlds step 10 offers (#4292): names only, to the DM who started the draft; never in
+        # the site's own files (Supervisor's condition 1 on #4173).
+        return {
+            **found,
+            "answers": wizard.to_page(found["answers"]),
+            "worldChoices": wizard.world_choices(),
+        }
 
     @app.post("/me/wizard/{guild}")
     async def me_wizard_start(guild: int, signed: Signed, request: Request) -> dict[str, str]:

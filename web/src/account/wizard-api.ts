@@ -47,13 +47,17 @@ export interface WizardAnswers {
   skipped: number[];
   /** Step 8's published homebrew pages (#4211): dndbeyond.com addresses, at most 20. The server keeps this key in this spelling. */
   homebrew_links: string[];
+  /** Step 10's world (#4292): "" (none chosen), "world:<key>" or "own:<name>". */
+  world: string;
 }
 
 export interface WizardDraft {
-  /** The step the person is on, 1 to 10. */
+  /** The step the person is on, 1 to 11 (the last is the finish page). */
   step: number;
   answers: WizardAnswers;
   documents: WizardDoc[];
+  /** The worlds step 10 offers (#4292), as the server lists them for a DM: names only, never in the site's own files. */
+  worldChoices?: { key: string; label: string; description: string }[];
   /** Whether the right-to-use box was ticked for shared material and for an uploaded ruleset. */
   rights: { shared: boolean; ruleset: boolean };
   /** Unix seconds, and the server's own clock now. */
@@ -158,7 +162,7 @@ export function toBase64(bytes: Uint8Array): string {
 
 /** A new draft's answers: nothing chosen yet (the books are `null` until a box changes, so the defaults hold). */
 export function emptyAnswers(): WizardAnswers {
-  return { name: "", invite: "", source: "", pageTextUsed: false, characters: [], target: "2024", fallback: "2014", supplements: null, dataUse: false, skipped: [], homebrew_links: [] };
+  return { name: "", invite: "", source: "", pageTextUsed: false, characters: [], target: "2024", fallback: "2014", supplements: null, dataUse: false, skipped: [], homebrew_links: [], world: "" };
 }
 
 /** What the DM chose about helping improve DMbot (#4212): nothing is pre-selected, so there is a third state the draft's yes/no cannot hold.

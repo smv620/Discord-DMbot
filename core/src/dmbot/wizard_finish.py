@@ -38,6 +38,7 @@ from dmbot.dm_screen.channel import setup_dm_screen
 from dmbot.logs import log_context
 from dmbot.memory import sheets, short_names
 from dmbot.memory.models import CONFIRMED, DM, PLAYER_CHARACTER, MemoryRuleError, name_key
+from dmbot.memory.setting_worlds import BY_KEY
 from dmbot.memory.sheet_store import SheetRefused
 from dmbot.memory.sheet_waits import SheetWaits
 from dmbot.memory.store import INT64_MAX
@@ -499,6 +500,7 @@ async def _answer(bot: Any, runs: WizardFinishes, guild_id: int, run: Run) -> st
         await bot.campaigns.set_share_improve(guild_id, campaign_id, bool(answers["data_use"]))
     await runs.move(guild_id, run, stage="rules")
     await _apply_supplements(bot, guild_id, campaign_id, answers)
+    await _apply_world(bot, guild_id, campaign_id, answers)
     await runs.move(guild_id, run, stage="party")
     word = channels_word
     try:
@@ -525,6 +527,27 @@ async def _answer(bot: Any, runs: WizardFinishes, guild_id: int, run: Run) -> st
     await runs.move(guild_id, run, stage="clean")
     await runs.delete_draft(guild_id, run)
     return word
+
+
+async def _apply_world(bot: Any, guild_id: int, campaign_id: str, answers: dict[str, Any]) -> None:
+    """Where the story is set, from step 10 (#4292): `world:<key>` makes that world's place the
+    setting and `own:<name>` the typed one, the call Discord's menu makes (`choose_setting`). A DM
+    who skipped has no answer and the campaign has no setting. The campaign is usable without it,
+    so a refusal or failure is counted and the run goes on. The name is never logged."""
+    kind, _, rest = str(answers.get("world", "")).partition(":")
+    name = (
+        BY_KEY[rest].place if kind == "world" and rest in BY_KEY else rest if kind == "own" else ""
+    )
+    if not name or bot.memory is None:
+        return
+    try:
+        await bot.memory.choose_setting(guild_id, campaign_id, name, source=DM)
+        if getattr(bot, "lookup", None) is not None:
+            bot.lookup.mark_stale(guild_id, campaign_id)
+    except MemoryRuleError:
+        log.info("A wizard run's story setting was refused")
+    except Exception as exc:  # the campaign is usable without it: say nothing more, go on
+        log.warning("A wizard run could not set the story's setting (%s)", type(exc).__name__)
 
 
 # The wizard's supplement codes and the book each one is in the rules catalog
