@@ -12,6 +12,8 @@ from tests.test_web_api import ALICE, THURSDAY
 from tests.test_web_channel_scope import ScopeBase, ScopeBot
 from tests.test_web_game_masters import CARL
 
+KEEP = "keep:" + "ab" * 16  # (a guess's own id)
+
 
 class World(ScopeBase):
     async def queue_world(self, value: object) -> str:
@@ -25,10 +27,10 @@ class World(ScopeBase):
 
     async def test_each_shape_is_queued_as_it_is(self) -> None:
         key = WORLDS[1].key
-        for value in ("keep", f"world:{key}", "own:Golarion"):
+        for value in (KEEP, f"world:{key}", "own:Golarion"):
             await self.queue_world(value)
         self.assertEqual(
-            [r["value"] for r in await self.rows()], ["keep", f"world:{key}", "own:Golarion"]
+            [r["value"] for r in await self.rows()], [KEEP, f"world:{key}", "own:Golarion"]
         )
 
     async def test_a_typed_name_is_tidied_and_kept_to_eighty_characters(self) -> None:
@@ -38,7 +40,19 @@ class World(ScopeBase):
         self.assertEqual(await self.world_refused("own:" + "x" * 81), "bad_value")
 
     async def test_anything_else_is_a_bad_value(self) -> None:
-        for value in ("", "own:", "own:   ", "world:nowhere", "world:", "Faerûn", "KEEP", 5, None):
+        for value in (
+            "",
+            "own:",
+            "own:   ",
+            "world:nowhere",
+            "world:",
+            "keep",
+            "keep:xyz",
+            "Faerûn",
+            "KEEP",
+            5,
+            None,
+        ):
             self.assertEqual(await self.world_refused(value), "bad_value")
         self.assertEqual(await self.rows(), [])
 
@@ -46,14 +60,14 @@ class World(ScopeBase):
         await self.added(7001)
         for who in (await self.signed(CARL, False), await self.signed(BOB, False)):
             self.assertEqual(
-                await self.choose_refused(who, setting="world", value="keep"), "not_allowed"
+                await self.choose_refused(who, setting="world", value=KEEP), "not_allowed"
             )
 
     async def test_the_door_itself_refuses_a_shape_the_page_would_not_send(self) -> None:
         async with self.web.user(self.session.user_id, session=self.session.id_hash) as conn:
             await conn.execute("SELECT set_config('dmbot.guild_id', %s, true)", (str(THURSDAY.id),))
             got = {}
-            for value in ("keep", "world:x", "own:", "own:" + "y" * 81, "other"):
+            for value in (KEEP, "world:x", "own:", "own:" + "y" * 81, "other"):
                 cur = await conn.execute(
                     "SELECT dmbot_web_setting_add(%s, %s, 'world', %s, false) AS r",
                     (THURSDAY.id, self.one.id, value),
@@ -64,7 +78,8 @@ class World(ScopeBase):
         self.assertEqual(
             got,
             {
-                "keep": "ok",
+                KEEP: "ok",
+                "keep": "bad_value",  # (the bare word: a guess is kept by its id)
                 "world:x": "ok",  # (a key's shape only: the bot checks it against the list)
                 "own:": "bad_value",
                 "own:" + "y" * 81: "bad_value",
@@ -89,8 +104,8 @@ class TheBot(ScopeBase):
 
     async def test_keep_uses_discords_call(self) -> None:
         bot = ScopeBot(self.campaigns)
-        out = await ws.apply(bot, THURSDAY.id, self.item("keep"))
-        self.assertEqual((out.error, bot.calls), ("", [("keep_setting", "")]))
+        out = await ws.apply(bot, THURSDAY.id, self.item(KEEP))
+        self.assertEqual((out.error, bot.calls), ("", [("keep_setting", "ab" * 16)]))
 
     async def test_a_listed_world_is_picked_by_the_place_discord_would_use(self) -> None:
         bot = ScopeBot(self.campaigns)
@@ -108,12 +123,12 @@ class TheBot(ScopeBase):
     async def test_the_stores_words_are_said_when_it_refuses(self) -> None:
         bot = ScopeBot(self.campaigns)
         bot.world_refusal = "That guess had already changed."
-        out = await ws.apply(bot, THURSDAY.id, self.item("keep"))
+        out = await ws.apply(bot, THURSDAY.id, self.item(KEEP))
         self.assertEqual((out.error, out.note), (ws.REFUSED, "That guess had already changed."))
 
     async def test_an_unknown_key_or_empty_name_is_a_bad_value_and_changes_nothing(self) -> None:
         bot = ScopeBot(self.campaigns)
-        for value in ("world:nowhere", "own:", "keep!", "x"):
+        for value in ("world:nowhere", "own:", "keep:short", "x"):
             out = await ws.apply(bot, THURSDAY.id, self.item(value))
             self.assertEqual(out.error, ws.BAD_VALUE)
         self.assertEqual(bot.calls, [])

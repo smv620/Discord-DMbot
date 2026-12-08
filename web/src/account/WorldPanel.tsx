@@ -52,12 +52,9 @@ export default function WorldPanel({
   useEffect(() => () => void (live.current = false), []);
 
   async function go(value: string): Promise<void> {
-    if (
-      busyNow.current ||
-      !api.setCampaignSetting ||
-      !api.campaignSettingAnswer
-    )
-      return;
+    if (!api.setCampaignSetting || !api.campaignSettingAnswer)
+      return setProblem(w.failed);
+    if (busyNow.current) return;
     busyNow.current = true;
     setProblem("");
     setSaid("");
@@ -83,8 +80,8 @@ export default function WorldPanel({
               setNow(page.settings.world);
             if (live.current)
               setSaid(
-                value === "keep"
-                  ? w.savedKept
+                value.startsWith("keep:")
+                  ? w.savedKept(page?.settings?.world?.name ?? "")
                   : w.saved(page?.settings?.world?.name ?? ""),
               );
           } catch {
@@ -94,9 +91,18 @@ export default function WorldPanel({
         }
         if (got.state === "failed") {
           setWait(null);
-          return setProblem(
+          setProblem(
             got.error === "refused" && got.note ? plain(got.note) : w.failed,
           );
+          try {
+            // (a guess that changed under the DM: show what is there now, so the next press is on that)
+            const page = await api.campaignPage?.(campaignRef);
+            if (live.current && page?.settings?.world !== undefined)
+              setNow(page.settings.world);
+          } catch {
+            /* (the words above already say it failed) */
+          }
+          return;
         }
         setWait({
           state: got.state === "working" ? "working" : "waiting",
@@ -119,7 +125,8 @@ export default function WorldPanel({
     }
   }
 
-  const busy = wait !== null;
+  // (a change that timed out may still go through, so it blocks nothing here: the DM reloads to see it)
+  const busy = wait !== null && wait.state !== "timed_out";
   const value =
     pick === OWN
       ? typed.trim() === ""
@@ -161,7 +168,7 @@ export default function WorldPanel({
               type="button"
               class="button"
               aria-disabled={busy}
-              onClick={() => !busy && void go("keep")}
+              onClick={() => !busy && void go(`keep:${now.id}`)}
             >
               {w.keep}
             </button>
@@ -205,11 +212,18 @@ export default function WorldPanel({
               />
             </label>
           )}
+          {pick === OWN && typed.trim() === "" && (
+            <p class="small muted">{w.ownNeeded}</p>
+          )}
           <span class="row">
             <button
               type="button"
               class="button secondary"
-              onClick={() => setPicking(false)}
+              onClick={() => {
+                setPicking(false);
+                setPick("");
+                setTyped("");
+              }}
             >
               {w.cancel}
             </button>

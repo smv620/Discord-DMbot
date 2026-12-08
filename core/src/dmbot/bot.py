@@ -16977,13 +16977,13 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         """The members a DM added by hand to those who see the campaign's channels (#3894)."""
         return await self.campaigns.channel_people_by_hand(campaign.guild_id, campaign.id)
 
-    async def keep_campaign_setting(self, campaign: Campaign) -> None:
+    async def keep_campaign_setting(self, campaign: Campaign, entity_id: str) -> None:
         """✅ Keep it on DMbot's guess at the story's setting, chosen on the website (#4292): the
         call Discord's button makes (`setting_field.KeepSettingButton`), checked the same way."""
         if self.memory is None:
             raise MemoryRuleError(setting_field.FAILED)
         place = await self.memory.setting(campaign.guild_id, campaign.id)
-        if place is None or not place.setting_guessed:  # (the guess had changed, or is gone)
+        if place is None or not place.setting_guessed or place.id != entity_id:  # (changed or gone)
             raise MemoryRuleError(setting_field.CHANGED)
         await self.memory.keep_setting(campaign.guild_id, campaign.id, place.id, source=DM)
         if self.lookup is not None:  # (the next card or search reads fresh)

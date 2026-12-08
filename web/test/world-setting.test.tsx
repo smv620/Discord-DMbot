@@ -115,9 +115,11 @@ describe("a game master", () => {
       guessed: true,
     });
     fireEvent.click(screen.getByRole("button", { name: w.keep }));
-    expect(await screen.findByText(w.savedKept, undefined, slow)).toBeTruthy();
+    expect(
+      await screen.findByText(w.savedKept("Pretendia"), undefined, slow),
+    ).toBeTruthy();
     expect(calls(api, "setCampaignSetting")).toEqual([
-      "setCampaignSetting:100.cmp1.wd-guess:world:keep",
+      "setCampaignSetting:100.cmp1.wd-guess:world:keep:w1",
     ]);
     expect(screen.getByText("Campaign setting: Pretendia")).toBeTruthy();
   });
@@ -179,6 +181,26 @@ describe("a game master", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByText(w.guessed("Pretendia"))).toBeTruthy();
+  });
+
+  it("cannot keep a guess that is not the one on the page, and shows the one that is", async () => {
+    const api = await open("100.cmp1.wd-guess", {
+      id: "w-old",
+      name: "Old guess",
+      guessed: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: w.keep }));
+    expect(
+      await screen.findByText(
+        "That guess had already changed. The card now shows the latest.",
+        undefined,
+        slow,
+      ),
+    ).toBeTruthy();
+    expect(calls(api, "setCampaignSetting")).toEqual([
+      "setCampaignSetting:100.cmp1.wd-guess:world:keep:w-old",
+    ]);
+    expect(await screen.findByText(w.guessed("Pretendia"))).toBeTruthy(); // (the page read the campaign again)
   });
 
   it("can cancel the menu", async () => {

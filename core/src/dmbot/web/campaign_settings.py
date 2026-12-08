@@ -95,13 +95,13 @@ def _rulesets(body: dict[str, Any]) -> str:
 
 
 def _world(body: object) -> str:
-    """`keep` (DMbot's guess), `world:<key>` (one of the DM's list, by key) or `own:<name>` (typed,
-    1 to 80 characters, no control characters), for the database door, or `bad_value`. The key is
-    checked against the same list Discord's menu shows; the bot checks the guess is still there."""
+    """`keep:<id>` (DMbot's guess, by its own id), `world:<key>` (one of the DM's list, by key) or
+    `own:<name>` (typed, 1 to 80 characters, no control characters), for the database door, or
+    `bad_value`. The key is checked against the same list Discord's menu shows; the bot checks the guess is still there."""
     value = body.get("value") if isinstance(body, dict) else None
     if not isinstance(value, str):
         raise RecapError("bad_value")
-    if value == "keep":
+    if value.startswith("keep:") and re.fullmatch(r"[0-9a-f]{32}", value[5:]):
         return value
     if value.startswith("world:") and value[6:] in BY_KEY:
         return value

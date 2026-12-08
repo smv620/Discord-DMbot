@@ -1948,8 +1948,8 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (asked.setting === "world") {
         if (/\.wd-refused$/.test(ref)) return { ...base, state: "failed", error: "refused", note: "That guess had already changed. The card now shows the latest." };
         const now = worldOf(ref);
-        if (asked.value === "keep") {
-          if (!now?.guessed) return { ...base, state: "failed", error: "refused", note: "That guess had already changed. The card now shows the latest." };
+        if (asked.value.startsWith("keep:")) {
+          if (!now?.guessed || asked.value !== `keep:${now.id}`) return { ...base, state: "failed", error: "refused", note: "That guess had already changed. The card now shows the latest." };
           worlds.set(ref, { ...now, guessed: false });
           return { ...base, state: "done" };
         }

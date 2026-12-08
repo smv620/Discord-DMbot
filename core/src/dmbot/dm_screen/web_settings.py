@@ -193,9 +193,9 @@ class Host(Protocol):
         """The members a DM added by hand to those who see the campaign's channels."""
         ...
 
-    async def keep_campaign_setting(self, campaign: Campaign) -> None:
+    async def keep_campaign_setting(self, campaign: Campaign, entity_id: str) -> None:
         """✅ Keep it, on DMbot's guess at the setting (#4292): Discord's own call. Raises
-        `MemoryRuleError` with Discord's words when the guess has changed or is gone."""
+        `MemoryRuleError` with Discord's words when the guess is no longer that place."""
         ...
 
     async def choose_campaign_setting(self, campaign: Campaign, name: str) -> None:
@@ -558,8 +558,8 @@ async def _world(host: Host, campaign: Campaign, item: Setting) -> Outcome:
     `own:<name>` a typed one. The store's own words are said when it refuses. Names never logged."""
     kind, _, rest = item.value.partition(":")
     try:
-        if item.value == "keep":
-            await host.keep_campaign_setting(campaign)
+        if kind == "keep" and len(rest) == 32:
+            await host.keep_campaign_setting(campaign, rest)
         elif kind == "world" and rest in BY_KEY:
             await host.choose_campaign_setting(campaign, BY_KEY[rest].place)
         elif kind == "own" and 1 <= len(rest) <= 80:

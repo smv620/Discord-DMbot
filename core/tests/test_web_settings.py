@@ -124,8 +124,8 @@ class FakeBot:
         self.calls.append(("ask_before_adding", f"{on}"))
         await self.store.set_ask_before_adding(campaign.guild_id, campaign.id, on)
 
-    async def keep_campaign_setting(self, campaign: Campaign) -> None:
-        self.calls.append(("keep_setting", ""))
+    async def keep_campaign_setting(self, campaign: Campaign, entity_id: str) -> None:
+        self.calls.append(("keep_setting", entity_id))
         if self.world_refusal:
             raise MemoryRuleError(self.world_refusal)
 

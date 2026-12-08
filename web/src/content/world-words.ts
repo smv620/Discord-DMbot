@@ -20,13 +20,15 @@ export const worldWords = {
   ownLabel: "Your world's name",
   ownHint: "Like Golarion or Middle Vale",
   use: "Use this world",
-  saved: (name: string): string => `The campaign's setting is now ${name}.`,
-  savedKept: "Kept as the campaign's setting.",
+  saved: (name: string): string =>
+    name ? `Campaign setting is now ${name}.` : "Saved.",
+  savedKept: (name: string): string => (name ? `Kept: ${name}.` : "Saved."),
+  ownNeeded: "Type its name to go on.",
   waiting: "Waiting for DMbot to pick it up.",
   working: "DMbot is saving it.",
   quiet:
     "DMbot hasn't answered yet. Your choice is still waiting. Reload this page in a minute to see it.",
-  failed: "That didn't work. Try again in a moment.",
+  failed: "That didn't work. Nothing was changed. Try again in a moment.",
   loadFailed:
     "Saved, but we couldn't reload the setting. Reload the page to see it.",
   problems: {

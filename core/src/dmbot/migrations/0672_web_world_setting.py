@@ -8,7 +8,8 @@ from __future__ import annotations
 
 # The settings queue (0197, last changed by 0671) lists its settings in the table's check and in the
 # door's own allow-list and value checks, and keeps a value short. `world` is one of three shapes:
-# `keep` (DMbot's guess, kept), `world:<key>` (a world from the DM's list, by its key) or
+# `keep:<id>` (DMbot's guess, kept: the guess's own id, so a page from before a change can't keep
+# another place), `world:<key>` (a world from the DM's list, by its key) or
 # `own:<name>` (a world the DM typed, at most 80 characters as Discord's form takes). The door only
 # checks the shape; the bot checks the key against the list and applies the same store calls as
 # Discord's card (`keep_setting`, `choose_setting`), with their words when it refuses. No row
@@ -24,7 +25,8 @@ _SWAPS = (
         "OR (st = 'channels_visibility' AND val NOT IN ('people', 'everyone')) THEN",
         "OR (st = 'channels_visibility' AND val NOT IN ('people', 'everyone'))\n"
         "           OR (st = 'world'\n"
-        "               AND val !~ '^(keep|world:[a-z_]{1,30}|own:[^[:cntrl:]]{1,80})$') THEN",
+        "               AND val !~ '^(keep:[0-9a-f]{32}|world:[a-z_]{1,30}"
+        "|own:[^[:cntrl:]]{1,80})$') THEN",
         1,
     ),
 )
@@ -88,6 +90,8 @@ SQL = (
     """
 )
 
+# (The value check is written out again here with its present shape, 110 for the invite and now the
+# world, else 40: a later migration that changes it reads this one's text first.)
 ISOLATED_TABLES: tuple[str, ...] = ()
 
 WEB_ROLE_FUNCTIONS: tuple[tuple[str, str], ...] = ()
