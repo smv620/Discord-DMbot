@@ -10,8 +10,9 @@
   "lore"
  ],
  "how_to_read": {
-  "tier": "stated = the words are in the text; inferred = only implied (offered to the DM as a suggestion, never extracted as a fact); by_rule = made by a rule, not read",
-  "relation": "parent_of, grandparent_of, sibling, spouse, uncle_of, apprentice_of, mentor_of, owns, carries, knows (+ one of nine feeling words), member, leads, works_for, enemy_of, rival_of, held_captive_by, found, associate; place ties by word: lives_in, lived_in, works_in, comes_from, last_seen_in (a character, creature or group), kept_in, was_kept_in (an item); in (only a place inside a place)",
+  "attitudes": "#4229 slice 4: a place's, group's or people's feeling toward a lineage or a named culture that the lore states, {holder, toward}. The sample lore states none, so every one read is extra",
+  "tier": "stated = the words are in the text; inferred = only implied (offered to the DM as a suggestion, never extracted as a fact; one exception, #4636 part 3: a place the text lists as one of a region's, 'in', sure, with no other parent, is kept by an upload's sure step, and the key's row for it is stated); by_rule = made by a rule, not read",
+  "relation": "parent_of, grandparent_of, sibling, spouse, uncle_of, apprentice_of, mentor_of, owns, carries, knows (+ one of nine feeling words), member, leads, works_for, enemy_of, rival_of, held_captive_by, found, associate; place ties by word: lives_in, lived_in, works_in, comes_from, was_in (a visit: a character, creature or group was there at some point, never which visit is the latest; current means nothing on it, #4523's ruling), kept_in, was_kept_in (an item); in (only a place inside a place)",
   "direction": "a to b: parent_of (a is the parent), owns (a owns b), leads (a leads b), member (a belongs to b), in (a place is inside place b); sibling, spouse and rival_of read the same both ways",
   "must_find": "false = a good find if present, not a miss if absent; an inferred tie that must be found is scored as an offered suggestion",
   "current": "false = history: it was true and is not now (the graph shows the most recent relationship, #3363)",
@@ -22,6 +23,7 @@
   "knowers": "who knows each row (#4523): \"everyone\" = common knowledge, the world's (#4537); \"party\" = the four player characters, told as their own story. The player characters' backgrounds here are the party's: what they state from a secret backstory becomes the party's (see reveals)",
   "reveals": "each lore row, event or thread id, and the backstory key rows (backstory_*.json) it makes known to its knowers; every backstory row not listed stays its own knowers' secret. A backstory node is revealed when this key has a node of the same name or alias. Judged by what the lore says, row by row, never by matching ends alone (the lore's rival_of Wit is not the backstory's respect)",
   "thread_knowers": "the lore's threads are all the party's: \"thread_knowers\"",
+  "clues": "a clue to a thread (#4624, quests 6b; design §7, §9.3): found when a clue tied with clue_to to the backup thread its key thread matched has a name holding one of words (casefold); wrong thread when tied only elsewhere; must_not_clues name a thread that must have no clue tied. Who has a clue is not scored yet (the text's holders are the DM's to confirm)",
   "in": "the documents a row is stated in; sources gives each one's row and line",
   "also": "an event or thread a backstory tells too, with its row",
   "built": "built by `python -m dmbot.devtools.build_keys`: never edit by hand"
@@ -432,7 +434,9 @@
   {
    "name": "Cerric's paternal grandfather",
    "kind": "person",
-   "aliases": [],
+   "aliases": [
+    "Cerric Vanya'elen's paternal grandfather"
+   ],
    "note": "Unnamed. Died in a storm.",
    "knowers": "party",
    "docs": [
@@ -457,7 +461,8 @@
    "name": "Brewner's daughter",
    "kind": "person",
    "aliases": [
-    "Brewner's daughter (name unknown)"
+    "Brewner's daughter (name unknown)",
+    "Brewner's daughter, who led her father home"
    ],
    "note": "Unnamed. Leads Brewner home.",
    "knowers": "party",
@@ -482,7 +487,8 @@
    "name": "The beggar woman",
    "kind": "person",
    "aliases": [
-    "beggar woman"
+    "beggar woman",
+    "beggar woman at the docks"
    ],
    "note": "Unnamed. Gives a prophecy.",
    "knowers": "party",
@@ -608,7 +614,9 @@
   {
    "name": "Explorer's League",
    "kind": "group",
-   "aliases": [],
+   "aliases": [
+    "Explorer League"
+   ],
    "note": "guild of explorers",
    "knowers": "everyone",
    "docs": [
@@ -925,7 +933,9 @@
   {
    "name": "Kelvin's Cairn",
    "kind": "place",
-   "aliases": [],
+   "aliases": [
+    "Kelvin Cairn"
+   ],
    "note": "",
    "knowers": "everyone",
    "docs": [
@@ -1051,7 +1061,9 @@
   {
    "name": "Aurora's Wind",
    "kind": "item",
-   "aliases": [],
+   "aliases": [
+    "Aurora"
+   ],
    "note": "Fizzlebomb's ship",
    "knowers": "party",
    "docs": [
@@ -1698,39 +1710,13 @@
    ]
   },
   {
-   "id": "l012",
-   "a": "Cerric Vanya'elen",
-   "relation": "leads",
-   "b": "Sparkwalker Spire",
-   "tier": "stated",
-   "must_find": true,
-   "note": "Keeper of it (leads; works_in is also true and kept as optional, Supervisor 2026-11-04)",
-   "knowers": "party",
-   "in": [
-    "lore",
-    "backstory_cerric"
-   ],
-   "sources": [
-    {
-     "doc": "lore",
-     "id": "l012",
-     "line": 24
-    },
-    {
-     "doc": "backstory_cerric",
-     "id": "c012",
-     "line": 19
-    }
-   ]
-  },
-  {
    "id": "l013",
    "a": "Cerric Vanya'elen",
    "relation": "works_in",
    "b": "Sparkwalker Spire",
    "tier": "stated",
-   "must_find": false,
-   "note": "Keeper of it",
+   "must_find": true,
+   "note": "Keeper of it: a caretaker's title, a steward of Syllar's spire, never its leader (the owner's key check, Supervisor 2026-12-07, #4523)",
    "knowers": "party",
    "in": [
     "lore",
@@ -2029,7 +2015,7 @@
   {
    "id": "l025",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Neverwinter",
    "tier": "stated",
    "must_find": false,
@@ -2055,7 +2041,7 @@
   {
    "id": "l026",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Icewind Dale",
    "tier": "stated",
    "must_find": false,
@@ -2075,7 +2061,7 @@
   {
    "id": "l027",
    "a": "Danneth",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Easthaven",
    "tier": "inferred",
    "must_find": false,
@@ -3085,7 +3071,7 @@
   {
    "id": "l074",
    "a": "Sephek Kaltro",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Easthaven",
    "tier": "stated",
    "must_find": false,
@@ -3787,7 +3773,7 @@
   {
    "id": "l110",
    "a": "Ice troll",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Maer Dualdon",
    "tier": "stated",
    "must_find": false,
@@ -3827,7 +3813,7 @@
   {
    "id": "l112",
    "a": "Boy",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Three Flags Sailing",
    "tier": "stated",
    "must_find": false,
@@ -3925,7 +3911,7 @@
   {
    "id": "l117",
    "a": "Garret Velryn",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Kelvin's Cairn",
    "tier": "stated",
    "must_find": false,
@@ -4158,7 +4144,7 @@
   {
    "id": "c026",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Spires of the Morning",
    "tier": "stated",
    "must_find": false,
@@ -4174,13 +4160,12 @@
    ],
    "knowers": [
     "Cerric Vanya'elen"
-   ],
-   "current": false
+   ]
   },
   {
    "id": "c027",
    "a": "Cerric Vanya'elen",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Blackstaff Tower",
    "tier": "stated",
    "must_find": false,
@@ -4197,7 +4182,6 @@
    "knowers": [
     "Cerric Vanya'elen"
    ],
-   "current": false,
    "note": "the tower's garden, by the rune"
   },
   {
@@ -4222,7 +4206,7 @@
   {
    "id": "c034",
    "a": "Wit",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Sparkwalker Spire",
    "tier": "stated",
    "must_find": false,
@@ -4239,8 +4223,7 @@
    "knowers": [
     "Cerric Vanya'elen",
     "Wit"
-   ],
-   "current": false
+   ]
   },
   {
    "id": "c035",
@@ -4863,7 +4846,7 @@
   {
    "id": "b016",
    "a": "Belleros Stormgrace",
-   "relation": "last_seen_in",
+   "relation": "was_in",
    "b": "Ten-Towns",
    "tier": "stated",
    "must_find": true,
