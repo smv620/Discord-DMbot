@@ -67,7 +67,7 @@ class World(ScopeBase):
         async with self.web.user(self.session.user_id, session=self.session.id_hash) as conn:
             await conn.execute("SELECT set_config('dmbot.guild_id', %s, true)", (str(THURSDAY.id),))
             got = {}
-            for value in (KEEP, "world:x", "own:", "own:" + "y" * 81, "other"):
+            for value in (KEEP, "keep", "world:x", "own:", "own:" + "y" * 81, "other"):
                 cur = await conn.execute(
                     "SELECT dmbot_web_setting_add(%s, %s, 'world', %s, false) AS r",
                     (THURSDAY.id, self.one.id, value),
