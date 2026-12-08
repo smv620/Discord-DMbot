@@ -23,6 +23,7 @@ from dmbot.campaigns.models import CampaignError, check_rulesets
 from dmbot.campaigns.store import MAX_DMS
 from dmbot.consent import TERMS_VERSION
 from dmbot.db import Database
+from dmbot.memory.setting_worlds import BY_KEY
 from dmbot.rules import optional
 from dmbot.web.channel_scope import MAX_BY_HAND
 from dmbot.web.names import _parse
@@ -62,6 +63,7 @@ RULESETS = "rulesets"  # a ninth: the main rules and what to use if they miss, "
 CHANNEL_PERSON = (
     "channel_person"  # a tenth: one person added to or taken off the channels' list (#3894)
 )
+WORLD = "world"  # an eleventh: where the story is set (#4292): keep the guess, or pick a world
 PERSON_ID = re.compile(r"^[1-9][0-9]{0,18}$")  # a Discord id: digits, never a name
 
 
@@ -92,6 +94,25 @@ def _rulesets(body: dict[str, Any]) -> str:
     return f"{main}/{fallback}"
 
 
+def _world(body: object) -> str:
+    """`keep:<id>` (DMbot's guess, by its own id), `world:<key>` (one of the DM's list, by key) or
+    `own:<name>` (typed, 1 to 80 characters, no control characters), for the database door, or
+    `bad_value`. The key is checked against the same list Discord's menu shows; the bot checks
+    the guess is still there."""
+    value = body.get("value") if isinstance(body, dict) else None
+    if not isinstance(value, str):
+        raise RecapError("bad_value")
+    if value.startswith("keep:") and re.fullmatch(r"[0-9a-f]{32}", value[5:]):
+        return value
+    if value.startswith("world:") and value[6:] in BY_KEY:
+        return value
+    if value.startswith("own:"):
+        name = " ".join(value[4:].split())
+        if 1 <= len(name) <= 80 and name.isprintable():
+            return f"own:{name}"
+    raise RecapError("bad_value")
+
+
 def _arguments(body: object) -> tuple[str, str, bool]:
     """(setting, value, confirmed) for the database door, or the refusal word."""
     if not isinstance(body, dict):
@@ -101,6 +122,8 @@ def _arguments(body: object) -> tuple[str, str, bool]:
         return DNDBEYOND_INVITE, _invite(body), False
     if setting == RULESETS:
         return RULESETS, _rulesets(body), False
+    if setting == WORLD:
+        return WORLD, _world(body), False
     if not isinstance(setting, str) or setting not in CHOICES:
         raise RecapError("bad_setting")
     value = body.get("value")

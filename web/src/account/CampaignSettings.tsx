@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { campaignPage as words } from "../content/campaign-page";
+import { WORLD_LIVE } from "../content/world-switch";
 import { CHANNEL_SCOPE_LIVE } from "../content/channel-scope-switch";
 import { CO_DMS_LIVE } from "../content/game-masters-switch";
 import { OPTIONAL_RULES_LIVE } from "../content/optional-rules-switch";
@@ -290,7 +291,12 @@ export default function CampaignSettings({
             <span class="small muted block">{words.doThisInDiscord(words.paths.pause)}</span>
           )}
         </li>
-        {s && s.world !== undefined && (
+        {WORLD_LIVE && s && s.world !== undefined && s.worldChoices && api.setCampaignSetting && (
+          <li>
+            <LazyPanel key={`world-${campaignRef}`} load={() => import("./WorldPanel")} what="the campaign's setting" props={{ api, campaignRef, world: s.world, choices: s.worldChoices }} />
+          </li>
+        )}
+        {!(WORLD_LIVE && s?.worldChoices && api.setCampaignSetting) && s && s.world !== undefined && (
           <li>
             <span class="campaign-name">{words.world.label}</span>
             <span class="block">
