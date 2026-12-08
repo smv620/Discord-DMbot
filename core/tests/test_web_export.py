@@ -137,6 +137,22 @@ class Export(DatabaseTest):
         self.assertEqual((character["campaign"], character["typedIn"]), (self.mine.name, True))
         self.assertEqual([p["kind"] for p in data["paymentEvents"]], ["subscription_started"])
 
+    async def test_the_servers_remembered_from_sign_in_are_listed_without_the_bookkeeping(
+        self,
+    ) -> None:
+        data = await build_export(self.web, self.alice, now=self.now)
+        self.assertEqual(
+            sorted(s["name"] for s in data["account"]["rememberedServers"]),
+            sorted([THURSDAY.name, QUILLON.name, GORRAK.name]),
+        )
+        self.assertEqual(
+            {frozenset(s) for s in data["account"]["rememberedServers"]},
+            {frozenset({"id", "name"})},
+        )
+        text = str(data)
+        for bookkeeping in ("last_guilds", "lastGuildsAt", "last_guilds_user"):
+            self.assertNotIn(bookkeeping, text)
+
     async def test_another_persons_data_is_absent(self) -> None:
         text = json.dumps(await build_export(self.web, self.alice, now=self.now))
         for sentence in ("Bob's Own Game", "Secretus", str(BOB.id), BOB.email or "", "Orc"):

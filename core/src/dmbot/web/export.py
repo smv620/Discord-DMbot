@@ -117,7 +117,8 @@ async def build_export(db: Database, session: Session, *, now: int) -> dict[str,
     characters: list[dict[str, Any]] = []
     async with db.user(session.user_id, session=session.id_hash) as conn:
         cur = await conn.execute(
-            "SELECT email, payment_email, created_at, last_sign_in_at, dmbot_id, campaign_visits"
+            "SELECT email, payment_email, created_at, last_sign_in_at, dmbot_id, campaign_visits,"
+            " last_guilds"
             " FROM web_users"
             " WHERE user_id = %s",
             (session.user_id,),
@@ -186,6 +187,14 @@ async def build_export(db: Database, session: Session, *, now: int) -> dict[str,
                 for k, v in ((account or {}).get("campaign_visits") or {}).items()
                 if isinstance(v, int) and not isinstance(v, bool)
             },
+            # The servers remembered from the last Discord sign-in (#5354): what an email sign-in
+            # may open (a ceiling, never more). The id and the name only; when it was taken and
+            # by which account are bookkeeping, not kept here.
+            "rememberedServers": [
+                {"id": str(g["id"]), "name": str(g.get("name") or "")}
+                for g in ((account or {}).get("last_guilds") or [])
+                if isinstance(g, dict) and "id" in g
+            ],
             # Each Discord account this one moved from, and the email its move code went to.
             "previousDiscordIds": [
                 {
