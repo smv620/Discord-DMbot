@@ -85,6 +85,24 @@ class TheStore(ConfirmedMemoryTest):
             got = await self.memory.set_visit_when(GUILD_A, self.c, told.id, choice, source="dm")
             self.assertEqual(got.value.from_game_time, want, choice)
 
+    async def test_a_different_summer_leaves_the_known_day(self) -> None:
+        """📅 Change when, "a different summer", keeps the known day it already had (#5429)."""
+        named = named_times.read("the 2nd day of summer")
+        assert named is not None
+        told = await self.keep(
+            self.targos, S1, minute_of(10, 12), when_words="the 2nd day of summer",
+            when_from="said", when_in=named.to_json(),
+        )  # fmt: skip
+        got = await self.memory.set_visit_when(
+            GUILD_A, self.c, told.id, vw.VisitWhen(vw.DAY, 3), source="dm"
+        )
+        self.assertEqual(got.value.from_game_time, minute_of(3))
+        got = await self.memory.set_visit_when(
+            GUILD_A, self.c, told.id, vw.VisitWhen(vw.APART), source="dm"
+        )
+        self.assertEqual(got.value.from_game_time, minute_of(3))
+        self.assertTrue(named_times.NamedTime.from_json(got.value.when_in).apart)  # type: ignore[union-attr]
+
     async def test_a_day_after_learning_is_refused(self) -> None:
         told = await self.keep(self.targos, S1, minute_of(10, 12), when_words="on Day 2")
         with self.assertRaises(MemoryRuleError) as err:
