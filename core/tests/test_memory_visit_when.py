@@ -85,8 +85,8 @@ class TheStore(ConfirmedMemoryTest):
             got = await self.memory.set_visit_when(GUILD_A, self.c, told.id, choice, source="dm")
             self.assertEqual(got.value.from_game_time, want, choice)
 
-    async def test_a_different_summer_leaves_the_known_day(self) -> None:
-        """📅 Change when, "a different summer", keeps the known day it already had (#5429)."""
+    async def test_a_different_summer_keeps_the_day_just_set(self) -> None:
+        """📅 Change when, "a different summer", keeps the known day that DAY wrote (#5429)."""
         named = named_times.read("the 2nd day of summer")
         assert named is not None
         told = await self.keep(
