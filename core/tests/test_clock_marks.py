@@ -257,6 +257,26 @@ class AtTheTableMarks(test_timebot.AtTheTable):
         self.assertEqual([m.time for m in await self.marks()], [SUMMER_10])
         self.assertTrue(any("marked it" in t for t in self.posted))
 
+    async def test_the_bots_web_runner_re_dates_once_after_a_change_only(self) -> None:
+        """The website's mark runner (#5428) re-dates only after a mark that changed."""
+        mem = self.memory()
+        await self.press("set", set_to=NOON4)
+        run = self.bot._clock_marks_of(GUILD_A)
+        # A player's words are refused, and nothing is re-dated.
+        self.assertEqual(
+            await run(self.a.id, PLAYER, "clock-mark", "the 10th day of summer"), "not_allowed"
+        )
+        mem.redate_named.assert_not_awaited()
+        # The DM's words change the mark, so the re-date runs once.
+        self.assertEqual(await run(self.a.id, DM, "clock-mark", "the 10th day of summer"), "")
+        mem.redate_named.assert_awaited_once_with(GUILD_A, self.a.id)
+        # The same words again change nothing, so no second re-date.
+        self.assertEqual(await run(self.a.id, DM, "clock-mark", "the 10th day of summer"), "")
+        mem.redate_named.assert_awaited_once()
+        # Clearing the season is a change, so the re-date runs a second time.
+        self.assertEqual(await run(self.a.id, DM, "clock-mark-clear", "season"), "")
+        self.assertEqual(mem.redate_named.await_count, 2)
+
 
 class Words(ClockCase):
     def test_what_dmbot_says_back(self) -> None:

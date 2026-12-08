@@ -31,6 +31,7 @@ from dmbot.campaigns.store import OWNER_STAYS
 from dmbot.db import Database
 from dmbot.dm_screen import game_masters, messages
 from dmbot.dm_screen.channel import DMScreenError
+from dmbot.dm_screen.channel_sync_ui import ROLE_EXPOSES_LINE
 from dmbot.dm_screen.transcript_keep import CHOICES, _shorter, days_of, saved_text
 from dmbot.rules import optional
 from dmbot.rules.optional import NO_SCREEN_NOTE, OptionalRule
@@ -190,6 +191,11 @@ class Host(Protocol):
         """The members a DM added by hand to those who see the campaign's channels."""
         ...
 
+    async def channels_exposed(self, campaign: Campaign) -> bool:
+        """Whether a server role can still see the campaign's channels although only its people
+        should (#5447): Discord's own check (`channel_sync.exposed_roles`)."""
+        ...
+
     async def apply_map_checks(self, campaign: Campaign, on: bool) -> None:
         """ "Map checks" on or off (#4687): the store's own call, the one Discord's button makes.
         Raises `CampaignError` when the campaign is gone."""
@@ -327,7 +333,7 @@ async def apply(host: Host, guild_id: int, item: Setting) -> Outcome:
         except CampaignError:
             return Outcome(NOT_FOUND)  # the campaign went while the choice was being saved
         # Saved either way; a cause the bot could not change the channels yet is said as a note
-        return Outcome(note=_not_yet(problem))
+        return Outcome(note=_not_yet(problem) or await _role_note(host, campaign))
     if item.setting == CHANNEL_PERSON:
         return await _channel_person(host, campaign, item)
     if item.setting == SHARE_IMPROVE:
@@ -544,6 +550,19 @@ def _not_yet(problem: str) -> str:
     return f"Saved, but the channels haven't changed yet. {problem}".replace("**", "")
 
 
+async def _role_note(host: Host, campaign: Campaign) -> str:
+    """Discord's own warning (`channel_sync_ui.ROLE_EXPOSES_LINE`), as one plain line, when a
+    server role can still see the channels after a change that went through (#5447). Only
+    counted: the server's role permissions are never changed from here. A failed look says
+    nothing."""
+    try:
+        exposed = await host.channels_exposed(campaign)
+    except Exception as exc:  # the choice is saved; a warning that can't be worked out is skipped
+        log.warning("Looking for roles that see the channels failed (%s)", type(exc).__name__)
+        return ""
+    return ROLE_EXPOSES_LINE if exposed else ""
+
+
 async def _channel_person(host: Host, campaign: Campaign, item: Setting) -> Outcome:
     """One person added to or taken off the list of those who see the campaign's channels (#3894),
     by the rules of Discord's 👥 list: a person in the server, never a bot, at most `MAX_BY_HAND`
@@ -575,7 +594,7 @@ async def _channel_person(host: Host, campaign: Campaign, item: Setting) -> Outc
         problem = await host.apply_channel_person(campaign, person, add, item.user_id)
     except CampaignError:
         return Outcome(NOT_FOUND)  # the campaign went while the choice was being saved
-    return Outcome(note=_not_yet(problem))
+    return Outcome(note=_not_yet(problem) or await _role_note(host, campaign))
 
 
 async def run_one(host: Host, store: SettingStore, guild_id: int, item: Setting) -> bool:

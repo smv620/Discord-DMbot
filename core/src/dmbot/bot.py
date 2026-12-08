@@ -16972,6 +16972,15 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             )
         return await self._channels_in_step(campaign)
 
+    async def channels_exposed(self, campaign: Campaign) -> bool:
+        """Whether a server role can still see the campaign's channels although only its people
+        should (#5447): the count Discord's card uses (`channel_sync.exposed_roles`)."""
+        guild = self.get_guild(campaign.guild_id)
+        saved = await self.campaigns.get(campaign.guild_id, campaign.id)
+        return (
+            guild is not None and saved is not None and channel_sync.exposed_roles(guild, saved) > 0
+        )
+
     async def channel_people_by_hand(self, campaign: Campaign) -> list[int]:
         """The members a DM added by hand to those who see the campaign's channels (#3894)."""
         return await self.campaigns.channel_people_by_hand(campaign.guild_id, campaign.id)

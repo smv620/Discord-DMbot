@@ -475,7 +475,7 @@
  },
  {
   "id": "c44",
-  "text": "Pell stood very still while a pale boy talked. He stared at the ground the entire time.",
+  "text": "Pell stood very still while a pale boy talked. He kept glancing at Pell's boots.",
   "phrase": "He",
   "known": [
    "Pell",
@@ -683,6 +683,17 @@
   "known": [
    "Esk",
    "Ula"
+  ],
+  "answer": "ask",
+  "kind": "ambiguous"
+ },
+ {
+  "id": "c63",
+  "text": "Pell stood very still while Tobbin, a pale boy, talked. He stared at the ground the entire time.",
+  "phrase": "He",
+  "known": [
+   "Pell",
+   "Tobbin"
   ],
   "answer": "ask",
   "kind": "ambiguous"
