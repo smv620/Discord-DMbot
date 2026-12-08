@@ -1032,7 +1032,7 @@ describe("step 10: where the story is set (#4292)", () => {
     expect(screen.getByText(w.world.note)).toBeTruthy();
     expect(
       screen.getByRole("option", {
-        name: worldWords.option("Eberron", "Khorvaire"),
+        name: worldWords.option("Pretend Vale", "The Vale"),
       }),
     ).toBeTruthy();
     expect(
@@ -1045,12 +1045,12 @@ describe("step 10: where the story is set (#4292)", () => {
   it("a world from the menu is saved at once and shown as chosen", async () => {
     const api = await toWorld();
     fireEvent.change(screen.getByLabelText(worldWords.pickLabel), {
-      target: { value: "eberron" },
+      target: { value: "pretend_vale" },
     });
     await waitFor(async () =>
-      expect((await api.get(G))?.answers.world).toBe("world:eberron"),
+      expect((await api.get(G))?.answers.world).toBe("world:pretend_vale"),
     );
-    expect(await screen.findByText(w.world.chosen("Eberron"))).toBeTruthy();
+    expect(await screen.findByText(w.world.chosen("Pretend Vale"))).toBeTruthy();
   });
 
   it("Somewhere of my own opens a field, needs a name, and saves what was typed", async () => {
@@ -1074,13 +1074,13 @@ describe("step 10: where the story is set (#4292)", () => {
 
   it("a typed name that is not saved yet says so, and Enter saves it; an earlier menu pick no longer reads as the choice", async () => {
     const api = await toWorld();
-    fireEvent.change(screen.getByLabelText(worldWords.pickLabel), { target: { value: "eberron" } });
-    await waitFor(async () => expect((await api.get(G))?.answers.world).toBe("world:eberron"));
+    fireEvent.change(screen.getByLabelText(worldWords.pickLabel), { target: { value: "pretend_vale" } });
+    await waitFor(async () => expect((await api.get(G))?.answers.world).toBe("world:pretend_vale"));
     fireEvent.change(screen.getByLabelText(worldWords.pickLabel), { target: { value: "own" } });
     expect(screen.getByText(worldWords.ownNeeded)).toBeTruthy();
     fireEvent.input(screen.getByLabelText(worldWords.ownLabel), { target: { value: "Middle Vale" } });
     expect(screen.getByText(w.world.unsaved)).toBeTruthy();
-    expect(screen.queryByText(w.world.chosen("Eberron"))).toBeNull();
+    expect(screen.queryByText(w.world.chosen("Pretend Vale"))).toBeNull();
     fireEvent.submit(screen.getByLabelText(worldWords.ownLabel).closest("form")!);
     await waitFor(async () => expect((await api.get(G))?.answers.world).toBe("own:Middle Vale"));
     expect(await screen.findByText(w.world.chosen("Middle Vale"))).toBeTruthy();
@@ -1089,10 +1089,10 @@ describe("step 10: where the story is set (#4292)", () => {
   it("choosing the empty line takes the world back, and Next and Skip go on without one", async () => {
     const api = await toWorld();
     fireEvent.change(screen.getByLabelText(worldWords.pickLabel), {
-      target: { value: "eberron" },
+      target: { value: "pretend_vale" },
     });
     await waitFor(async () =>
-      expect((await api.get(G))?.answers.world).toBe("world:eberron"),
+      expect((await api.get(G))?.answers.world).toBe("world:pretend_vale"),
     );
     fireEvent.change(screen.getByLabelText(worldWords.pickLabel), {
       target: { value: "" },

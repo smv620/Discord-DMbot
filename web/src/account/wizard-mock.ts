@@ -19,8 +19,8 @@ export function mockWizard(): WizardApi & { calls: string[] } {
     answers: { ...emptyAnswers(), name },
     documents: [],
     worldChoices: [
-      { key: "forgotten_realms", label: "Forgotten Realms", description: "Faerûn" },
-      { key: "eberron", label: "Eberron", description: "Khorvaire" },
+      { key: "pretend_realm", label: "Pretend Realm", description: "Pretendia" },
+      { key: "pretend_vale", label: "Pretend Vale", description: "The Vale" },
     ],
     rights: { shared: false, ruleset: false },
     expiresAt: NOW() + 7 * DAY,

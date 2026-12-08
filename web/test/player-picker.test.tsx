@@ -26,16 +26,16 @@ async function onStep3(guild = G) {
   const api = mockWizard();
   render(<Wizard api={api} guild={guild} />);
   fireEvent.click(await screen.findByRole("button", { name: w.start }));
-  await screen.findByText(w.step(1, 10));
+  await screen.findByText(w.step(1, 11));
   fireEvent.click(screen.getByRole("button", { name: w.next }));
-  await screen.findByText(w.step(2, 10));
+  await screen.findByText(w.step(2, 11));
   for (const name of ["Okthandom", "Brannoc"]) {
     fireEvent.input(screen.getByLabelText(new RegExp(w.confirm.fullLabel)), { target: { value: name } });
     fireEvent.click(screen.getByRole("button", { name: w.confirm.add }));
     await screen.findByText(new RegExp(name));
   }
   fireEvent.click(screen.getByRole("button", { name: w.next }));
-  await screen.findByText(w.step(3, 10));
+  await screen.findByText(w.step(3, 11));
   await screen.findByLabelText("Okthandom");
   return api;
 }
@@ -95,7 +95,7 @@ describe("the player picker", () => {
     expect(await savedPlayers(api)).toEqual(["pending", "pending"]);
     expect(screen.getByText(w.players.noPlayerYet(2))).toBeTruthy(); // (the summary line)
     fireEvent.click(screen.getByRole("button", { name: w.next }));
-    await screen.findByText(w.step(4, 10));
+    await screen.findByText(w.step(4, 11));
     expect(await savedPlayers(api)).toEqual(["pending", "pending"]);
   });
 
