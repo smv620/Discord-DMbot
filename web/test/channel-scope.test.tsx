@@ -115,6 +115,22 @@ describe("a game master", () => {
     ).toBeTruthy();
   });
 
+  it("says Discord's warning when a role can still see the channels, and nothing when none can (#5447)", async () => {
+    await panel("100.cmp1.sc-role");
+    fireEvent.click(screen.getByRole("button", { name: w.everyone }));
+    fireEvent.click(screen.getByRole("button", { name: w.yesEveryone }));
+    await screen.findByRole("button", { name: `${w.everyone} ✓` }, slow);
+    expect(screen.queryByText(/A role in this server still lets/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: w.people }));
+    expect(
+      await screen.findByText(
+        "A role in this server still lets its members see these channels. Ask a server admin to take it off the channels' permissions.",
+        undefined,
+        slow,
+      ),
+    ).toBeTruthy();
+  });
+
   it("adds a person found by name and takes one off the list", async () => {
     const api = await panel();
     await screen.findByRole("button", { name: w.addLabel("Dana") });

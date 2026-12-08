@@ -318,6 +318,33 @@ class TheBot(ScopeBase):
             out.note, "Saved, but the channels haven't changed yet. DMbot needs Manage Channels."
         )
 
+    async def test_a_role_that_still_sees_the_channels_is_said_in_discords_words(self) -> None:
+        bot = self.bot()
+        bot.channels_exposed_by_a_role = True
+        for item in (
+            self.item("channels_visibility", "people"),
+            self.item("channel_person", str(DANA), on=True),
+        ):
+            out = await ws.apply(bot, THURSDAY.id, item)
+            self.assertEqual(out.error, "")
+            self.assertEqual(
+                out.note,
+                "A role in this server still lets its members see these channels. "
+                "Ask a server admin to take it off the channels' permissions.",
+            )
+
+    async def test_no_role_note_when_none_sees_them_or_when_the_channels_did_not_change(
+        self,
+    ) -> None:
+        bot = self.bot()
+        out = await ws.apply(bot, THURSDAY.id, self.item("channels_visibility", "people"))
+        self.assertEqual(out.note, "")
+        bot.channels_exposed_by_a_role = True
+        bot.channels_problem = "DMbot needs **Manage Channels**."
+        out = await ws.apply(bot, THURSDAY.id, self.item("channels_visibility", "people"))
+        self.assertTrue(out.note.startswith("Saved, but the channels haven't changed yet."))
+        self.assertNotIn("role", out.note)
+
     async def test_a_choice_discord_does_not_offer_is_a_bad_value(self) -> None:
         out = await ws.apply(self.bot(), THURSDAY.id, self.item("channels_visibility", "all"))
         self.assertEqual(out.error, ws.BAD_VALUE)

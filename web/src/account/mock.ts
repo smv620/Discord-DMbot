@@ -1936,7 +1936,12 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (asked.setting === "channels_visibility") {
         if (/\.sc-refused$/.test(ref)) return { ...base, state: "failed", error: "refused", note: "That didn't save." };
         channelScopeOf(ref).visibility = asked.value === "everyone" ? "everyone" : "people";
-        return { ...base, state: "done", note: /\.sc-notyet$/.test(ref) ? "Saved, but the channels haven't changed yet. DMbot needs **Manage Channels**." : "" };
+        const note = /\.sc-notyet$/.test(ref)
+          ? "Saved, but the channels haven't changed yet. DMbot needs **Manage Channels**."
+          : /\.sc-role$/.test(ref) && asked.value === "people"
+            ? "A role in this server still lets its members see these channels. Ask a server admin to take it off the channels' permissions."
+            : "";
+        return { ...base, state: "done", note };
       }
       if (asked.setting === "channel_person") {
         const scope = channelScopeOf(ref);
