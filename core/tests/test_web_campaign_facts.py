@@ -71,6 +71,17 @@ class TheFacts(Base):
         await self.upload("d" * 32, "done", NOW + 900, campaign=self.two.id)  # (another campaign)
         self.assertEqual((await self.facts())[self.c]["lastWorkAt"], NOW - 100)
 
+    async def test_the_newest_finished_import_counts_and_an_unfinished_one_does_not(self) -> None:
+        for started, state, imported in ((10, "done", NOW - 300), (20, "working", NOW)):
+            await self.session_row(started, started + 5)
+            await self.sql(
+                "INSERT INTO session_imports (guild_id, campaign_id, session_id, import_id,"
+                " file_name, imported_by, imported_at, state)"
+                " VALUES (%s, %s, md5(%s), md5(%s), 'f.txt', %s, %s, %s)",
+                self.g, self.c, f"{self.c}{started}", f"i{started}", ALICE.id, imported, state,
+            )  # fmt: skip
+        self.assertEqual((await self.facts())[self.c]["lastWorkAt"], NOW - 300)
+
     async def test_a_dm_gets_the_facts_of_their_campaign_and_not_of_another(self) -> None:
         got = await self.facts()
         self.assertEqual(set(got), {self.c})  # Bob's "Two" is not Alice's

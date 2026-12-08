@@ -355,11 +355,13 @@ async def build_me(
             )
         for campaign in campaigns:
             visit = visits.get(campaign["ref"])
+            # `lastWorkAt` only feeds the order below; it is not part of the card the page gets.
+            worked = campaign.pop("lastWorkAt", None)
             campaign["lastAccessedAt"] = _last_accessed(
                 int(visit) if isinstance(visit, int) and not isinstance(visit, bool) else None,
                 campaign.get("lastPlayedAt"),
                 campaign.get("startedAt"),
-                campaign.pop("lastWorkAt", None),
+                worked,
             )
 
         # "Experience points": every minute DMbot has run for this account, all time, through the

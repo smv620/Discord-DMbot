@@ -37,10 +37,8 @@ SQL = r"""
             $q$k.last_played_at, d.user_id IS NOT NULL AS is_dm,
                     NULLIF(GREATEST(
                         COALESCE((SELECT max(i.imported_at) FROM session_imports i
-                                  WHERE i.guild_id = g AND i.state = 'done'
-                                    AND EXISTS (SELECT 1 FROM transcript_sessions t
-                                                WHERE t.guild_id = g AND t.id = i.session_id
-                                                  AND t.campaign_id = k.id)), 0),
+                                  WHERE i.guild_id = g AND i.campaign_id = k.id
+                                    AND i.state = 'done'), 0),
                         COALESCE((SELECT max(u.updated_at) FROM lore_uploads u
                                   WHERE u.guild_id = g AND u.campaign_id = k.id
                                     AND u.state = 'done'), 0)), 0) AS last_work_at,$q$, 1);
