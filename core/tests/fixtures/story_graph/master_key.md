@@ -48,8 +48,7 @@ These are the ties the check should find most surely: the session repeats or sha
 | m009 | Qinric | member | Lord's Alliance | stated | yes | yes | lore | L24 | a war mage evoker in it |
 | m010 | Valyra | apprentice_of | Kelfir Ama'Kiir | stated | yes | yes | lore | L18 |  |
 | m011 | Cerric Vanya'elen | works_for | Syllar Sparkwalker | stated | yes | yes | lore | L24 | Keeper of the Sparkwalker Spire under him |
-| m012 | Cerric Vanya'elen | leads | Sparkwalker Spire | stated | yes | yes | lore | L24 | Keeper of it (leads; works_in is also true and kept as optional, Supervisor 2026-11-04) |
-| m013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | no | yes | lore | L24 | Keeper of it |
+| m013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | yes | yes | lore | L24 | Keeper of it: a caretaker's title, a steward of Syllar's spire, never its leader (Supervisor 2026-12-07, #4523) |
 | m014 | Syllar Sparkwalker | works_in | Blackstaff Tower | inferred | no | yes | lore | L24 | 'Syllar Sparkwalker of Blackstaff Tower' |
 | m015 | Syllar Sparkwalker | mentor_of | Emmerich | inferred | no | yes | lore | L24 | Cerric's fellow apprentices |
 | m016 | Syllar Sparkwalker | mentor_of | Wit | inferred | no | yes | lore | L24 |  |

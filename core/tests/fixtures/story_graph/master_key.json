@@ -1,6 +1,6 @@
 {
  "campaign": "test of the frostmaiden (sample)",
- "version": 6,
+ "version": 7,
  "sources": {
   "lore": "https://docs.google.com/document/d/1zbt7g3r6uFfiSYr3fl_gyaxARhwJPizauI0jmiEa2aw/edit?usp=sharing",
   "session": "https://docs.google.com/document/d/1BtHZ4O75886WHOoTq0FCPst2hdg7YLnsaCiI-kNsv-E/edit?usp=sharing"
@@ -1242,31 +1242,12 @@
    "note": "Keeper of the Sparkwalker Spire under him"
   },
   {
-   "id": "m012",
-   "a": "Cerric Vanya'elen",
-   "relation": "leads",
-   "b": "Sparkwalker Spire",
-   "tier": "stated",
-   "must_find": true,
-   "in": [
-    "lore"
-   ],
-   "sources": [
-    {
-     "doc": "lore",
-     "id": "l012",
-     "line": 24
-    }
-   ],
-   "note": "Keeper of it (leads; works_in is also true and kept as optional, Supervisor 2026-11-04)"
-  },
-  {
    "id": "m013",
    "a": "Cerric Vanya'elen",
    "relation": "works_in",
    "b": "Sparkwalker Spire",
    "tier": "stated",
-   "must_find": false,
+   "must_find": true,
    "in": [
     "lore"
    ],
@@ -1277,7 +1258,7 @@
      "line": 24
     }
    ],
-   "note": "Keeper of it"
+   "note": "Keeper of it: a caretaker's title, a steward of Syllar's spire, never its leader (Supervisor 2026-12-07, #4523)"
   },
   {
    "id": "m014",

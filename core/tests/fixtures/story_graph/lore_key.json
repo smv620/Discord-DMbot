@@ -1,7 +1,7 @@
 {
  "campaign": "test of the frostmaiden (sample)",
  "source": "the public sample lore, https://docs.google.com/document/d/1zbt7g3r6uFfiSYr3fl_gyaxARhwJPizauI0jmiEa2aw/edit?usp=sharing (the plain-text export; each connection names its line)",
- "version": 6,
+ "version": 7,
  "how_to_read": {
   "attitudes": "#4229 slice 4: a place's, group's or people's feeling toward a lineage or a named culture that the lore states, {holder, toward}. The sample lore states none, so every one read is extra",
   "tier": "stated = the words are in the text; inferred = only implied (offered to the DM as a suggestion, never extracted as a fact; one exception, #4636 part 3: a place the text lists as one of a region's, 'in', sure, with no other parent, is kept by an upload's sure step, and the key's row for it is stated); by_rule = made by a rule, not read",
@@ -832,25 +832,14 @@
    "knowers": "party"
   },
   {
-   "id": "l012",
-   "a": "Cerric Vanya'elen",
-   "relation": "leads",
-   "b": "Sparkwalker Spire",
-   "tier": "stated",
-   "must_find": true,
-   "line": 24,
-   "note": "Keeper of it (leads; works_in is also true and kept as optional, Supervisor 2026-11-04)",
-   "knowers": "party"
-  },
-  {
    "id": "l013",
    "a": "Cerric Vanya'elen",
    "relation": "works_in",
    "b": "Sparkwalker Spire",
    "tier": "stated",
-   "must_find": false,
+   "must_find": true,
    "line": 24,
-   "note": "Keeper of it",
+   "note": "Keeper of it: a caretaker's title, a steward of Syllar's spire, never its leader (the owner's key check, Supervisor 2026-12-07, #4523)",
    "knowers": "party"
   },
   {
@@ -2234,7 +2223,7 @@
   {"id": "lq06", "kind": "quest", "name": "Find Garret Velryn", "giver": "Keegan Velryn", "target": "Garret Velryn", "taker": "", "missing": [], "in_danger": [], "parts": [{"kind": "objective", "words": ["Garret"], "line": 102, "note": "locate Garret"}, {"kind": "reward", "words": ["50 gold"], "line": 102, "note": "offering 50 gold pieces"}, {"kind": "help", "words": ["map"], "line": 102, "note": "the route map: help to keep (§9.3)"}, {"kind": "help", "words": ["sled", "dogs"], "line": 102, "note": "two dog sleds with eight dogs from Jebidiah; the lore doesn't say lent, so to keep (§5b)"}], "must_find": true, "hint": false, "line": 102, "note": "an ask and a taker (Belleros agrees for the party); replaces l118"}
  ],
  "thread_knowers": "party",
- "reveals": {"l001": ["c001"], "l002": ["c002"], "l003": ["c003"], "l004": ["c004"], "l005": ["c005"], "l006": ["c006", "ce02"], "l007": ["c007"], "l008": ["c008"], "l009": ["c009"], "l010": ["c010", "ce01"], "l011": ["c011"], "l012": ["c012"], "l013": ["c013"], "l014": ["c033"], "l015": ["c015"], "l016": ["c016"], "l017": ["c017"], "l019": ["c019"], "l020": ["c020"], "l021": ["c021"], "l022": ["c022"], "l023": ["c023"], "l024": ["c024"], "l025": ["c025"], "l027": ["c028"], "l028": ["c029"], "l046": ["c030"], "l053": ["c031", "b017"], "l031": ["o001"], "l032": ["o002"], "l033": ["o003"], "l034": ["o004"], "l036": ["o006"], "l123": ["o010"], "l040": ["a001"], "l086": ["a004"], "l037": ["b001"], "e01": ["ce03", "ce04", "ce05", "ce06", "c036"], "e02": ["oe01"], "e03": ["ae01", "ae02", "ae03", "ba01"], "lq01": ["bc01", "bc02"], "lq03": ["bo01", "o007", "o008", "oe02"]},
+ "reveals": {"l001": ["c001"], "l002": ["c002"], "l003": ["c003"], "l004": ["c004"], "l005": ["c005"], "l006": ["c006", "ce02"], "l007": ["c007"], "l008": ["c008"], "l009": ["c009"], "l010": ["c010", "ce01"], "l011": ["c011"], "l013": ["c013"], "l014": ["c033"], "l015": ["c015"], "l016": ["c016"], "l017": ["c017"], "l019": ["c019"], "l020": ["c020"], "l021": ["c021"], "l022": ["c022"], "l023": ["c023"], "l024": ["c024"], "l025": ["c025"], "l027": ["c028"], "l028": ["c029"], "l046": ["c030"], "l053": ["c031", "b017"], "l031": ["o001"], "l032": ["o002"], "l033": ["o003"], "l034": ["o004"], "l036": ["o006"], "l123": ["o010"], "l040": ["a001"], "l086": ["a004"], "l037": ["b001"], "e01": ["ce03", "ce04", "ce05", "ce06", "c036"], "e02": ["oe01"], "e03": ["ae01", "ae02", "ae03", "ba01"], "lq01": ["bc01", "bc02"], "lq03": ["bo01", "o007", "o008", "oe02"]},
  "clues": [
   {"thread": "lq01", "words": ["tome"], "must_find": true, "line": 27, "doc": "lore", "note": "the warning in the locked azure tome"},
   {"thread": "lq01", "words": ["coming", "Wit"], "must_find": false, "line": 27, "doc": "lore", "note": "Wit's warning that they are coming (a good find)"},

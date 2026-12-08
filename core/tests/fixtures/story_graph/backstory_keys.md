@@ -19,7 +19,6 @@ What the graph should hold after each player character's secret backstory is rea
 | c009 | Qinric | member | Lord's Alliance | stated | yes | yes | 16 | Cerric Vanya'elen, Qinric | l009 |
 | c010 | Valyra | apprentice_of | Kelfir Ama'Kiir | stated | yes | yes | 13 | Cerric Vanya'elen, Kelfir Ama'Kiir, Valyra | l010 |
 | c011 | Cerric Vanya'elen | works_for | Syllar Sparkwalker | stated | yes | no | 16 | Cerric Vanya'elen, Syllar Sparkwalker | l011 |
-| c012 | Cerric Vanya'elen | leads | Sparkwalker Spire | stated | no | no | 19 | Cerric Vanya'elen | l012 |
 | c013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | yes | no | 19 | Cerric Vanya'elen | l013 |
 | c014 | Syllar Sparkwalker | member | Council of the Blackstaff | stated | yes | yes | 16 | Cerric Vanya'elen, Syllar Sparkwalker |  |
 | c015 | Syllar Sparkwalker | mentor_of | Emmerich Ravenstride | stated | yes | yes | 25 | Cerric Vanya'elen, Emmerich Ravenstride, Syllar Sparkwalker | l015 |

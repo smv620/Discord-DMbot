@@ -207,6 +207,13 @@ Paste its lines on #3545: `kind_right`/`kind_wrong` (map, table, handout or othe
 
 ## Changes to the keys
 
+- **2026-12-07, the owner's key check, finding 1 (Supervisor's ruling on #4523):** "Keeper" of the Sparkwalker Spire is a caretaker's title. Cerric is a steward under Syllar, and the spire is Syllar's, so nothing says Cerric leads it.
+  - **Removed:** `c012` (Cerric leads the spire) from Cerric's backstory key and its `reveals` entry, and `l012` / `m012` from the lore and master keys. This reverses the ruling of 2026-11-04.
+  - **Now must-find:** `l013` / `m013` (Cerric works_in the Sparkwalker Spire).
+  - **Totals:** the lore and master keys have one tie fewer, with the same number must-find (l012 out, l013 in).
+  - **Scoring:** a suggested "leads" for this pair now counts as a false row, not a find, so lore scores before and after this change are two series.
+  - **Versions:** lore key 7, master key 7, Cerric's backstory key 2.
+
 - **2026-11-23, wording from dev1's unmatched list (#5055, the standing instruction to take a run's better or equal wording).** dev1 listed, for 15 runs of deploys 40a, 40b and 41a, every stored entry the master key didn't match. Six were the key's own entry stored another way, so each gains that wording as another name:
   - Kelvin's Cairn: "Kelvin Cairn", 15 of 15 runs.
   - Explorer's League: "Explorer League", 15 of 15.

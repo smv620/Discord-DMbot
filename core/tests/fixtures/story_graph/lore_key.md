@@ -45,7 +45,6 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 | l009 | Qinric | member | Lord's Alliance | stated | yes | yes | 24 | a war mage evoker in it |
 | l010 | Valyra | apprentice_of | Kelfir Ama'Kiir | stated | yes | yes | 18 |  |
 | l011 | Cerric Vanya'elen | works_for | Syllar Sparkwalker | stated | yes | yes | 24 | Keeper of the Sparkwalker Spire under him |
-| l012 | Cerric Vanya'elen | leads | Sparkwalker Spire | stated | yes | yes | 24 | Keeper of it (leads; works_in is also true and kept as optional, Supervisor 2026-11-04) |
 | l015 | Syllar Sparkwalker | mentor_of | Emmerich | inferred | no | yes | 24 | Cerric's fellow apprentices |
 | l016 | Syllar Sparkwalker | mentor_of | Wit | inferred | no | yes | 24 |  |
 | l037 | Belleros Stormgrace | member | Explorer's League | stated | yes | yes | 42 | 'a scout associated with the Explorer's League' |
@@ -104,7 +103,7 @@ What the graph should hold after the sample lore document is read: [Icewind Dale
 
 | id | from | tie | to | tier | must find | current | line | note |
 |---|---|---|---|---|---|---|---|---|
-| l013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | no | yes | 24 | Keeper of it |
+| l013 | Cerric Vanya'elen | works_in | Sparkwalker Spire | stated | yes | yes | 24 | Keeper of it: a caretaker's title, a steward of Syllar's spire, never its leader (Supervisor 2026-12-07, #4523) |
 | l014 | Syllar Sparkwalker | works_in | Blackstaff Tower | inferred | no | yes | 24 | 'Syllar Sparkwalker of Blackstaff Tower' |
 | l019 | Cerric Vanya'elen | comes_from | Waterdeep | stated | yes | yes | 18 | born in the Temple of the Seldarine |
 | l020 | Temple of the Seldarine | in | Waterdeep | stated | yes | yes | 18 |  |

@@ -1,7 +1,7 @@
 {
   "campaign": "test of the frostmaiden (sample)",
   "source": "Cerric Vanya'elen's secret backstory (backstory 1 in the README's list; the plain-text export)",
-  "version": 1,
+  "version": 2,
   "speaker": "Cerric Vanya'elen",
   "how_to_read": {
     "speaker": "the player character whose secret backstory this is: the upload's speaker",
@@ -456,20 +456,6 @@
       "knowers": [
         "Cerric Vanya'elen",
         "Syllar Sparkwalker"
-      ]
-    },
-    {
-      "id": "c012",
-      "a": "Cerric Vanya'elen",
-      "relation": "leads",
-      "b": "Sparkwalker Spire",
-      "tier": "stated",
-      "must_find": false,
-      "line": 19,
-      "current": false,
-      "note": "Keeper of it",
-      "knowers": [
-        "Cerric Vanya'elen"
       ]
     },
     {
