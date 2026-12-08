@@ -3077,3 +3077,12 @@ Session: dev1, 2026-11-27 UTC
 
 2026-11-29 #4571, #5221, #5244, #5285, #3921 before/after (dev1)
 - NOT RUN. The sample run and the recap score both run through the live bot (the paid work is done by the running bot), so they measure the bot's code, not the PR head's. A PR-head comparison needs that PR deployed first. Supervisor to decide.
+
+2026-12-07 DEPLOY 51 9b142fc0 (the who-is-it rule, rules words, time words; no migrations; 645 applied, top 0655) by dev1
+- Supervisor's handover (comment 7467579195): development at 9b142fc013, CI 20 of 20 green. Owner's OK in dev1's session. #4571 not in it (back with GraphEngineer).
+- Dry run on a fresh dry-run copy of the live database: MIGRATIONS OK 645, no new migrations. Live backup before the deploy (kept). Bot first (02:54 UTC), then web-api; both on 9b142fc0 and healthy.
+- Check 1 (clean start, 10 minutes): PASSED. 0 ERROR lines and 0 tracebacks, both services.
+- Check 2 (sample run, --repeat 5 --parallel 5 --run-usd 1.5 --max-usd 20): PASSED, exit 0. First attempt stopped before any paid call: the sample session file was not on the server. Supervisor (comment 7500008952) pointed to the public sample session document; fetched as plain text into the scratchpad (not the repo), its speakers renamed to the four player ids in the local copy, then the run. Both+sure entries found 71 (68 to 72) against 73 (70 to 75) on deploy 50: inside the range, no rollback. Counts on #3545 (7500610151).
+- Check 3 (who_calibrate --yes, 62 passages, on this image): PASSED. Sure 28 of 29 right (97%), bar 90%: met. Open passages accepted 0 of 17, bar 0: met. "The check can go on in lore reads: yes". Cost $0.046, 372 calls, 0 AI failures. Posted on #2790 (7500611526).
+- Owner checks (deploy 50's checks 2 to 6 still open): a name differing only by a final s shows as joined for the DM to check; a rules word used as a name is asked, not added.
+- Reported on #3720 (7499982944).
