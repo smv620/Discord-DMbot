@@ -70,6 +70,20 @@ describe("the buttons", () => {
     expect(await screen.findByText(new RegExp(b.markedTrue(1).replace(".", "\\.")), {}, slow)).toBeTruthy(); // (the rest still went in)
   }, 20000);
 
+  it("a companion refusal with no words shows the general line (#5350)", async () => {
+    const api = mockApi("table");
+    const answer = api.answerWaiting!.bind(api);
+    api.answerWaiting = async (ref, body) => {
+      if (body.kind === "claim" && body.id === "c1") throw new ApiError("companion");
+      return answer(ref, body);
+    };
+    render(<WebWaiting api={api} campaignRef="100.bulkd" />);
+    await screen.findByRole("heading", { name: w.heading });
+    fireEvent.click(screen.getByRole("button", { name: /All true/ }));
+    expect(await screen.findByText(new RegExp("could not be saved"), {}, slow)).toBeTruthy();
+    expect(screen.queryByText(/DMbot can't keep that one/)).toBeNull();
+  }, 20000);
+
   it("shows n of N while it runs", async () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: /All true/ }));
