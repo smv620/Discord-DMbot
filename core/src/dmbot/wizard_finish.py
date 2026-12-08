@@ -66,6 +66,7 @@ NOT_ALLOWED, PLAN, GONE, FAILED = "not-allowed", "plan", "gone", "failed"
 DRIVE_GONE, LORE_FAILED, BAD_ANSWERS = "drive_gone", "lore_failed", "bad_answers"
 PARTY_FAILED = "party_failed"  # the characters could not be made; the campaign stands
 CHANNELS_FAILED = "channels_failed"  # a Discord channel could not be made; the campaign stands
+WORLD_FAILED = "world_failed"  # the story's setting could not be saved (#5455); the campaign stands
 # Sheet links (#4205): the campaign and its characters stand whatever these say. The row keeps the
 # first word as its `error` and every word with its count in `notes`.
 SHEET_PRIVATE = "sheet_private"  # D&D Beyond said the sheet is not public; the link is kept
@@ -90,7 +91,7 @@ SHEETS_FAILED = "sheets_failed"  # the stage itself broke; the run goes on
 DOCS_LEFT = "docs_left"
 NO_RIGHTS = "no_rights"  # documents with no right-to-use confirmation: nothing is read
 SOME_DOCS = (
-    DRIVE_GONE, LORE_FAILED, PARTY_FAILED, CHANNELS_FAILED, DOCS_LEFT, HOUSE_FAILED,
+    DRIVE_GONE, LORE_FAILED, PARTY_FAILED, CHANNELS_FAILED, WORLD_FAILED, DOCS_LEFT, HOUSE_FAILED,
     DOC_LINK_FAILED,
     wizard_house.HOUSE_UNREADABLE,
     HOMEBREW_FAILED, wizard_homebrew.HOMEBREW_UNREADABLE, wizard_homebrew.HOMEBREW_LINK_FAILED,
@@ -500,9 +501,9 @@ async def _answer(bot: Any, runs: WizardFinishes, guild_id: int, run: Run) -> st
         await bot.campaigns.set_share_improve(guild_id, campaign_id, bool(answers["data_use"]))
     await runs.move(guild_id, run, stage="rules")
     await _apply_supplements(bot, guild_id, campaign_id, answers)
-    await _apply_world(bot, guild_id, campaign_id, answers)
+    world_word = await _apply_world(bot, guild_id, campaign_id, answers)
     await runs.move(guild_id, run, stage="party")
-    word = channels_word
+    word = channels_word or world_word
     try:
         await _make_characters(bot, guild, guild_id, campaign_id, answers)
     except Lost:
@@ -529,25 +530,31 @@ async def _answer(bot: Any, runs: WizardFinishes, guild_id: int, run: Run) -> st
     return word
 
 
-async def _apply_world(bot: Any, guild_id: int, campaign_id: str, answers: dict[str, Any]) -> None:
+async def _apply_world(bot: Any, guild_id: int, campaign_id: str, answers: dict[str, Any]) -> str:
     """Where the story is set, from step 10 (#4292): `world:<key>` makes that world's place the
     setting and `own:<name>` the typed one, the call Discord's menu makes (`choose_setting`). A DM
     who skipped has no answer and the campaign has no setting. The campaign is usable without it,
-    so a refusal or failure is counted and the run goes on. The name is never logged."""
+    so a refusal or failure ends the run with `WORLD_FAILED` (the page says to pick it in the
+    campaign's settings) and the run goes on. Returns that word, or "". The name is never logged."""
     kind, _, rest = str(answers.get("world", "")).partition(":")
     name = (
         BY_KEY[rest].place if kind == "world" and rest in BY_KEY else rest if kind == "own" else ""
     )
-    if not name or bot.memory is None:
-        return
+    if not name:
+        return ""
+    if bot.memory is None:
+        return WORLD_FAILED
     try:
         await bot.memory.choose_setting(guild_id, campaign_id, name, source=DM)
         if getattr(bot, "lookup", None) is not None:
             bot.lookup.mark_stale(guild_id, campaign_id)
     except MemoryRuleError:
         log.info("A wizard run's story setting was refused")
+        return WORLD_FAILED
     except Exception as exc:  # the campaign is usable without it: say nothing more, go on
         log.warning("A wizard run could not set the story's setting (%s)", type(exc).__name__)
+        return WORLD_FAILED
+    return ""
 
 
 # The wizard's supplement codes and the book each one is in the rules catalog

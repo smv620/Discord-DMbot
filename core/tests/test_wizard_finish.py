@@ -250,7 +250,34 @@ class TheProgress(FinishTest):
         self.bot.memory = SimpleNamespace(
             choose_setting=AsyncMock(side_effect=MemoryRuleError("no"))
         )
-        await wizard_finish._apply_world(self.bot, GUILD, made.id, {"world": "own:Anywhere"})
+        refused = await wizard_finish._apply_world(
+            self.bot, GUILD, made.id, {"world": "own:Anywhere"}
+        )
+        self.assertEqual(refused, wizard_finish.WORLD_FAILED)
+        self.bot.memory = SimpleNamespace(choose_setting=AsyncMock(side_effect=RuntimeError("x")))
+        broke = await wizard_finish._apply_world(
+            self.bot, GUILD, made.id, {"world": "world:eberron"}
+        )
+        self.assertEqual(broke, wizard_finish.WORLD_FAILED)
+
+    async def test_a_refused_setting_ends_the_run_with_its_word_and_the_campaign_stands(
+        self,
+    ) -> None:
+        await self.draft({"name": "Frostmaiden", "world": "own:Middle Vale"})
+        await self.queue()
+        self.bot.memory.choose_setting = AsyncMock(side_effect=MemoryRuleError("no"))
+        await wizard_finish.run_round(self.bot, GUILD)
+        row = await self.run_row()
+        self.assertEqual((row["state"], row["error"]), ("done", wizard_finish.WORLD_FAILED))
+        self.assertEqual(len(await self.campaigns.list_campaigns(GUILD)), 1)
+
+    async def test_a_skipped_or_a_saved_world_ends_the_run_with_no_word(self) -> None:
+        for world, run_id in (({}, "a" * 32), ({"world": "own:Middle Vale"}, "b" * 32)):
+            await self.sql("DELETE FROM wizard_drafts")
+            await self.draft({"name": f"Frost {run_id[0]}", **world})
+            await self.queue(run_id)
+            await wizard_finish.run_round(self.bot, GUILD)
+            self.assertEqual((await self.run_row(run_id))["error"], "")
 
     async def test_a_skipped_world_step_leaves_the_campaign_with_no_setting(self) -> None:
         await self.draft()
