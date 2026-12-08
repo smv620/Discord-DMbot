@@ -18,6 +18,10 @@ export function mockWizard(): WizardApi & { calls: string[] } {
     step: 1,
     answers: { ...emptyAnswers(), name },
     documents: [],
+    worldChoices: [
+      { key: "forgotten_realms", label: "Forgotten Realms", description: "Faerûn" },
+      { key: "eberron", label: "Eberron", description: "Khorvaire" },
+    ],
     rights: { shared: false, ruleset: false },
     expiresAt: NOW() + 7 * DAY,
     serverNow: NOW(),
@@ -53,6 +57,7 @@ export function mockWizard(): WizardApi & { calls: string[] } {
       if (patch.invite && !/^https:\/\/www\.dndbeyond\.com\/campaigns\/join\/\d+/.test(patch.invite)) throw new WizardError("bad_value", "invite");
       if (patch.supplements?.some((code) => !SUPPLEMENTS.some((s) => s.code === code))) throw new WizardError("bad_value", "supplements");
       if ((patch.characters?.length ?? 0) > 12) throw new WizardError("bad_value", "characters");
+      if (patch.world !== undefined && patch.world !== "" && !/^(world:[a-z_]{1,30}|own:.{1,80})$/.test(patch.world)) throw new WizardError("bad_value", "world");
       draft.answers = { ...draft.answers, ...patch };
       draft.step = step;
       return copy(draft);

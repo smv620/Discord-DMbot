@@ -15,6 +15,7 @@ import { draftFrom } from "../src/account/wizard-http";
 import { problemWords } from "../src/account/wizard-problems";
 import { mockWizard } from "../src/account/wizard-mock";
 import { SUPPLEMENTS, wizardWords as w } from "../src/content/wizard-words";
+import { worldWords } from "../src/content/world-words";
 
 // The first release leaves four things out behind small flags (#3953); each test turns on what it needs.
 const flags = vi.hoisted(() => ({ sheets: false, house: false, own: false, drive: false, links: false }));
@@ -48,16 +49,16 @@ const G = "300000000000000001";
 const start = async (api = mockWizard(), guild = G) => {
   render(<Wizard api={api} guild={guild} />);
   fireEvent.click(await screen.findByRole("button", { name: w.start }));
-  await screen.findByText(w.step(1, 10));
+  await screen.findByText(w.step(1, 11));
   return api;
 };
 const next = async (to: number) => {
   fireEvent.click(screen.getByRole("button", { name: w.next }));
-  await screen.findByText(w.step(to, 10));
+  await screen.findByText(w.step(to, 11));
 };
 
 describe("the wizard", () => {
-  it("offers a start, then shows step 1 of 10", async () => {
+  it("offers a start, then shows step 1 of 11", async () => {
     await start();
     expect(screen.getByRole("heading", { name: w.where.heading })).toBeTruthy();
   });
@@ -74,7 +75,7 @@ describe("the wizard", () => {
     await next(2);
     cleanup();
     render(<Wizard api={api} guild={G} />);
-    expect(await screen.findByText(w.step(2, 10))).toBeTruthy();
+    expect(await screen.findByText(w.step(2, 11))).toBeTruthy();
   });
 
   it("Back goes to the page before, and is off on the first", async () => {
@@ -82,7 +83,7 @@ describe("the wizard", () => {
     expect((screen.getByRole("button", { name: w.back }) as HTMLButtonElement).disabled).toBe(true);
     await next(2);
     fireEvent.click(screen.getByRole("button", { name: w.back }));
-    await screen.findByText(w.step(1, 10));
+    await screen.findByText(w.step(1, 11));
   });
 
   it("step 1 says what D&D Beyond keeps behind a sign-in, and takes only a D&D Beyond invite link", async () => {
@@ -141,6 +142,7 @@ describe("the wizard", () => {
     await waitFor(async () => expect((await api.get(G))?.answers.dataUse).toBe(false));
     expect((screen.getByRole("button", { name: w.next }) as HTMLButtonElement).disabled).toBe(false);
     await next(10);
+    await next(11);
     expect(screen.getByText(w.finish.summaryData("no"))).toBeTruthy();
   });
 
@@ -150,12 +152,12 @@ describe("the wizard", () => {
     fireEvent.click(screen.getByLabelText(w.data.no));
     await waitFor(async () => expect((await api.get(G))?.answers.dataUse).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: w.back }));
-    await screen.findByText(w.step(8, 10));
+    await screen.findByText(w.step(8, 11));
     await next(9);
     expect((screen.getByLabelText(w.data.no) as HTMLInputElement).checked).toBe(true);
     cleanup(); // (a reload: this tab still has its pick)
     render(<Wizard api={api} guild={G} />);
-    await screen.findByText(w.step(9, 10));
+    await screen.findByText(w.step(9, 11));
     expect((screen.getByLabelText(w.data.no) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText(w.data.yes) as HTMLInputElement).checked).toBe(false);
   });
@@ -172,7 +174,7 @@ describe("the wizard", () => {
     await screen.findByText(w.where.pasteFound(2));
     await next(2);
     fireEvent.click(screen.getByRole("button", { name: w.back }));
-    await screen.findByText(w.step(1, 10));
+    await screen.findByText(w.step(1, 11));
     expect((screen.getByLabelText(w.where.pasteLabel) as HTMLTextAreaElement).value).toBe("Brannoc Stonebelt\nSera Dunmoor");
   });
 
@@ -184,7 +186,7 @@ describe("the wizard", () => {
     await screen.findByText(w.where.pasteFound(2));
     cleanup(); // (a reload: the page's memory is gone, the server's draft is not)
     render(<Wizard api={api} guild={G} />);
-    await screen.findByText(w.step(1, 10)); // (the draft is there, so it opens on its step)
+    await screen.findByText(w.step(1, 11)); // (the draft is there, so it opens on its step)
     fireEvent.click(screen.getByLabelText(w.where.dndbeyond));
     expect((await screen.findByLabelText(w.where.pasteLabel) as HTMLTextAreaElement).value).toBe("");
     expect(screen.getByText(w.where.pastedEarlier(2))).toBeTruthy();
@@ -571,9 +573,9 @@ describe("the wizard", () => {
     const button = screen.getByRole("button", { name: w.next });
     fireEvent.click(button);
     fireEvent.click(button);
-    await screen.findByText(w.step(2, 10));
+    await screen.findByText(w.step(2, 11));
     await new Promise((r) => setTimeout(r, 50));
-    expect(screen.queryByText(w.step(3, 10))).toBeNull();
+    expect(screen.queryByText(w.step(3, 11))).toBeNull();
     expect(api.calls.filter((c) => c.startsWith("set:")).length).toBe(1);
   });
 
@@ -807,7 +809,7 @@ describe("the wizard", () => {
     await api.set(G, 1, { supplements: ["fizban"] });
     cleanup();
     render(<Wizard api={api} guild={G} />);
-    await screen.findByText(w.step(1, 10));
+    await screen.findByText(w.step(1, 11));
     for (let to = 2; to <= 6; to++) await next(to);
     expect((screen.getByLabelText(/Fizban/) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText(/Tasha/) as HTMLInputElement).checked).toBe(false);
@@ -826,6 +828,7 @@ describe("step 10's Back (#4302)", () => {
     fireEvent.click(screen.getByLabelText(w.data.no));
     await waitFor(() => expect((screen.getByRole("button", { name: w.next }) as HTMLButtonElement).disabled).toBe(false));
     await next(10);
+    await next(11);
     return api;
   }
 
@@ -879,7 +882,7 @@ describe("the setting-up line (#4301)", () => {
     const line = await screen.findByText(w.settingUp("The Frostmaiden"));
     expect(line.getAttribute("title")).toBe("The Frostmaiden");
     // above the step line
-    expect(line.compareDocumentPosition(screen.getByText(w.step(2, 10))) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.compareDocumentPosition(screen.getByText(w.step(2, 11))) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("the name shows on step 10", async () => {
@@ -888,6 +891,7 @@ describe("the setting-up line (#4301)", () => {
     fireEvent.click(screen.getByLabelText(w.data.no));
     await waitFor(() => expect((screen.getByRole("button", { name: w.next }) as HTMLButtonElement).disabled).toBe(false));
     await next(10);
+    await next(11);
     expect(screen.getByText(w.settingUp("The Frostmaiden"))).toBeTruthy();
   });
 });
@@ -997,3 +1001,92 @@ describe("the party names of a character (#4300)", () => {
   });
 });
 
+describe("step 10: where the story is set (#4292)", () => {
+  async function toWorld(api = mockWizard()) {
+    await start(api);
+    await next(2);
+    fireEvent.input(screen.getByLabelText(w.confirm.nameLabel), {
+      target: { value: "The Frostmaiden" },
+    });
+    fireEvent.blur(screen.getByLabelText(w.confirm.nameLabel));
+    await waitFor(async () =>
+      expect((await api.get(G))?.answers.name).toBe("The Frostmaiden"),
+    );
+    for (let to = 3; to <= 9; to++) await next(to);
+    fireEvent.click(screen.getByLabelText(w.data.no));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: w.next }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    await next(10);
+    return api;
+  }
+
+  it("asks the agreed question, offers the worlds and says nothing is chosen yet", async () => {
+    await toWorld();
+    expect(screen.getByRole("heading", { name: w.world.heading })).toBeTruthy();
+    expect(screen.getByText(w.world.lead)).toBeTruthy();
+    expect(screen.getByText(w.world.none)).toBeTruthy();
+    expect(screen.getByText(w.world.note)).toBeTruthy();
+    expect(
+      screen.getByRole("option", {
+        name: worldWords.option("Eberron", "Khorvaire"),
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("option", {
+        name: worldWords.option(worldWords.own, worldWords.ownDescription),
+      }),
+    ).toBeTruthy();
+  });
+
+  it("a world from the menu is saved at once and shown as chosen", async () => {
+    const api = await toWorld();
+    fireEvent.change(screen.getByLabelText(worldWords.pickLabel), {
+      target: { value: "eberron" },
+    });
+    await waitFor(async () =>
+      expect((await api.get(G))?.answers.world).toBe("world:eberron"),
+    );
+    expect(await screen.findByText(w.world.chosen("Eberron"))).toBeTruthy();
+  });
+
+  it("Somewhere of my own opens a field, needs a name, and saves what was typed", async () => {
+    const api = await toWorld();
+    fireEvent.change(screen.getByLabelText(worldWords.pickLabel), {
+      target: { value: "own" },
+    });
+    const use = screen.getByRole("button", {
+      name: w.world.own,
+    }) as HTMLButtonElement;
+    expect(use.disabled).toBe(true);
+    fireEvent.input(screen.getByLabelText(worldWords.ownLabel), {
+      target: { value: "  Middle Vale " },
+    });
+    fireEvent.click(use);
+    await waitFor(async () =>
+      expect((await api.get(G))?.answers.world).toBe("own:Middle Vale"),
+    );
+    expect(await screen.findByText(w.world.chosen("Middle Vale"))).toBeTruthy();
+  });
+
+  it("choosing the empty line takes the world back, and Next and Skip go on without one", async () => {
+    const api = await toWorld();
+    fireEvent.change(screen.getByLabelText(worldWords.pickLabel), {
+      target: { value: "eberron" },
+    });
+    await waitFor(async () =>
+      expect((await api.get(G))?.answers.world).toBe("world:eberron"),
+    );
+    fireEvent.change(screen.getByLabelText(worldWords.pickLabel), {
+      target: { value: "" },
+    });
+    await waitFor(async () =>
+      expect((await api.get(G))?.answers.world).toBe(""),
+    );
+    expect(screen.getByRole("button", { name: w.skip })).toBeTruthy();
+    await next(11);
+  });
+});

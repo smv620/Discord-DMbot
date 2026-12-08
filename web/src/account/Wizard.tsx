@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { WIZARD_STEPS, wizardWords as w } from "../content/wizard-words";
 import { WIZARD_HOUSE_FILES_LIVE } from "../content/wizard-switch";
 import { campaignHref } from "./campaignLinks";
-import { ConfirmStep, DataStep, DocsStep, LaterStep, PlayersStep, RulesStep, WhereStep, type StepProps } from "./WizardSteps";
+import { ConfirmStep, DataStep, DocsStep, LaterStep, PlayersStep, RulesStep, WhereStep, WorldStep, type StepProps } from "./WizardSteps";
 import { keepDataChoice, readDataChoice, WizardError, type DataChoice, type WizardAnswers, type WizardApi, type WizardDraft, type WizardFinish } from "./wizard-api";
 import { problemWords } from "./wizard-problems";
 import WorkProgress from "./WorkProgress";
@@ -22,7 +22,7 @@ const HIDDEN_POLL_MS = 10_000; // and far less often while the tab is hidden (#4
 
 export default function Wizard({ api, guild }: { api: WizardApi; guild: string }) {
   const [pasted, setPasted] = useState(""); // the pasted campaign-page text, in memory only (#4204)
-  const [running, setRunning] = useState(false); // step 10's finish run is working, so Back is hidden (#4302)
+  const [running, setRunning] = useState(false); // the finish step's run is working, so Back is hidden (#4302)
   const [draft, setDraft] = useState<WizardDraft | null | "loading">("loading");
   const [problem, setProblem] = useState("");
   const [skipping, setSkipping] = useState(false);
@@ -143,6 +143,7 @@ export default function Wizard({ api, guild }: { api: WizardApi; guild: string }
       {id === "homebrew" &&
         (WIZARD_HOUSE_FILES_LIVE ? <DocsStep {...props} slot="homebrew" heading={w.homebrew.heading} lead={w.homebrew.lead} /> : <LaterStep heading={w.homebrew.heading} later={w.homebrew.later} />)}
       {id === "data" && <DataStep {...props} />}
+      {id === "world" && <WorldStep {...props} />}
       {id === "finish" && <FinishStep {...props} />}
       {problem && <p role="alert">{problem}</p>}
 
@@ -197,7 +198,7 @@ function SkipPanel({ api, guild, draft, step, onCancel, onMade }: StepProps & { 
     setWorking(true);
     setProblem("");
     try {
-      const next = await api.set(guild, 10, { name: name.trim() });
+      const next = await api.set(guild, WIZARD_STEPS.length, { name: name.trim() });
       await api.skip(guild, step);
       await api.finish(guild);
       onMade(next);

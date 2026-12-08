@@ -4,10 +4,10 @@
 
 import { minimumAge } from "./legal";
 
-export type WizardStepId = "where" | "confirm" | "players" | "lore" | "secrets" | "rules" | "house" | "homebrew" | "data" | "finish";
+export type WizardStepId = "where" | "confirm" | "players" | "lore" | "secrets" | "rules" | "house" | "homebrew" | "data" | "world" | "finish";
 
 /** The steps in order; the number is the step the draft keeps. */
-export const WIZARD_STEPS: readonly WizardStepId[] = ["where", "confirm", "players", "lore", "secrets", "rules", "house", "homebrew", "data", "finish"];
+export const WIZARD_STEPS: readonly WizardStepId[] = ["where", "confirm", "players", "lore", "secrets", "rules", "house", "homebrew", "data", "world", "finish"];
 
 /** The seven supplements the rules step offers (PLAN, step 6). The codes are core's (wizard.py refuses any other). Choosing one only tells the rules advisor which books the table uses. */
 // The books step 6 offers, alphabetical by title for the screen. Core keeps its own order; that only affects how saved values are sorted.
@@ -227,7 +227,18 @@ export const wizardWords = {
     pick: "Pick Yes or No to go on.",
   },
 
-  // Step 10: finish.
+  // Step 10: where the story is set (#4292). The question and the lines are the ones agreed with the ux-critic on #4173; the menu's words
+  // are the settings page's (world-words.ts). Skipping leaves the campaign with no setting.
+  world: {
+    heading: "🌍 Where is your story set?",
+    lead: "Then DMbot knows which places are inside your world.",
+    note: "You can change it later in the campaign's settings.",
+    chosen: (name: string): string => `Chosen: ${name}`,
+    none: "Nothing chosen yet. You can skip this.",
+    own: "Use this world",
+  },
+
+  // Step 11: finish.
   finish: {
     heading: "Ready to make the campaign",
     lead: "DMbot will make the campaign, read your lore, then your secrets, and add what it is sure of. Afterwards it lists names for you to check. You don't need to press anything else.",

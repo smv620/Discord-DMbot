@@ -12,6 +12,7 @@ interface DraftWire {
   expiresAt?: number;
   now?: number;
   documents?: Partial<WizardDoc>[];
+  worldChoices?: { key?: string; label?: string; description?: string }[];
 }
 
 /** The draft as the routes give it, with every answer the server left out filled in with the page's own default. */
@@ -23,6 +24,7 @@ export function draftFrom(wire: DraftWire): WizardDraft {
   answers.characters = answers.characters.map(({ partyName, ...c }) => ({ ...c, partyNames: c.partyNames ?? (partyName ? [partyName] : []) }));
   if (!Array.isArray(answers.homebrew_links)) answers.homebrew_links = [];
   if (!Array.isArray(answers.skipped)) answers.skipped = [];
+  if (typeof answers.world !== "string") answers.world = "";
   return {
     step: typeof wire.step === "number" ? wire.step : 1,
     answers,
@@ -36,14 +38,15 @@ export function draftFrom(wire: DraftWire): WizardDraft {
       status: d.status === "unreadable" ? "unreadable" : "ok",
       reason: String(d.reason ?? ""),
     })),
+    worldChoices: (wire.worldChoices ?? []).map((c) => ({ key: String(c.key ?? ""), label: String(c.label ?? ""), description: String(c.description ?? "") })),
     rights: { shared: wire.rightsShared === true, ruleset: wire.rightsRuleset === true },
     expiresAt: Number(wire.expiresAt ?? 0),
     serverNow: Number(wire.now ?? 0),
   };
 }
 
-/** The last step the server stores (its doors take 1 to 9); the finish page after it is not saved. */
-const LAST_STORED_STEP = 9;
+/** The last step the server stores (its doors take 1 to 10); the finish page after it is not saved. */
+const LAST_STORED_STEP = 10;
 
 export function httpWizard(base: string, fetcher: typeof fetch = fetch): WizardApi {
   const root = base.replace(/\/+$/, "");
@@ -90,7 +93,7 @@ export function httpWizard(base: string, fetcher: typeof fetch = fetch): WizardA
       await call("POST", at(guild), { name });
       return draft(guild);
     },
-    // The server keeps steps 1 to 9; the last page (10) is the page's own: it is shown from the draft, not stored.
+    // The server keeps steps 1 to 10; the last page (11) is the page's own: it is shown from the draft, not stored.
     async set(guild, step, patch) {
       await call("PUT", at(guild, "/step"), { step: Math.min(step, LAST_STORED_STEP), answers: patch });
       const got = await draft(guild);
