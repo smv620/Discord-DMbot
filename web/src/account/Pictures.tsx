@@ -41,10 +41,11 @@ export const WAITING_RECHECK_MS = 10_000;
 const STUCK_SECONDS = 120;
 
 /** Has the list now shown what an action asked for? (A deleted tile is gone; the others carry the new flag.) */
-function shows(tiles: PictureItem[], code: string, action: PictureAction): boolean {
+function shows(tiles: PictureItem[], code: string, action: PictureAction, filtered = false): boolean {
   const tile = tiles.find((t) => t.code === code);
   if (action === "delete") return tile === undefined;
-  if (tile === undefined) return true;
+  // A tile missing from a filtered list may only be hidden by the filter: its wait goes on until it shows (#3800).
+  if (tile === undefined) return !filtered;
   if (action === "make-private") return !tile.isPublic;
   if (action === "make-public") return tile.isPublic;
   if (action === "permanent") return tile.permanent;
@@ -190,7 +191,7 @@ export default function Pictures({ api, path }: { api: AccountApi; path: string 
       // A waiting action is done once the list shows it (or its picture is gone); until then it stays on its tile.
       const next: Record<string, PictureAction> = {};
       for (const [code, action] of Object.entries(waitingNow.current))
-        if (!shows(got.pictures, code, action)) next[code] = action;
+        if (!shows(got.pictures, code, action, Object.keys(f).length > 0)) next[code] = action;
       setWaitingState(next);
       setLoad("ok");
     } catch {
@@ -223,13 +224,27 @@ export default function Pictures({ api, path }: { api: AccountApi; path: string 
       stopRhythm();
     };
   }, []);
-  // A different campaign's list must not be read by a rhythm started for this one.
+  // A different campaign's list must not be read by a rhythm started for this one, nor inherit its waiting tiles or their clocks (#3800).
   useEffect(() => {
     return () => {
       stopRhythm();
       actionIds.current = {};
+      waitingNow.current = {};
+      waitingSince.current = {};
+      setWaiting({});
+      setSince({});
       setLooks({});
     };
+  }, [api, ref]);
+  // The rhythm skips reads while the tab is hidden, so a tab shown again while a tile waits reads at once (#3800).
+  useEffect(() => {
+    function shown(): void {
+      if (document.hidden || !mounted.current || Object.keys(waitingNow.current).length === 0) return;
+      void lookAtActions();
+      void readFirst(appliedRef.current, true);
+    }
+    document.addEventListener("visibilitychange", shown);
+    return () => document.removeEventListener("visibilitychange", shown);
   }, [api, ref]);
 
   if (!PICTURES_LIVE || !api.pictures) return <p class="muted">{words.notOpen}</p>;
