@@ -252,7 +252,7 @@ def _ok(found: dict[str, Any] | None) -> dict[str, Any]:
 async def has_room(db: Database, session: Session, *, now: int, enforce_plans: bool) -> bool:
     """Whether the signed-in account's plan has room for one more campaign: the check the + New
     campaign button makes (`campaign_cap.room`), made when a draft starts so the DM is told
-    before nine steps, and again by the bot at Finish. With plans not enforced there is always
+    before ten steps, and again by the bot at Finish. With plans not enforced there is always
     room."""
     if not enforce_plans:
         return True

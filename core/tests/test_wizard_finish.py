@@ -18,6 +18,7 @@ from dmbot import wizard_finish
 from dmbot.campaigns import CampaignStore
 from dmbot.dm_screen import channel_sync
 from dmbot.memory import sheets
+from dmbot.memory.models import MemoryRuleError
 from dmbot.memory.sheet_store import SheetStore
 from dmbot.memory.store import MemoryStore
 from dmbot.rules.homebrew import HomebrewStore
@@ -231,6 +232,25 @@ class TheProgress(FinishTest):
             self.assertIsNotNone(setting)
             assert setting is not None
             self.assertEqual(setting.name, place)
+
+    async def test_a_resumed_run_sets_the_world_once_and_a_refusal_does_not_stop_it(self) -> None:
+        await self.draft({"name": "Frostmaiden", "world": "own:Middle Vale"})
+        await self.queue()
+        await wizard_finish.run_round(self.bot, GUILD)
+        [made] = await self.campaigns.list_campaigns(GUILD)
+        await self.sql("UPDATE wizard_finishes SET state = 'failed'")
+        await self.draft({"name": "Frostmaiden", "world": "own:Middle Vale"})
+        await self.queue("b" * 32)
+        await wizard_finish.run_round(self.bot, GUILD)
+        self.assertEqual((await self.run_row("b" * 32))["error"], "")
+        setting = await self.bot.memory.setting(GUILD, made.id)
+        assert setting is not None
+        self.assertEqual(setting.name, "Middle Vale")
+        # a refusal from the store is counted and the campaign stands
+        self.bot.memory = SimpleNamespace(
+            choose_setting=AsyncMock(side_effect=MemoryRuleError("no"))
+        )
+        await wizard_finish._apply_world(self.bot, GUILD, made.id, {"world": "own:Anywhere"})
 
     async def test_a_skipped_world_step_leaves_the_campaign_with_no_setting(self) -> None:
         await self.draft()

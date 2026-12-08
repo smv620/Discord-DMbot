@@ -1,5 +1,5 @@
 /** @jsxImportSource preact */
-// The start-up wizard's shell (#3956; docs/PLAN.md, "The campaign start-up wizard"): ten steps, one page each, with Back, Next and
+// The start-up wizard's shell (#3956; docs/PLAN.md, "The campaign start-up wizard"): ten saved steps and a finish page, one page each, with Back, Next and
 // Skip on every page. Each step saves to the draft, so a reload or a later visit picks up where the person was. Skip asks only for
 // the name and takes the defaults. The last page makes the campaign (the bot does the work in stages) and shows the shared wait panel.
 import { useEffect, useRef, useState } from "preact/hooks";

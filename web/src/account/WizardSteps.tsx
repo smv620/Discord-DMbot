@@ -586,7 +586,13 @@ export function WorldStep({ draft, onPatch }: StepProps) {
   const kept = draft.answers.world;
   const [pick, setPick] = useState(kept.startsWith("own:") ? "own" : kept.startsWith("world:") ? kept.slice(6) : "");
   const [typed, setTyped] = useState(kept.startsWith("own:") ? kept.slice(4) : "");
-  const chosenName = kept.startsWith("own:") ? kept.slice(4) : (choices.find((c) => `world:${c.key}` === kept)?.label ?? "");
+  const savedOwn = kept.startsWith("own:") ? kept.slice(4) : "";
+  const chosenName = savedOwn || (choices.find((c) => `world:${c.key}` === kept)?.label ?? "");
+  // Own is picked but its name is not saved yet: the old pick must not read as the choice (the review's blocking finding).
+  const unsaved = pick === "own" && typed.trim() !== savedOwn;
+  function saveOwn(): void {
+    if (typed.trim() !== "") void onPatch({ world: `own:${typed.trim()}` });
+  }
   function change(value: string): void {
     setPick(value);
     if (value === "own") return;
@@ -609,18 +615,25 @@ export function WorldStep({ draft, onPatch }: StepProps) {
         </select>
       </label>
       {pick === "own" && (
-        <div class="stack">
+        <form
+          class="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveOwn();
+          }}
+        >
           <label class="stack">
             <span>{words.ownLabel}</span>
             <input type="text" value={typed} maxLength={80} placeholder={words.ownHint} onInput={(e) => setTyped((e.target as HTMLInputElement).value)} />
           </label>
-          <button type="button" class="button secondary" disabled={typed.trim() === ""} onClick={() => void onPatch({ world: `own:${typed.trim()}` })}>
+          <button type="submit" class="button" disabled={typed.trim() === ""}>
             {t.own}
           </button>
-        </div>
+          {typed.trim() === "" && <span class="small">{words.ownNeeded}</span>}
+        </form>
       )}
       <p class="small" role="status">
-        {chosenName ? t.chosen(chosenName) : t.none}
+        {unsaved ? t.unsaved : chosenName ? t.chosen(chosenName) : t.none}
       </p>
       <p class="small">{t.note}</p>
     </section>
