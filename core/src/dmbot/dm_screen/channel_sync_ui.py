@@ -43,10 +43,12 @@ NOBODY = "Nobody added yet."
 ADD_PLACEHOLDER = "Add a person"
 REMOVE_PLACEHOLDER = "Remove a person"
 BACK_TO = "Tap a choice to change it."
-ROLE_EXPOSES = (
-    "\n⚠️ A role in this server still lets its members see these channels. "
+# One line, shared with the website's note (#5447), which shows it without the warning sign.
+ROLE_EXPOSES_LINE = (
+    "A role in this server still lets its members see these channels. "
     "Ask a server admin to take it off the channels' permissions."
 )
+ROLE_EXPOSES = f"\n⚠️ {ROLE_EXPOSES_LINE}"
 
 
 def channels_text(campaign: Campaign) -> str:

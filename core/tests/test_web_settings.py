@@ -55,6 +55,7 @@ class FakeBot:
         self.store = store
         self.calls: list[tuple[str, str]] = []
         self.world_refusal = ""  # the store's words when it refuses a setting, "" when it takes it
+        self.channels_exposed_by_a_role = False
         self.channels_problem = ""  # what putting the channels in step says, "" when all is well
         self.invite_followed: list[str | None] = []  # the link the session and card were told about
 
@@ -150,6 +151,9 @@ class FakeBot:
         else:
             await self.store.remove_channel_person(campaign.guild_id, campaign.id, user_id)
         return self.channels_problem
+
+    async def channels_exposed(self, campaign: Campaign) -> bool:
+        return self.channels_exposed_by_a_role
 
     async def channel_people_by_hand(self, campaign: Campaign) -> list[int]:
         return await self.store.channel_people_by_hand(campaign.guild_id, campaign.id)
