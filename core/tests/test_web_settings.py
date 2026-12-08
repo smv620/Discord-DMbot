@@ -27,6 +27,7 @@ from dmbot.dm_screen import messages, setup_dm_screen
 from dmbot.dm_screen import web_settings as ws
 from dmbot.dm_screen.channel import DMScreenError
 from dmbot.dm_screen.transcript_keep import saved_text
+from dmbot.memory.models import MemoryRuleError
 from dmbot.rules import optional
 from dmbot.rules.optional import OptionalRule
 from dmbot.web import campaign_settings, sessions
@@ -53,6 +54,7 @@ class FakeBot:
     def __init__(self, store: CampaignStore) -> None:
         self.store = store
         self.calls: list[tuple[str, str]] = []
+        self.world_refusal = ""  # the store's words when it refuses a setting, "" when it takes it
         self.channels_problem = ""  # what putting the channels in step says, "" when all is well
         self.invite_followed: list[str | None] = []  # the link the session and card were told about
 
@@ -121,6 +123,16 @@ class FakeBot:
     async def apply_ask_before_adding(self, campaign: Campaign, on: bool) -> None:
         self.calls.append(("ask_before_adding", f"{on}"))
         await self.store.set_ask_before_adding(campaign.guild_id, campaign.id, on)
+
+    async def keep_campaign_setting(self, campaign: Campaign) -> None:
+        self.calls.append(("keep_setting", ""))
+        if self.world_refusal:
+            raise MemoryRuleError(self.world_refusal)
+
+    async def choose_campaign_setting(self, campaign: Campaign, name: str) -> None:
+        self.calls.append(("choose_setting", name))
+        if self.world_refusal:
+            raise MemoryRuleError(self.world_refusal)
 
     async def apply_channels_visibility(self, campaign: Campaign, choice: str) -> str:
         self.calls.append(("channels_visibility", choice))

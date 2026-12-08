@@ -32,6 +32,8 @@ from dmbot.db import Database
 from dmbot.dm_screen import game_masters, messages
 from dmbot.dm_screen.channel import DMScreenError
 from dmbot.dm_screen.transcript_keep import CHOICES, _shorter, days_of, saved_text
+from dmbot.memory.models import MemoryRuleError
+from dmbot.memory.setting_worlds import BY_KEY
 from dmbot.rules import optional
 from dmbot.rules.optional import NO_SCREEN_NOTE, OptionalRule
 
@@ -53,6 +55,7 @@ ASK_BEFORE_ADDING = "ask_before_adding"  # "Ask me before adding", on/off (#5155
 CHANNELS_VISIBILITY = "channels_visibility"  # "Who can see this campaign's channels" (#3894)
 CHANNEL_PERSON = "channel_person"  # one person added to or taken off that list (#3894)
 MAX_BY_HAND = 25  # the list's limit, Discord's (`dm_screen/channel_sync_ui.MAX_BY_HAND`)
+WORLD = "world"  # where the story is set: keep DMbot's guess, or pick a world (#4292)
 SHARE_IMPROVE = "share_improve"  # "Share this campaign's story to improve DMbot", on/off (#3741)
 PERSON_ID_MAX = 19  # digits in a Discord id
 VISIBILITIES = ("private", "peek", "open")
@@ -190,6 +193,17 @@ class Host(Protocol):
         """The members a DM added by hand to those who see the campaign's channels."""
         ...
 
+    async def keep_campaign_setting(self, campaign: Campaign) -> None:
+        """✅ Keep it, on DMbot's guess at the setting (#4292): Discord's own call. Raises
+        `MemoryRuleError` with Discord's words when the guess has changed or is gone."""
+        ...
+
+    async def choose_campaign_setting(self, campaign: Campaign, name: str) -> None:
+        """The DM's pick of the setting by name (#4292): Discord's own call. Raises
+        `MemoryRuleError` with the store's words when it refuses, `CampaignError` when the
+        campaign is gone."""
+        ...
+
     async def apply_map_checks(self, campaign: Campaign, on: bool) -> None:
         """ "Map checks" on or off (#4687): the store's own call, the one Discord's button makes.
         Raises `CampaignError` when the campaign is gone."""
@@ -319,6 +333,8 @@ async def apply(host: Host, guild_id: int, item: Setting) -> Outcome:
         except CampaignError:
             return Outcome(NOT_FOUND)  # the campaign went while the choice was being saved
         return Outcome()
+    if item.setting == WORLD:
+        return await _world(host, campaign, item)
     if item.setting == CHANNELS_VISIBILITY:
         if item.value not in ("people", "everyone"):
             return Outcome(BAD_VALUE)
@@ -534,6 +550,27 @@ async def _co_dm(host: Host, campaign: Campaign, item: Setting) -> Outcome:
     )
     extra = ("" if done.told else game_masters.NOT_TOLD) + done.late
     return Outcome(note=(first + extra.replace("\n", " ")).strip())
+
+
+async def _world(host: Host, campaign: Campaign, item: Setting) -> Outcome:
+    """Where the story is set (#4292), by the rules of Discord's 🌍 line: `keep` keeps DMbot's
+    guess, `world:<key>` picks a world from the list by its key (the place DMbot makes the setting),
+    `own:<name>` a typed one. The store's own words are said when it refuses. Names never logged."""
+    kind, _, rest = item.value.partition(":")
+    try:
+        if item.value == "keep":
+            await host.keep_campaign_setting(campaign)
+        elif kind == "world" and rest in BY_KEY:
+            await host.choose_campaign_setting(campaign, BY_KEY[rest].place)
+        elif kind == "own" and 1 <= len(rest) <= 80:
+            await host.choose_campaign_setting(campaign, rest)
+        else:
+            return Outcome(BAD_VALUE)
+    except MemoryRuleError as exc:  # (its words say what to do)
+        return Outcome(REFUSED, str(exc))
+    except CampaignError:
+        return Outcome(NOT_FOUND)  # the campaign went while the choice was being saved
+    return Outcome()
 
 
 def _not_yet(problem: str) -> str:

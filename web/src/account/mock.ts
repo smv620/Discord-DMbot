@@ -135,6 +135,11 @@ const PRETEND_MEMBERS: GameMasterCandidate[] = [
   { userId: "200000000000000003", name: "Fay Merrow" },
 ];
 const GAME_MASTERS_MAX = 5;
+/** The pretend list of worlds a game master may pick from (#4292); invented names, the real list is core's and a game master's alone. */
+const PRETEND_WORLDS = [
+  { key: "pretend_realm", label: "Pretend Realm", description: "Pretendia" },
+  { key: "pretend_vale", label: "Pretend Vale", description: "The Vale" },
+];
 /** The pretend list of people added by hand to those who see a campaign's channels (#3894): one is already on it. */
 const PRETEND_BY_HAND: ChannelPerson[] = [{ userId: "200000000000000009", name: "Gus Thornfield" }];
 const CHANNEL_PEOPLE_MAX = 25;
@@ -1683,6 +1688,13 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
     channelScopes.set(ref, found);
     return found;
   };
+  // Where each pretend campaign's story is set (#4292): `.wd-guess` starts with a guess, `.wd-set` with a kept world, `.wd-none` with none.
+  const worlds = new Map<string, { id: string; name: string; guessed: boolean } | null>();
+  const worldOf = (ref: string) => {
+    if (!worlds.has(ref))
+      worlds.set(ref, /\.wd-guess$/.test(ref) ? { id: "w1", name: "Pretendia", guessed: true } : /\.wd-set$/.test(ref) ? { id: "w1", name: "Pretendia", guessed: false } : null);
+    return worlds.get(ref) ?? null;
+  };
   const reachable = async (): Promise<void> => {
     if (scenario === "down") throw new ApiError("network");
   };
@@ -1931,6 +1943,20 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
           return { ...base, state: "failed", error: "refused", note: `**${person.name}** holds this campaign's plan, so they can't be removed.` };
         list.splice(list.indexOf(person), 1);
         return { ...base, state: "done", note: `**${person.name}** is no longer a game master.` };
+      }
+      // Where the story is set (#4292): `.wd-refused` is the store's own refusal; keep needs a guess; a world sets it, a kept one.
+      if (asked.setting === "world") {
+        if (/\.wd-refused$/.test(ref)) return { ...base, state: "failed", error: "refused", note: "That guess had already changed. The card now shows the latest." };
+        const now = worldOf(ref);
+        if (asked.value === "keep") {
+          if (!now?.guessed) return { ...base, state: "failed", error: "refused", note: "That guess had already changed. The card now shows the latest." };
+          worlds.set(ref, { ...now, guessed: false });
+          return { ...base, state: "done" };
+        }
+        const picked = asked.value.startsWith("own:") ? asked.value.slice(4) : (PRETEND_WORLDS.find((w) => `world:${w.key}` === asked.value)?.description ?? "");
+        if (!picked) return { ...base, state: "failed", error: "bad_value" };
+        worlds.set(ref, { id: "w2", name: picked, guessed: false });
+        return { ...base, state: "done" };
       }
       // Who can see the channels (#3894): `.sc-refused` is Discord's own refusal, `.sc-notyet` saves but could not change the channels yet.
       if (asked.setting === "channels_visibility") {
@@ -4219,7 +4245,12 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         ...(role === "player"
           ? {}
           : {
-              settings: { visibility: "peek", level: "normal", keepDays: 90, paused: false, storyMode: "off", shareImprove: false, mapChecks: true, askBeforeAdding: false, rulesCards: false, dndbeyondInvite: "", mainRules: "2024", fallbackRules: "2014", gameMasters: 2 } as const,
+              settings: {
+                visibility: "peek", level: "normal", keepDays: 90, paused: false, storyMode: "off", shareImprove: false, mapChecks: true, askBeforeAdding: false, rulesCards: false, dndbeyondInvite: "", mainRules: "2024", fallbackRules: "2014", gameMasters: 2,
+                worldChoices: PRETEND_WORLDS,
+                // `.wd-guess` has only DMbot's guess, `.wd-set` a world the DM chose, `.wd-none` none; any other campaign shows no line (an older API).
+                ...(/\.wd-(guess|set|none)$/.test(ref) ? { world: worldOf(ref) } : {}),
+              } as const,
               // What the bot has switched on (#3693): a DM's page only, like the settings.
               features: {
                 writtenAt: 1_790_000_000,
