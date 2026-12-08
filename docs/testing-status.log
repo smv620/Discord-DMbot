@@ -1,6 +1,6 @@
 DMbot - TESTING STATUS (current testing only)
 =============================================
-Last updated: 2026-11-29 UTC by dev1 (after deploy 50)
+Last updated: 2026-12-07 UTC by dev1 (after deploy 51)
 
 For the people at the table: docs/next-test-step.md has the one next small test (#569).
 Short by design: see CLAUDE.md "Testing logs". Full record: docs/testing-history.log.
@@ -9,7 +9,7 @@ Never put tokens, .env contents or players' personal data here (public repo).
 ------------------------------------------------------------------------------
 LIVE NOW
 ------------------------------------------------------------------------------
-core + web-api at 8e944b54 (deploy 50: custom calendars; migrations 0653 to 0655; 645 applied, latest 0655). Check 1 and sample 50 passed (both+sure 73, noise against 71; counts on #3545). Adventure switch DMBOT_WEB_ADVENTURE on since 2026-11-29 (web-api only). Full entries: docs/testing-history.log.
+core + web-api at 9b142fc0 (deploy 51: no migrations; 645 applied, latest 0655). 0 ERROR lines and 0 tracebacks in the first 10 minutes. Sample 51 exit 0, both+sure 71 (68 to 72) inside deploy 50's range. who_calibrate on this image: 28 of 29 sure, open 0 of 17, lore reads yes. Full entry: docs/testing-history.log.
 
 ------------------------------------------------------------------------------
 OWNER CHECKS FOR DEPLOY 50 (Discord and browser)
