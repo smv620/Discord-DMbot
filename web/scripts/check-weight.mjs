@@ -36,9 +36,14 @@ import { checkBuild, table } from "./weight.mjs";
 // themselves are in lazy files. (#4970's guess marks, about 0.2 KB, are in that first download too: the 190 covers both.)
 // Raised on 2026-11-23 (#5166) to 192 KB: turning the Questions page's switches on stops the bundler dropping their cards' code,
 // so the recaps page (190.8 KB) and the web page (190.3 KB) grow by under 1 KB each. The cards themselves are in lazy files.
+// Raised on 2026-11-08 (#3855): the search bar's island is on every page once SEARCH_LIVE is on. Measured with it off and on:
+// the island's own chunk is 10.1 KB (4.1 KB compressed); a page with no island of its own also gains Astro's small start-up
+// script in its HTML (index.html 15.6 to 21.2 KB, help.html 51.5 to 57.0 KB, 2.2 KB compressed); every page gains 1.2 to
+// 11.1 KB in all, and the three heaviest signed-in pages (names 188.3, recaps 191.0, web 192.2 KB) pass 185. Each budget is
+// the largest page now plus about 1 KB.
 export const budgets = {
-  htmlKB: 52,
-  totalKB: 192,
+  htmlKB: 58,
+  totalKB: 194,
   onDemandKB: 45, // the most one chunk loaded on demand may weigh (#2690)
   imageKB: 150, // no picture bigger than this: resize or recompress it, don't drop it
 };
