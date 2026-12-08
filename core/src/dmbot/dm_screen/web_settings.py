@@ -31,7 +31,7 @@ from dmbot.campaigns.store import OWNER_STAYS
 from dmbot.db import Database
 from dmbot.dm_screen import game_masters, messages
 from dmbot.dm_screen.channel import DMScreenError
-from dmbot.dm_screen.channel_sync_ui import ROLE_EXPOSES
+from dmbot.dm_screen.channel_sync_ui import ROLE_EXPOSES_LINE
 from dmbot.dm_screen.transcript_keep import CHOICES, _shorter, days_of, saved_text
 from dmbot.rules import optional
 from dmbot.rules.optional import NO_SCREEN_NOTE, OptionalRule
@@ -551,15 +551,16 @@ def _not_yet(problem: str) -> str:
 
 
 async def _role_note(host: Host, campaign: Campaign) -> str:
-    """Discord's own warning (`channel_sync_ui.ROLE_EXPOSES`), as one plain line, when a server role
-    can still see the channels after a change that went through (#5447). Only counted: the
-    server's role permissions are never changed from here. A failed look says nothing."""
+    """Discord's own warning (`channel_sync_ui.ROLE_EXPOSES_LINE`), as one plain line, when a
+    server role can still see the channels after a change that went through (#5447). Only
+    counted: the server's role permissions are never changed from here. A failed look says
+    nothing."""
     try:
         exposed = await host.channels_exposed(campaign)
     except Exception as exc:  # the choice is saved; a warning that can't be worked out is skipped
         log.warning("Looking for roles that see the channels failed (%s)", type(exc).__name__)
         return ""
-    return ROLE_EXPOSES.replace("\n⚠️ ", "") if exposed else ""
+    return ROLE_EXPOSES_LINE if exposed else ""
 
 
 async def _channel_person(host: Host, campaign: Campaign, item: Setting) -> Outcome:
