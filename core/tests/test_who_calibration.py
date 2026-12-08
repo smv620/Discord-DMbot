@@ -17,11 +17,12 @@ class TheSet(unittest.TestCase):
     def setUp(self) -> None:
         self.passages = load(SET)
 
-    def test_sixty_two_passages_with_unique_ids(self) -> None:
-        # 52 for the first run, and 10 more the text leaves open after it (#2790, 2026-11-29)
-        self.assertEqual(len(self.passages), 62)
-        self.assertEqual(len({p.id for p in self.passages}), 62)
-        self.assertEqual(sum(p.kind == "ambiguous" for p in self.passages), 17)
+    def test_sixty_three_passages_with_unique_ids(self) -> None:
+        # 52 for the first run, 10 more the text leaves open after it (#2790, 2026-11-29), and
+        # c63, the old c44 text, which reads two ways (Supervisor, 2026-12-08)
+        self.assertEqual(len(self.passages), 63)
+        self.assertEqual(len({p.id for p in self.passages}), 63)
+        self.assertEqual(sum(p.kind == "ambiguous" for p in self.passages), 18)
 
     def test_every_passage_holds_its_phrase_and_has_a_possible_answer(self) -> None:
         for p in self.passages:
