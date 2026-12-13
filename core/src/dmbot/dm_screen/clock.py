@@ -102,7 +102,7 @@ ACTIONS: dict[str, tuple[str, str, discord.ButtonStyle, int]] = {
     "mark": ("Mark today", "📌", discord.ButtonStyle.secondary, 1),
     # The calendar card (#5464): the months, festivals and today, for anyone in the campaign. Row 2,
     # since row 1 of the panel already holds five buttons.
-    "card": ("Calendar", "📅", discord.ButtonStyle.secondary, 2),
+    "card": ("Show calendar", "📅", discord.ButtonStyle.secondary, 2),
     # Combat (#1127): the DM's correction for what DMbot heard (or missed).
     "cstart": ("Start combat", "⚔️", discord.ButtonStyle.success, 1),
     "cnext": ("Next round", "⏭️", discord.ButtonStyle.primary, 1),
@@ -1114,8 +1114,9 @@ class ClockButton(
         if stored is None:
             await _reply(interaction, SET_FIRST)
             return
-        minute = None if stored.split else stored.clock.minute
-        lines = calendar_setting.reference_lines(stored.calendar, minute)
+        lines = calendar_setting.reference_lines(
+            stored.calendar, stored.clock.minute, hidden=stored.split
+        )
         await _reply(interaction, fit_message("\n".join(lines)))
 
     async def _who(self, interaction: discord.Interaction, client: Any, guild_id: int) -> None:

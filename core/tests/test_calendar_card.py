@@ -34,40 +34,47 @@ class ReferenceLines(unittest.TestCase):
     def test_days_says_it_counts_days_and_points_to_the_setting(self) -> None:
         (line,) = setting.reference_lines(cal.Calendar(), 5)
         self.assertIn("counts days", line)
-        self.assertIn("📅 Game calendar", line)
+        self.assertIn("Ask your DM", line)
 
     def test_harptos_lists_every_part_in_order_with_its_days(self) -> None:
         common = cal.Calendar(cal.HARPTOS, start=cal.DayOne(1493, 0))  # (not a leap year)
         lines = setting.reference_lines(common, None)
         self.assertEqual(lines[0], "Harptos calendar")
         self.assertEqual(
-            lines[1:4], ["Hammer: 30 days", "Midwinter: festival day", "Alturiak: 30 days"]
+            lines[1:4], ["Hammer: 30 days", "Midwinter (festival): 1 day", "Alturiak: 30 days"]
         )
-        self.assertIn("365 days in the year.", lines)
         self.assertIn("Shieldmeet comes every 4 years, after Midsummer.", lines)
-        self.assertNotIn("Shieldmeet: festival day", lines)
+        self.assertNotIn("Shieldmeet (festival): 1 day", lines)
         self.assertFalse(any("today" in x.lower() for x in lines))
+        self.assertFalse(any("Year length" in x for x in lines))
 
     def test_today_is_marked_on_its_month_and_said_last(self) -> None:
         lines = setting.reference_lines(HARPTOS, 31 * MINUTES_PER_DAY)  # Alturiak 1st... 2nd day
         marked = [x for x in lines if x.endswith("◀ today")]
         self.assertEqual(marked, ["Alturiak: 30 days ◀ today"])
-        self.assertTrue(lines[-1].startswith("Today is "))
+        self.assertTrue(lines[1].startswith("Today is "))
 
     def test_today_can_be_a_festival_day(self) -> None:
         lines = setting.reference_lines(HARPTOS, 30 * MINUTES_PER_DAY)
-        self.assertIn("Midwinter: festival day ◀ today", lines)
+        self.assertIn("Midwinter (festival): 1 day ◀ today", lines)
 
     def test_a_leap_year_lists_the_extra_day_and_counts_it(self) -> None:
         leap = setting.reference_lines(HARPTOS, None)  # (1492 is a leap year: 1492 % 4 == 0)
-        self.assertIn("Shieldmeet: festival day", leap)
-        self.assertIn("366 days in the year.", leap)
+        self.assertNotIn("Shieldmeet (festival): 1 day", leap)  # (no today: left to its own line)
+        today = setting.reference_lines(HARPTOS, 0)
+        self.assertIn("Shieldmeet (festival): 1 day", today)
+        self.assertIn("Year length: 366 days", today)
+        shieldmeet = 30 + 1 + 30 * 3 + 1 + 30 * 3 + 1  # days before Shieldmeet in a leap year
+        on_it = setting.reference_lines(HARPTOS, shieldmeet * MINUTES_PER_DAY)
+        self.assertIn("Shieldmeet (festival): 1 day ◀ today", on_it)
+        past = setting.reference_lines(HARPTOS, 10**9 * MINUTES_PER_DAY)  # (past the clock's end)
+        self.assertFalse(any("◀" in x for x in past))
 
     def test_a_custom_calendar_has_its_weekdays_and_year_label(self) -> None:
         lines = setting.reference_lines(CUSTOM, 0)
         self.assertEqual(lines[0], "Cinder calendar, year 10 CY")
         self.assertIn("Ash: 3 days ◀ today", lines)
-        self.assertIn("Weekdays, in order: Ant, Bee, Cat.", lines)
+        self.assertIn("Weekdays: Ant, Bee, Cat.", lines)
         self.assertIn("Today is " + CUSTOM.words(0), lines)
 
     def test_no_clock_leaves_out_today(self) -> None:
@@ -112,7 +119,15 @@ class CardButton(unittest.IsolatedAsyncioTestCase):
         await ui.ClockButton(CID, "card").callback(cast(Any, inter))
         text = inter.response.send_message.call_args.args[0]
         self.assertIn("Hammer: 30 days", text)
-        self.assertNotIn("today", text.lower())
+        self.assertIn("hidden while the party is split", text)
+        self.assertNotIn("◀", text)
+        self.assertNotIn("Today is 1", text)
+
+    async def test_a_campaign_that_is_gone_says_so(self) -> None:
+        inter = interaction(stored_clock())
+        inter.client.campaigns.get = AsyncMock(return_value=None)
+        await ui.ClockButton(CID, "card").callback(cast(Any, inter))
+        self.assertEqual(inter.response.send_message.call_args.args[0], ui.GONE)
 
     async def test_no_clock_says_to_start_it(self) -> None:
         inter = interaction(None)

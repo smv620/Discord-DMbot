@@ -205,7 +205,8 @@ def leap_line(calendar: Calendar) -> str | None:
     leap = calendar.layout.leap if calendar.layout is not None else None
     if leap is None:
         return None
-    return f"{leap.name} comes every {leap.every} years, after {leap.after}."
+    when = "every year" if leap.every == 1 else f"every {leap.every} years"
+    return f"{leap.name} comes {when}, after {leap.after}."
 
 
 def _layout_and_start(calendar: Calendar) -> tuple[lay.Layout, lay.Start] | None:
@@ -217,32 +218,32 @@ def _layout_and_start(calendar: Calendar) -> tuple[lay.Layout, lay.Start] | None
     return None
 
 
+def _days(n: int) -> str:
+    return "1 day" if n == 1 else f"{n} days"
+
+
 def _part_line(part: lay.Part) -> str:
     if part.kind == lay.FESTIVAL:
-        return (
-            f"{part.name}: festival day"
-            if part.days == 1
-            else (f"{part.name}: festival, {part.days} days")
-        )
-    return f"{part.name}: {part.days} days"
+        return f"{part.name} (festival): {_days(part.days)}"
+    return f"{part.name}: {_days(part.days)}"
 
 
-def reference_lines(calendar: Calendar, minute: int | None) -> list[str]:
+def reference_lines(calendar: Calendar, minute: int | None, *, hidden: bool = False) -> list[str]:
     """What the 📅 Calendar card says, one plain line each, so Discord and the website use the same
-    words (#5464): the months and festivals in order with their days, the extra day, the weekdays,
-    and where today falls. Names, counts and order only, never the setting's own text.
+    words (#5464): today first, then the months and festivals in order with their days, the extra
+    day, and the weekdays. Names, counts and order only, never the setting's own text.
 
-    `minute` None leaves out today (no clock, or a split party whose exact time stays private).
-    A clock past the calendar's end also leaves it out rather than guess."""
+    `minute` None leaves out today (no clock). `hidden` says today is left out on purpose (a split
+    party, whose exact time stays private). A clock past the calendar's end leaves it out too."""
     found = _layout_and_start(calendar)
     if found is None:
         return [
-            "This campaign counts days: Day 1, Day 2, and so on. "
-            "A DM can set a calendar with 📅 Game calendar."
+            "This campaign just counts days (Day 1, Day 2, and so on). "
+            "Ask your DM if you want a calendar."
         ]
     layout, start = found
     today: lay.Date | None = None
-    if minute is not None:
+    if minute is not None and not hidden:
         try:
             today = layout.date_of(day_of(minute), start)
         except ValueError:
@@ -250,23 +251,23 @@ def reference_lines(calendar: Calendar, minute: int | None) -> list[str]:
     year = today.year if today is not None else start.year
     label = f" {layout.year_label}" if layout.year_label else ""
     out = [f"{layout.name} calendar" + (f", year {year}{label}" if today is not None else "")]
-    for part in layout.sections(year):
+    if today is not None:
+        out.append(f"Today is {calendar.words(minute if minute is not None else 0)}")
+    elif hidden:
+        out.append("Today is hidden while the party is split.")
+    # (with no today the year is only Day 1's, so the extra day is left to its own line below)
+    for part in layout.sections(year) if today is not None else layout.parts:
         line = _part_line(part)
         if today is not None and part.name == today.part:
             line += " ◀ today"
         out.append(line)
-    out.append(f"{layout.year_days(year)} days in the year.")
-    extra = leap_line(
-        calendar
-        if calendar.kind != cal.HARPTOS
-        else Calendar(cal.CUSTOM, layout=layout, layout_start=start)
-    )
+    if today is not None:
+        out.append(f"Year length: {_days(layout.year_days(year))}")
+    extra = leap_line(Calendar(cal.CUSTOM, layout=layout, layout_start=start))
     if extra is not None:
         out.append(extra)
     if layout.weekdays:
-        out.append("Weekdays, in order: " + ", ".join(layout.weekdays) + ".")
-    if today is not None:
-        out.append(f"Today is {calendar.words(minute or 0)}")
+        out.append("Weekdays: " + ", ".join(layout.weekdays) + ".")
     return out
 
 
