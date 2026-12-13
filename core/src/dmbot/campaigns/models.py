@@ -160,13 +160,10 @@ class Campaign:
     channel_number: int | None = None
     # The live transcript channel (#124); None until the first session.
     transcript_channel_id: int | None = None
-    gametime_channel_id: int | None = None  # the players' game-time channel (#1116)
     # The old `#dmb-chat` channel (#1187): no longer made, read or posted to (#3212). Kept only so
     # the DM can be offered to remove it, and so the retention rules still treat it as kept.
     dmbchat_channel_id: int | None = None
     dm_bot_channel_id: int | None = None  # the DM Bot channel: settings by role (#1666)
-    rules_channel_id: int | None = None  # the rules archive: house rules, read only (#1752)
-    npcs_channel_id: int | None = None  # the NPC roster: people and groups, read only (#1761)
     dm_bot_message_id: int | None = None  # ...and its one panel message
     # The DM's D&D Beyond campaign invite link, shown to players on a button (#1119).
     dndbeyond_invite: str | None = None

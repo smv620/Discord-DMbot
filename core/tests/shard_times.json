@@ -498,7 +498,6 @@
 "test_restore_boxes.py": 1.4,
 "test_retention.py": 30.1,
 "test_retention_channels.py": 0.1,
-"test_retired_channels.py": 1.0,
 "test_reveal_markers.py": 4.2,
 "test_reveal_proposals.py": 50.0,
 "test_revealed_aloud.py": 11.1,

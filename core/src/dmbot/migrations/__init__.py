@@ -57,9 +57,18 @@ def _collect(attr: str) -> tuple[Any, ...]:
     return tuple(out)
 
 
-ISOLATED_TABLES: tuple[str, ...] = _collect("ISOLATED_TABLES")
-USER_ISOLATED_TABLES: tuple[str, ...] = _collect("USER_ISOLATED_TABLES")
-ROUTING_TABLES: tuple[str, ...] = _collect("ROUTING_TABLES")
+# A migration that drops a table lists it in `DROPPED_TABLES`; it leaves every list below, so the
+# row-level-security checks do not look for a table that is gone (#2892).
+DROPPED_TABLES: tuple[str, ...] = _collect("DROPPED_TABLES")
+
+
+def _without_dropped(attr: str) -> tuple[str, ...]:
+    return tuple(t for t in _collect(attr) if t not in DROPPED_TABLES)
+
+
+ISOLATED_TABLES: tuple[str, ...] = _without_dropped("ISOLATED_TABLES")
+USER_ISOLATED_TABLES: tuple[str, ...] = _without_dropped("USER_ISOLATED_TABLES")
+ROUTING_TABLES: tuple[str, ...] = _without_dropped("ROUTING_TABLES")
 WEB_ROLE_FUNCTIONS: tuple[tuple[str, str], ...] = _collect("WEB_ROLE_FUNCTIONS")
 
 
