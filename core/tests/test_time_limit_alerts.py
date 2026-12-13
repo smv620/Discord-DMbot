@@ -100,6 +100,15 @@ class Telling(MemoryTest):
         )
         self.limit = dated.value.id
 
+    async def test_the_sidebars_date_tools_read_the_limit_without_claiming_it(self) -> None:
+        # (#5469, slice 4) the thread's name and its due minute; nothing is marked told, and the
+        # limit's own words never leave.
+        for _ in range(2):
+            self.assertEqual(
+                await self.memory.dated_time_limits(GUILD_A, self.c), [("Hlin's job", 5 * DAY)]
+            )
+        self.assertEqual(len(await self.tell(5 * DAY)), 1)  # (still there to be told)
+
     async def tell(self, now: int) -> list[str]:
         got = await self.memory.time_limits_to_tell(GUILD_A, self.c, now, at=1)
         return [stage for _, _, _, stage in got]

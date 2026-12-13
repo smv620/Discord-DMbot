@@ -9,12 +9,14 @@ or a database; who is asking is fixed in the `GameTime` the runner is built with
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 
 from dmbot.ai import Tool, ToolCall, ToolResult, ToolRunner, ToolTrace
-from dmbot.timebot.game_time import GameTime
+from dmbot.timebot.game_time import Event, GameTime
 
 _MOMENT = {
     "type": "object",
@@ -62,10 +64,28 @@ with no lead-in. Cite SOURCE as the tool's source ("your calendar", "the game cl
 CONFIDENCE confident."""
 
 
-def runner_for(game: GameTime) -> ToolRunner:
-    """The runner for one question: each call is answered by the one `GameTime` made for it."""
+def _asks_for_an_event(call: ToolCall) -> bool:
+    """Does this call name an event (so the events must be read)? Looks at the moments only."""
+    moments = [call.input.get(k) for k in ("what", "a", "b")]
+    return any(isinstance(m, dict) and m.get("kind") == "event" for m in moments)
+
+
+def runner_for(
+    game: GameTime, load: Callable[[], Awaitable[Sequence[Event]]] | None = None
+) -> ToolRunner:
+    """The runner for one question: each call is answered by the one `GameTime` made for it.
+    `load` reads the events, once, on the first call that names one: a question that calls no
+    tool, or none about an event, costs no store read (the Expert's note, #5469)."""
+    lock = asyncio.Lock()  # (calls of one round run together: the second waits for the read)
+    loaded = False
 
     async def run(call: ToolCall) -> ToolResult:
+        nonlocal loaded
+        if load is not None and _asks_for_an_event(call):
+            async with lock:
+                if not loaded:
+                    loaded = True
+                    game.view = replace(game.view, events=await load())
         data = call.input
         if call.name == "calendar":
             found = game.calendar()
@@ -86,7 +106,6 @@ _UNITS = r"(?:day|week|tenday|fortnight|month|season|year)s?"
 # "Day N", an ordinal day ("3rd of Mirtul", but not "3rd level"), or a year with its era. Every
 # other number (dice, a DC, feet) is a rules number and stays with the sidebar's other checks.
 _CHECKED = (
-    re.compile(rf"\b(\d+)[\s-]*{_UNITS}\b", re.I),
     re.compile(r"\bday\s+(\d+)\b", re.I),
     re.compile(r"\b(\d+)(?:st|nd|rd|th)\b(?![\s-]*level)", re.I),
     re.compile(r"\b(\d+)\s*DR\b"),
@@ -121,7 +140,20 @@ _WORDS = {
 }
 _WORDS.update({"thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "a": 1, "an": 1})
 _WORD_COUNT = re.compile(rf"\b({'|'.join(_WORDS)})[\s-]+({_UNITS})\b", re.I)
-_A_FORTNIGHT = re.compile(r"\b(?:a|one)\s+fortnight\b", re.I)
+_DIGIT_COUNT = re.compile(rf"\b(\d+)[\s-]*({_UNITS})\b", re.I)
+
+
+def _options(count: int, unit: str) -> set[str]:
+    """The numbers a tool may have given for "<count> <unit>": the count itself, or the same time
+    in days ("a week" is 7 days, "a fortnight" 14 days or 2 weeks, a tenday 10 days)."""
+    out = {str(count)}
+    base = unit.lower().rstrip("s")
+    for name, days in (("week", 7), ("fortnight", 14), ("tenday", 10)):
+        if base == name:
+            out.add(str(count * days))
+    if base == "fortnight":
+        out.add(str(count * 2))
+    return out
 
 
 def _given(question: str, trace: Sequence[ToolTrace], summary: str) -> set[str]:
@@ -142,15 +174,12 @@ def unsupported_numbers(
     wrong: set[str] = set()
     for pattern in _CHECKED:
         wrong.update(n for n in pattern.findall(answer) if n not in given)
+    for number, unit in _DIGIT_COUNT.findall(answer):
+        if not _options(int(number), unit) & given:
+            wrong.add(number)
     for word, unit in _WORD_COUNT.findall(answer):
-        count = _WORDS[word.lower()]
-        options = {str(count)}
-        if unit.lower().startswith("week"):
-            options.add(str(count * 7))
-        if not options & given:
+        if not _options(_WORDS[word.lower()], unit) & given:
             wrong.add(f"{word} {unit}")
-    if _A_FORTNIGHT.search(answer) and not {"14", "2"} & given:
-        wrong.add("a fortnight")
     return sorted(wrong, key=lambda n: (not n.isdigit(), int(n) if n.isdigit() else 0, n))
 
 

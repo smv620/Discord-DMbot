@@ -18,7 +18,7 @@ from dmbot.rules.index import srd
 from dmbot.sidebar import time_tools
 from dmbot.sidebar.answer import NO_ANSWER, Sidebar
 from dmbot.timebot import calendar as cal
-from dmbot.timebot.game_time import GameTime, View
+from dmbot.timebot.game_time import Event, GameTime, View
 from tests.sidebar_brevity_cases import reply
 from tests.test_sidebar_answer import campaign
 
@@ -106,8 +106,12 @@ class TheNumberCheck(unittest.TestCase):
         self.assertEqual(
             time_tools.unsupported_numbers("In a fortnight.", "q", trace, ""), ["a fortnight"]
         )
+        fort = [trace_of("between", '{"days": 14}')]
+        self.assertEqual(time_tools.unsupported_numbers("In a fortnight.", "q", fort, ""), [])
+        self.assertEqual(time_tools.unsupported_numbers("In 2 weeks.", "q", fort, ""), [])
         week = [trace_of("between", '{"days": 7}')]
         self.assertEqual(time_tools.unsupported_numbers("In a week.", "q", week, ""), [])
+        self.assertEqual(time_tools.unsupported_numbers("In 1 week.", "q", week, ""), [])
 
 
 @dataclass
@@ -165,7 +169,7 @@ class FailingTools:
         raise AssertionError("a failed tool call must not fall back to a plain answer")
 
 
-def engine(ai: Any, *, on: bool) -> Sidebar:
+def engine(ai: Any, *, on: bool, events: Any = None) -> Sidebar:
     async def gate(c: Campaign, user: int) -> str | None:
         return None
 
@@ -185,15 +189,22 @@ def engine(ai: Any, *, on: bool) -> Sidebar:
         houses=houses,
         names=names,
         dates=dates,
+        events=events,
         time_tools_on=on,
         clock=lambda: 0.0,
     )
 
 
 def ask(
-    ai: Any, *, on: bool = True, table: bool = False, q: str = "how long until Midsummer?"
+    ai: Any,
+    *,
+    on: bool = True,
+    table: bool = False,
+    q: str = "how long until Midsummer?",
+    events: Any = None,
 ) -> Any:
-    return run(engine(ai, on=on).answer(campaign(), q, asker_id=7, scene="", table=table))
+    sidebar = engine(ai, on=on, events=events)
+    return run(sidebar.answer(campaign(), q, asker_id=7, scene="", table=table))
 
 
 BETWEEN = ToolCall("t1", "between", {"a": TODAY, "b": MIDSUMMER})
@@ -240,6 +251,73 @@ class TheEngine(unittest.TestCase):
         got = ask(ai, q="how does fireball work?")
         self.assertIn("8d6", got.text)
         self.assertIn("DC 15", got.text)
+
+    def test_the_dms_events_reach_the_tools_and_a_failed_read_is_no_events(self) -> None:
+        async def events(c: Campaign) -> list[Event]:
+            return [Event("Garret time limit", "limit", 30, "a time limit you set")]
+
+        call = ToolCall(
+            "t1",
+            "when",
+            {
+                "what": {"kind": "event", "text": "Garret deadline", "coming": "none"},
+                "plus_days": 0,
+            },
+        )
+        ai = ToolAI([call], [reply("Day 30.", "a time limit you set", "confident")])
+        got = ask(ai, events=events, q="when is the Garret deadline?")
+        self.assertEqual(got.tools, ("when",))
+        self.assertIn("a time limit you set", got.sources)
+
+        async def broken(c: Campaign) -> list[Event]:
+            raise RuntimeError("down")
+
+        ai = ToolAI([call], [reply("Not known: that deadline.", "your calendar", "confident")])
+        self.assertIn("Not known", ask(ai, events=broken, q="when is the Garret deadline?").text)
+
+    def test_a_table_question_never_reads_the_events(self) -> None:
+        asked: list[int] = []
+
+        async def events(c: Campaign) -> list[Event]:
+            asked.append(1)
+            return []
+
+        ai = ToolAI([], [])
+        ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
+        ask(ai, table=True, events=events, q="what's the date?")
+        ai = ToolAI([], [])
+        ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
+        ask(ai, on=False, events=events, q="what's the date?")
+        self.assertEqual(asked, [])
+
+    def test_events_are_read_only_when_a_call_names_one_and_only_once(self) -> None:
+        asked: list[int] = []
+
+        async def events(c: Campaign) -> list[Event]:
+            asked.append(1)
+            return [Event("Garret time limit", "limit", 30, "a time limit you set")]
+
+        ev = {"kind": "event", "text": "Garret deadline", "coming": "none"}
+        ai = ToolAI([], [reply("Hammer 1st.", "your calendar", "confident")])
+        ask(ai, events=events, q="what's the date?")
+        self.assertEqual(asked, [])  # (no tool call: no read)
+        ai = ToolAI([BETWEEN], [reply("212 days.", "the game clock", "confident")])
+        ask(ai, events=events)
+        self.assertEqual(asked, [])  # (a call about dates only: no read)
+        two = [
+            ToolCall("t1", "when", {"what": ev, "plus_days": 0}),
+            ToolCall("t2", "between", {"a": ev, "b": TODAY}),
+        ]
+        ai = ToolAI(two, [reply("Day 30.", "a time limit you set", "confident")])
+        ask(ai, events=events, q="when is the Garret deadline?")
+        self.assertEqual(asked, [1])  # (two calls about events: one read)
+
+    def test_one_malformed_match_loses_only_its_own_source(self) -> None:
+        from dmbot.sidebar.answer import _sources_of
+
+        text = '{"matches": [7, {"source": "a fact you confirmed"}, {"label": "x"}]}'
+        self.assertEqual(_sources_of(trace_of("when", text)), ["a fact you confirmed"])
+        self.assertEqual(_sources_of(trace_of("when", "[1]")), [])
 
     def test_the_setting_off_never_offers_tools(self) -> None:
         ai = ToolAI([], [])

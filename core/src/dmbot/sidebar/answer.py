@@ -29,7 +29,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from dmbot.ai import AIError, AIOutOfFunds, Reply, ToolTrace
 from dmbot.campaigns.models import Campaign
@@ -43,7 +43,7 @@ from dmbot.rules.index import ASKED_FOR, Hit, Index, normalize
 from dmbot.rules.wins import Win
 from dmbot.sidebar import brevity, context, dates, looked, rule_clash, table_links, time_tools
 from dmbot.timebot.calendar import Calendar
-from dmbot.timebot.game_time import GameTime, View
+from dmbot.timebot.game_time import Event, GameTime, View
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -210,6 +210,8 @@ People = Callable[[Campaign], Awaitable[Sequence[str]]]
 # The campaign's calendar and the game minute the asker may be told (None: no clock, or a split
 # party, whose groups' times are the DM's), for date questions (#5465).
 Dates = Callable[[Campaign], Awaitable[tuple[Calendar, int | None] | None]]
+# The DM's events with a time (a confirmed visit, a time limit, a rest) for the date tools (#5469).
+Events = Callable[[Campaign], Awaitable[Sequence[Event]]]
 # What the DM has confirmed around these entries (their ids), for the audience "players" (#1370).
 Recaller = Callable[[Campaign, Sequence[str]], Awaitable[Recall | None]]
 # Entry ids closest in meaning to the question (#2664): more starting points for the recall, for
@@ -220,14 +222,25 @@ Meaning = Callable[[Campaign, str, int], Awaitable[Sequence[str]]]
 
 
 def _sources_of(item: ToolTrace) -> list[str]:
-    """The `source` a tool result names (a string or a list), for the answer's lineage."""
+    """The `source` words a tool result names (its own, or each match's), for the answer's
+    lineage."""
     try:
-        found = json.loads(item.result.text).get("source")
-    except (ValueError, AttributeError):
+        data = json.loads(item.result.text)
+    except ValueError:
         return []
-    if isinstance(found, str):
-        return [found]
-    return [x for x in found if isinstance(x, str)] if isinstance(found, list) else []
+    if not isinstance(data, dict):
+        return []
+    found: list[Any] = [data.get("source")]
+    matches = data.get("matches")
+    if isinstance(matches, list):  # (one malformed match loses only its own source)
+        found += [m.get("source") for m in matches if isinstance(m, dict)]
+    out: list[str] = []
+    for one in found:
+        if isinstance(one, str):
+            out.append(one)
+        elif isinstance(one, list):
+            out += [x for x in one if isinstance(x, str)]
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -508,6 +521,7 @@ class Sidebar:
         second_try: AIClient | None = None,
         settled: SettledPairs | None = None,
         dates: Dates | None = None,
+        events: Events | None = None,
         time_tools_on: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -523,6 +537,7 @@ class Sidebar:
         self._brews = brews
         self._settled = settled
         self._dates = dates
+        self._events = events
         # The game-time tools (#5469) are the DM's only so far, and off until dev1's live run
         # meets the bar.
         self._time_tools = time_tools_on and dates is not None
@@ -659,7 +674,7 @@ class Sidebar:
         first_started = self._clock()
         trace: tuple[ToolTrace, ...] = ()
         if tooled and given is not None:
-            reply, trace = await self._call_tools(ctx.prompt, system, given)
+            reply, trace = await self._call_tools(ctx.prompt, system, given, campaign)
             if trace:  # (a tool's sources are the answer's, so they may be cited)
                 seen = {x for t in trace for x in _sources_of(t)}
                 ctx = replace(ctx, sources=(*ctx.sources, *sorted(seen - set(ctx.sources))))
@@ -938,21 +953,25 @@ class Sidebar:
             raise AIError(TOO_SLOW) from exc
 
     async def _call_tools(
-        self, prompt: str, system: str, given: tuple[Calendar, int | None]
+        self,
+        prompt: str,
+        system: str,
+        given: tuple[Calendar, int | None],
+        campaign: Campaign,
     ) -> tuple[Reply, tuple[ToolTrace, ...]]:
         """The first call with the game-time tools offered (#5469). A question that needs none is
         answered by this one request, as before; a client without tool use answers plainly."""
         offered = getattr(self._ai, "complete_with_tools", None)
         if offered is None:
             return await self._call(prompt, system=system), ()
-        game = GameTime(View(*given))
         try:
             async with asyncio.timeout(TOOL_BUDGET_S - 3):  # (room left for one more try)
+                game = GameTime(View(*given))
                 got = await offered(
                     system,
                     prompt,
                     tools=time_tools.TOOLS,
-                    run=time_tools.runner_for(game),
+                    run=time_tools.runner_for(game, self._load_events(campaign)),
                     max_tokens=TOOL_MAX_TOKENS,
                 )
         except TimeoutError as exc:
@@ -960,6 +979,18 @@ class Sidebar:
             raise AIError(TOO_SLOW) from exc
         reply = got.reply
         return (reply if reply.model else replace(reply, model=self._ai.model)), got.trace
+
+    def _load_events(self, campaign: Campaign) -> Callable[[], Awaitable[Sequence[Event]]] | None:
+        """The events reader for the tool runner (read on first use, never up front). A failed
+        read is no events, never no answer."""
+        if self._events is None:
+            return None
+        read = self._events
+
+        async def load() -> Sequence[Event]:
+            return await self._safely(read(campaign), (), "events")
+
+        return load
 
     async def _number_retry(
         self,
