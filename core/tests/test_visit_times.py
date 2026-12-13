@@ -122,12 +122,8 @@ class FromTheStore(ConfirmedMemoryTest):
         await self.memory.add_alias(
             GUILD_A, self.c, bryn, "Bryn", kind="nickname", source="dm", status="confirmed"
         )
-        async with self.memory._write(GUILD_A, self.c, "dm") as w:  # (the learned time's writer)
-            await self.memory.add_relation_in(
-                w, mara, "located_in", bryn, confidence=1.0, status="confirmed",
-                detail="was last seen in", from_session_at=S1,
-                learned_game_time=minute_of(10, 12), when_words="on Day 2",
-            )  # fmt: skip
+        await self.relate(mara, "located_in", bryn, status="confirmed", detail="was last seen in",
+                          from_session_at=S1)  # fmt: skip
         await self.relate(mara, "located_in", targos, status="confirmed",
                           detail="was last seen in", from_session_at=S2, secret=True)  # fmt: skip
         await self.relate(targos, "located_in", bryn, status="confirmed", detail="is in")
@@ -139,10 +135,23 @@ class FromTheStore(ConfirmedMemoryTest):
         )
         (at_bryn,) = [v for v in got if v.place_id == bryn]
         self.assertIn("bryn", at_bryn.names)
-        self.assertEqual((at_bryn.day, at_bryn.about, at_bryn.hidden), (2, False, False))
+        self.assertFalse(at_bryn.hidden)
         (at_targos,) = [v for v in got if v.place_id == targos]
         self.assertTrue(at_targos.hidden)
-        self.assertEqual(vt.later(at_targos, at_bryn), 1)
+        self.assertEqual(vt.later(at_targos, at_bryn), 1)  # (by session: neither has a time)
+
+    async def test_a_told_day_is_read_from_what_was_kept(self) -> None:
+        mara = await self.add("Mara Vell", type="character", role="npc")
+        cairn = await self.add("Caer-Konig", type="place")
+        async with self.memory._write(GUILD_A, self.c, "dm") as w:  # (the learned time's writer)
+            await self.memory.add_relation_in(
+                w, mara, "located_in", cairn, confidence=1.0, status="confirmed",
+                detail="was last seen in", from_session_at=S1,
+                learned_game_time=minute_of(10, 12), when_words="on Day 2",
+            )  # fmt: skip
+        names = await LookupCache(self.memory).get(GUILD_A, self.c)
+        (got,) = await self.memory.dm_visit_times(GUILD_A, self.c, names)
+        self.assertEqual((got.day, got.about, got.words), (2, False, ""))
 
     async def test_another_campaigns_visits_are_never_read(self) -> None:
         other = (await self.campaigns.create(GUILD_A, "Other Table", DM)).id
