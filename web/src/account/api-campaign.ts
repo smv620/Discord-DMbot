@@ -36,6 +36,7 @@ import type {
   HomebrewCampaign,
   HomebrewPage,
   HouseRuleCampaign,
+  HouseRuleChangeAnswer,
   HouseRules,
   OptionalRules,
   RuleDecision,
@@ -401,6 +402,20 @@ export default function campaignArea({ call, waitForAnswer }: ApiHelpers): Parti
       ((await call("POST", `/me/campaigns/${encodeURIComponent(ref)}/lore`, input)) as { upload: LoreUpload }).upload,
     houseFile: async (ref, id) =>
       (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/house-file${id ? `/${encodeURIComponent(id)}` : ""}`)) as HouseFileState,
+    houseRuleEditable: async (ref) => {
+      try {
+        await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/house-rules/actions`);
+        return true;
+      } catch (error) {
+        // A player, or another campaign's game master: no editor, and no word about why.
+        if (error instanceof ApiError && (error.kind === "not-allowed" || error.kind === "not-found")) return false;
+        throw error;
+      }
+    },
+    changeHouseRule: async (ref, change) =>
+      ((await call("POST", `/me/campaigns/${encodeURIComponent(ref)}/house-rules/actions`, change)) as { id: string }).id,
+    houseRuleChangeAnswer: async (ref, id) =>
+      (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/house-rules/actions/${encodeURIComponent(id)}`)) as HouseRuleChangeAnswer,
     houseFileAdd: async (ref, input) =>
       (await call("POST", `/me/campaigns/${encodeURIComponent(ref)}/house-file`, input)) as HouseFileState,
     aiFeed: async (ref, kind, job, after) =>
