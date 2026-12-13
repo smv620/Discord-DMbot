@@ -40,12 +40,13 @@ from dmbot.rules.homebrew import Homebrew
 from dmbot.rules.house import HouseRule
 from dmbot.rules.index import ASKED_FOR, Hit, Index, normalize
 from dmbot.rules.wins import Win
-from dmbot.sidebar import brevity, context, looked, rule_clash, table_links
+from dmbot.sidebar import brevity, context, dates, looked, rule_clash, table_links
+from dmbot.timebot.calendar import Calendar
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
 
-PROMPT_VERSION = "sidebar-13"  # bump when SYSTEM or the reply form changes (it is recorded)
+PROMPT_VERSION = "sidebar-14"  # bump when SYSTEM or the reply form changes (it is recorded)
 MAX_TOKENS = 150  # 200 characters of answer and the four fields fit in ~100
 CALL_TIMEOUT_S = 6  # one AI call; a Haiku answer of ~80 tokens takes 1 to 3 s
 TOTAL_BUDGET_S = 8  # everything after the plan check, retry included (the target is ~5 s)
@@ -146,6 +147,7 @@ CONFIRMED_SOURCE = "facts you confirmed"  # the source shown for an answer from 
 # A label (F1) or an id as the reply's wording would show it: never shown to anyone (#1370).
 _LEAK = re.compile(r"\s*\[?\bF\d+\b\]?|\s*\b[0-9a-f]{32}\b", re.IGNORECASE)
 NO_INFO_ANSWER = "I don't have that. Your call."  # when a reply cites what it was not given
+CALENDAR_SOURCE = "your calendar"
 ONE_FOR_DM = "That's one for your DM."  # a table question that needs the DM's secrets or call
 _ONE_FOR_DM = re.compile(r"that['’]s one for your dm", re.IGNORECASE)
 NOT_IN_RULES = "(not in DMbot's rules, check your book)"
@@ -200,6 +202,9 @@ Brews = Callable[[Campaign], Awaitable[Sequence[Homebrew]]]
 Names = Callable[[Campaign], Awaitable[CampaignLookup | None]]
 # Who is who at the table, as short lines of names only (no ids): "Mia plays Cerric".
 People = Callable[[Campaign], Awaitable[Sequence[str]]]
+# The campaign's calendar and the game minute the asker may be told (None: no clock, or a split
+# party, whose groups' times are the DM's), for date questions (#5465).
+Dates = Callable[[Campaign], Awaitable[tuple[Calendar, int | None] | None]]
 # What the DM has confirmed around these entries (their ids), for the audience "players" (#1370).
 Recaller = Callable[[Campaign, Sequence[str]], Awaitable[Recall | None]]
 # Entry ids closest in meaning to the question (#2664): more starting points for the recall, for
@@ -414,6 +419,7 @@ def canonical_source(said: str | None, ctx: context.Context) -> str | None:
         ("campaign", "campaign names"),
         ("confirmed", CONFIRMED_SOURCE),
         ("scene", "the scene"),
+        ("calendar", CALENDAR_SOURCE),
         ("dmbot", "DMbot help"),
     ):
         if key in lowered and given in ctx.sources:
@@ -482,6 +488,7 @@ class Sidebar:
         brews: Brews | None = None,
         second_try: AIClient | None = None,
         settled: SettledPairs | None = None,
+        dates: Dates | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._ai = ai
@@ -495,6 +502,7 @@ class Sidebar:
         self._meaning = meaning
         self._brews = brews
         self._settled = settled
+        self._dates = dates
         self._clock = clock
 
     async def answer(
@@ -582,10 +590,25 @@ class Sidebar:
             campaign_name=campaign.name,
         )
         system = SYSTEM + RECALL_RULES if ctx.labels else SYSTEM
+        about = brief = None
+        if self._dates is not None:
+            given = await self._safely(self._dates(campaign), None, "calendar")
+            if given is not None:
+                # Every prompt carries the two-line summary, in the system text (it changes only
+                # with the day); the full list and the rule come only with a date question.
+                brief = dates.summary(*given)
+                about = dates.section(question, *given)
         if ctx.homebrew:
             system += HOMEBREW_RULES
         if len(ctx.house_rules) > 1:  # a clash needs two rules; with fewer the prompt is as before
             system += rule_clash.CLASH_RULES
+        if about is not None:  # only a date question pays for the full list (#5465)
+            ctx = replace(
+                ctx, prompt=f"{ctx.prompt}\n{about}", sources=(*ctx.sources, CALENDAR_SOURCE)
+            )
+            system += dates.CALENDAR_RULES
+        if brief is not None:  # (after the numbered rules, so it never shifts one)
+            system += "\n\n" + brief
         # Asked for the whole text, and the rule is one DMbot has: no AI call at all. If it
         # isn't, the question is answered like any other, short (a paragraph is never sent).
         # (a glossary word like "spell", or a feature, in the question is not an entry it asks the
