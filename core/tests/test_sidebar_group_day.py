@@ -55,6 +55,7 @@ class TheGroupDay(unittest.TestCase):
 
     def test_the_summary_names_the_group_and_says_no_hour(self) -> None:
         line = dates.summary(CAL, 3 * DAY, group="Tower")
-        self.assertIn("Tower is on", line)
+        self.assertIn("“Tower” is on", line)
         self.assertNotIn("Today is", line)
-        self.assertTrue(line.endswith("Tower is on Day 4."), line)  # (no time of day)
+        self.assertTrue("“Tower” is on Day 4." in line, line)  # (no time of day)
+        self.assertIn("not the whole party's", line)

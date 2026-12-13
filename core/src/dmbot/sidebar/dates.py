@@ -116,15 +116,18 @@ def summary(calendar: Calendar, minute: int | None, group: str = "") -> str:
     # A split party's table is told only the asker's own group's day, by that group's name, so it
     # never reads as the whole party's (#5469 5b).
     who = f"{group} is on" if group else "Today is"
+    if group:
+        who = f"“{group}” is on"
+    tail = " Here “today” means that group's day, not the whole party's." if group else ""
     if found is None:
-        today = f" {who} Day {day_of(minute)}." if minute is not None else ""
+        today = f" {who} Day {day_of(minute)}.{tail}" if minute is not None else ""
         return f"CALENDAR (DMbot's own): this campaign counts days: Day 1, Day 2, and so on.{today}"
     layout, _ = found
     festivals = sum(1 for p in layout.parts if p.kind == lay.FESTIVAL)
     months = len(layout.parts) - festivals
     head = f"CALENDAR (DMbot's own): {layout.name} calendar."
     if minute is not None:
-        head += f" {who} {calendar.words(minute)}."
+        head += f" {who} {calendar.words(minute)}.{tail}"
     days = sum(p.days for p in layout.parts)
     return (
         f"{head}\n{days} days in a year: {months} months or seasons and {festivals} festival "

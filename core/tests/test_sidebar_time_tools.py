@@ -325,7 +325,7 @@ class TheSplitPartyTable(unittest.TestCase):
 
         ai = self.ask(own)
         self.assertEqual(asked, [(campaign().guild_id, 7)])
-        self.assertIn("Tower is on", ai.systems[0])
+        self.assertIn("“Tower” is on", ai.systems[0])
         self.assertNotIn("Today is", ai.systems[0])
         found = json.loads(ai.traces[0][0].result.text)
         self.assertTrue(found["found"])
@@ -345,13 +345,32 @@ class TheSplitPartyTable(unittest.TestCase):
                 self.assertFalse(json.loads(ai.traces[0][0].result.text)["found"])
 
     def test_the_dm_and_a_setting_that_is_off_never_ask_for_a_group(self) -> None:
+        asked: list[int] = []
+
         async def boom(c: Campaign, user: int) -> tuple[cal.Calendar, int, str]:
-            raise AssertionError("a group's day was asked for")
+            asked.append(user)
+            return HARPTOS, self.DAY_4, "Tower"
 
         self.ask(boom, table=False)
         ai = ToolAI([], [])
         ai.plain = [reply("Not known.", "your calendar", "confident")]
         ask(ai, table=True, on=False, minute=None, group_dates=boom, q="what's the date?")
+        self.assertEqual(asked, [])  # (a raise would have been swallowed: count the calls)
+
+    def test_a_slow_group_read_is_no_date_and_no_wait(self) -> None:
+        async def slow(c: Campaign, user: int) -> tuple[cal.Calendar, int, str]:
+            await asyncio.sleep(30)
+            return HARPTOS, self.DAY_4, "Tower"
+
+        from dmbot.sidebar import answer
+
+        original = answer.GROUP_DAY_WAIT_S
+        answer.GROUP_DAY_WAIT_S = 0.05
+        try:
+            ai = self.ask(slow)
+        finally:
+            answer.GROUP_DAY_WAIT_S = original
+        self.assertNotIn("Tower", ai.systems[0])
 
     def test_the_prompt_names_only_the_one_group(self) -> None:
         async def own(c: Campaign, user: int) -> tuple[cal.Calendar, int, str]:

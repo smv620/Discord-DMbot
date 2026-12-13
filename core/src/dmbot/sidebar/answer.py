@@ -50,6 +50,7 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 PROMPT_VERSION = "sidebar-14"  # bump when SYSTEM or the reply form changes (it is recorded)
+GROUP_DAY_WAIT_S = 1.0  # (a split party's group day: one second, then no date)
 TOOL_BUDGET_S = 12  # the whole answer when a tool round may run (Expert note, ruled on #5469)
 TOOL_CALL_S = 5  # one request inside it
 TOOL_MAX_TOKENS = 600  # a reply that holds a call needs room; 4 times a live answer (CLAUDE.md)
@@ -649,7 +650,7 @@ class Sidebar:
                 and self._group_dates is not None
             ):
                 # A split party: the table is told only its asker's own group's day, by name.
-                own = await self._safely(self._group_dates(campaign, asker_id), None, "group day")
+                own = await self._safely(self._group_day(campaign, asker_id), None, "group day")
                 if own is not None:
                     given, group = (own[0], own[1]), own[2]
             if given is not None:
@@ -875,6 +876,15 @@ class Sidebar:
         except Exception:
             log.exception("The sidebar couldn't read %s; answering without them", what)
             return fallback
+
+    async def _group_day(
+        self, campaign: Campaign, asker_id: int
+    ) -> tuple[Calendar, int, str] | None:
+        """The asker's own group's day, within a second: a slow read is no date for the table
+        (never a slow answer)."""
+        assert self._group_dates is not None
+        async with asyncio.timeout(GROUP_DAY_WAIT_S):
+            return await self._group_dates(campaign, asker_id)
 
     def _careful(self) -> AIClient | None:
         """The careful client, unless it ends up on the same model as the quick one (the
