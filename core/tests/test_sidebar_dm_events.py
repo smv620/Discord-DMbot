@@ -5,6 +5,7 @@ visit becomes an event with its names. Invented names only."""
 from __future__ import annotations
 
 import asyncio
+import time
 import unittest
 from types import SimpleNamespace
 from typing import Any
@@ -96,6 +97,47 @@ class TheEvents(unittest.TestCase):
                 finally:
                     de.PART_WAIT_S = original
                 self.assertEqual([e.kind for e in got], ["rest", "visit"])
+
+    def test_a_slow_visit_read_keeps_the_rest_and_the_limits(self) -> None:
+        async def slow_names(seconds: float) -> Any:
+            await asyncio.sleep(5)
+
+        class SlowVisits(FakeMemory):
+            async def dm_visit_times(self, guild_id: int, campaign_id: str, lookup: Any) -> Any:
+                await asyncio.sleep(5)
+
+        for kw in ({"names": slow_names}, {"memory": SlowVisits()}):
+            with self.subTest(list(kw)):
+                original = de.PART_WAIT_S
+                de.PART_WAIT_S = 0.05
+                try:
+                    got = run(**kw)
+                finally:
+                    de.PART_WAIT_S = original
+                self.assertEqual([e.kind for e in got], ["rest", "limit"])
+
+    def test_slow_parts_wait_together_not_one_after_another(self) -> None:
+        async def slow_rest() -> int | None:
+            await asyncio.sleep(5)
+            return None
+
+        class SlowAll(FakeMemory):
+            async def dated_time_limits(self, guild_id: int, campaign_id: str) -> Any:
+                await asyncio.sleep(5)
+
+            async def dm_visit_times(self, guild_id: int, campaign_id: str, lookup: Any) -> Any:
+                await asyncio.sleep(5)
+
+        original = de.PART_WAIT_S
+        de.PART_WAIT_S = 0.2
+        try:
+            started = time.monotonic()
+            got = run(last_long_rest=slow_rest, memory=SlowAll())
+            took = time.monotonic() - started
+        finally:
+            de.PART_WAIT_S = original
+        self.assertEqual(got, [])
+        self.assertLess(took, 0.5)  # (one after another would be 0.6 s)
 
     def test_a_failing_visit_read_keeps_the_clock_events(self) -> None:
         got = run(memory=FakeMemory(visits=RuntimeError("down")))

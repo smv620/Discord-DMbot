@@ -20,7 +20,7 @@ from dmbot.timebot.game_time import Event
 
 log = logging.getLogger(__name__)
 
-PART_WAIT_S = 1.0  # (the tools of one round have a second in all: no part may use more)
+PART_WAIT_S = 0.8  # (a round's tools have 1 s in all; the parts run together, each inside it)
 SOURCE_REST, SOURCE_LIMIT = "the game clock", "a time limit you set"
 
 
@@ -43,30 +43,46 @@ async def dm_events(
     """`last_long_rest` gives the clock's last long rest minute (None: no clock). `names` gives
     the campaign's DM lookup within the seconds it is told, or None (it keeps loading in the
     background, so a cold campaign gets its visits on a later question)."""
-    found: list[Event] = []
-    try:
-        rest = await last_long_rest()
-        if rest is not None and rest > 0:
-            found.append(Event("The party's last long rest", "rest", day_of(rest), SOURCE_REST))
-    except Exception:
-        log.warning("The date tools couldn't read the clock's last rest", exc_info=True)
-    if memory is None:
-        return found
-    try:
-        async with asyncio.timeout(PART_WAIT_S):
-            limits = await memory.dated_time_limits(guild_id, campaign_id)
-        found += [
-            Event(f"{name} time limit", "limit", day_of(due), SOURCE_LIMIT) for name, due in limits
-        ]
-    except Exception:  # (a timeout too: the limits are left out, nothing else)
-        log.warning("The date tools skipped the time limits", exc_info=True)
-    if names is not None:
+
+    async def rest_part() -> list[Event]:
         try:
-            lookup = await names(PART_WAIT_S)
-            if lookup is not None:
-                async with asyncio.timeout(PART_WAIT_S):
-                    seen = await memory.dm_visit_times(guild_id, campaign_id, lookup)
-                found += [time_tools.visit_event(v) for v in seen]
+            async with asyncio.timeout(PART_WAIT_S):
+                rest = await last_long_rest()
+            if rest is not None and rest > 0:
+                return [Event("The party's last long rest", "rest", day_of(rest), SOURCE_REST)]
+        except Exception:
+            log.warning("The date tools couldn't read the clock's last rest", exc_info=True)
+        return []
+
+    async def limits_part(mem: Memory) -> list[Event]:
+        try:
+            async with asyncio.timeout(PART_WAIT_S):
+                limits = await mem.dated_time_limits(guild_id, campaign_id)
+            return [
+                Event(f"{name} time limit", "limit", day_of(due), SOURCE_LIMIT)
+                for name, due in limits
+            ]
+        except Exception:  # (a timeout too: the limits are left out, nothing else)
+            log.warning("The date tools skipped the time limits", exc_info=True)
+        return []
+
+    async def visits_part(mem: Memory, get_names: Callable[[float], Awaitable[Any]]) -> list[Event]:
+        try:
+            # One wait for the names and the visits together, so the part ends inside the round.
+            async with asyncio.timeout(PART_WAIT_S):
+                lookup = await get_names(PART_WAIT_S)
+                if lookup is None:
+                    return []
+                seen = await mem.dm_visit_times(guild_id, campaign_id, lookup)
+            return [time_tools.visit_event(v) for v in seen]
         except Exception:
             log.warning("The date tools skipped the visits", exc_info=True)
-    return found
+        return []
+
+    # The parts run together, each within its own wait, so a slow one costs only itself.
+    parts = [rest_part()]
+    if memory is not None:
+        parts.append(limits_part(memory))
+        if names is not None:
+            parts.append(visits_part(memory, names))
+    return [event for part in await asyncio.gather(*parts) for event in part]
