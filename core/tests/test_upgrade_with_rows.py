@@ -39,6 +39,7 @@ import psycopg
 from psycopg import sql
 
 from dmbot.db import Database, drop_schema
+from dmbot.migrations import DROPPED_TABLES
 from dmbot.schema import MIGRATIONS
 from tests.pg import REQUIRE_DB, SUPERUSER_URL, TEST_URL, DatabaseTest
 
@@ -384,7 +385,15 @@ class UpgradeWithRows(DatabaseTest):
             applied = await self.db.migrate()
             self.assertEqual(applied, names[names.index(LIVE) + 1 :])
             after = await asyncio.to_thread(count_rows, schema)
-            lost = {t: (n, after.get(t)) for t, n in planted.items() if after.get(t) != n}
+            # A table a later migration drops on purpose (`DROPPED_TABLES`, #2892) is gone with
+            # its rows: that is the upgrade doing what it says, not a loss.
+            gone = [t for t in planted if t in DROPPED_TABLES]
+            self.assertEqual([t for t in gone if t in after], [], "a dropped table is still there")
+            lost = {
+                t: (n, after.get(t))
+                for t, n in planted.items()
+                if t not in DROPPED_TABLES and after.get(t) != n
+            }
             self.assertEqual(lost, {}, "rows planted before the upgrade, then lost or doubled")
             self.assertEqual(
                 changed_rows(before, await asyncio.to_thread(snapshot, schema)),
