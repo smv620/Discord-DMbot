@@ -153,12 +153,13 @@ class PlainOnly:
 class FailingTools:
     """A client with tool use whose tool call fails."""
 
+    error: AIError = field(default_factory=lambda: AIError(TRY_AGAIN))
     model: str = "fake-fast-model"
 
     async def complete_with_tools(
         self, system: str, text: str, *, tools: Sequence[Any], run: Any, max_tokens: int = 8000
     ) -> ToolReply:
-        raise AIError(TRY_AGAIN)
+        raise self.error
 
     async def complete(self, system: str, text: str, *, max_tokens: int = 8000) -> Reply:
         raise AssertionError("a failed tool call must not fall back to a plain answer")
@@ -257,6 +258,7 @@ class TheEngine(unittest.TestCase):
         ai = PlainOnly(["Hammer, the first day of the year."])
         got = ask(ai, q="what's the date?")
         self.assertEqual(got.tools, ())
+        self.assertIn("Hammer", got.text)
         self.assertEqual(len(ai.prompts), 1)
 
     def test_a_table_question_leaves_a_scripted_call_unused(self) -> None:
@@ -266,12 +268,14 @@ class TheEngine(unittest.TestCase):
         self.assertEqual(ai.offered, [])
         self.assertEqual(got.tools, ())
         self.assertEqual(ai.answers, ["212 days."])
-        self.assertEqual(ai.calls, [BETWEEN])
+        self.assertIn("Hammer", got.text)
+        self.assertEqual(ai.plain, [])
 
     def test_a_failed_tool_call_is_the_ai_error(self) -> None:
         ai = FailingTools()
         with self.assertRaises(AIError) as raised:
             ask(ai)
+        self.assertIs(raised.exception, ai.error)
         self.assertEqual(str(raised.exception), TRY_AGAIN)
 
 
