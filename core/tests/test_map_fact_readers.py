@@ -43,6 +43,8 @@ ALLOWED = {
     "culture on its line (#5062)",
     "migrations/0593_web_world_notes_roads.py": "World notes, still DM-only: a known road's "
     "read condition too (#5003)",
+    "migrations/0679_web_world_notes_map.py": "World notes, still DM-only: says which map a line "
+    "was read from, and that map's latest read (#4698)",
     "migrations/0534_forget_map_reads.py": "account deletion: deletes and unpoints rows (#4693)",
     "migrations/0536_forget_map_version.py": "account deletion: re-points and bumps (#4711)",
     "memory/weather_marks.py": "joins a climate row's id only, to mark a weather note sent (#4748)",

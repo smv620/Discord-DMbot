@@ -24,6 +24,8 @@ ALLOWED = {
     "migrations/0530_map_features.py",  # (its pins' foreign key, and two columns, #4670)
     "migrations/0531_map_pins_web.py",  # (a DM-only web door, read only, #4672)
     "migrations/0676_map_layers_batch.py",  # (a column only: a layer read's batch, #4698)
+    "migrations/0679_web_world_notes_map.py",  # (a DM-only web door, read only: a line's map, #4698)
+    "memory/web_actions.py",  # (the page's Undo of a map's read: `layers_batch` only, #4698)
     "migrations/0543_world_roads_door.py",  # (a DM-only web door, read only, #4677)
     "images.py",  # (names the scale's column in a comment only, #4670)
     "memory/_changes.py",  # (the change log and its Undo, #4346: existence checks, never content)
