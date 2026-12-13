@@ -61,9 +61,10 @@ export default function VisitWhen({
 
   // ↩ Undo of the one change: the connection Undo, which puts the mover's visits back in their old order too (core #5515).
   async function undo(): Promise<void> {
-    if (busy || batch === null || !api.changeWebLink) return;
+    if (busy || batch === null) return;
     setBusy(true);
     try {
+      if (!api.changeWebLink) throw new ApiError("server");
       // (the route's path wants a link id but core ignores it, as the connection panel's Undo does)
       await api.changeWebLink(refId, { action: "undo", id: "0".repeat(32), batch });
       setBatch(null);

@@ -14,7 +14,6 @@ export const visitWhenWords = {
   saved: "📅 Changed. The visits are in order again.",
   // ↩ Undo of that one change (#5515), as Discord's Undo button after 📅 Change when (the mover's visits go back too).
   undo: "↩ Undo",
-  undoing: "Putting it back…",
   undone: "↩ Undone. The visit is as it was.",
   undoLate: "That was too long ago to put back.",
   undoGone: "DMbot can't find that change any more, so it can't be put back.",
