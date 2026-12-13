@@ -17,9 +17,10 @@ import asyncio
 import enum
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # dmbot.mail imports this module, and ai.py/deepgram.py stay light
@@ -79,10 +80,35 @@ class Problem(enum.Enum):
         "DMbot couldn't start its database (it wouldn't connect, or its role or tables were "
         "wrong). Check that Postgres is running and that DATABASE_URL in .env is right."
     )
+    MEMORY_LOW = (
+        "The server is almost out of memory. DMbot may restart on its own. "
+        "Details: issue #5461 on GitHub."
+    )
+    SERVICE_RESTARTED = (
+        "A part of DMbot stopped and was restarted by the server (it may have run out of memory). "
+        "Details: issue #5461 on GitHub."
+    )
+    HOST_DISK_FULL = (
+        "A disk on the server outside DMbot's own data is almost full. Free some space before "
+        "the server stops. Details: issue #4075 on GitHub."
+    )
 
 
 # Mail is what failed, so these never go by email.
 BY_DISCORD_ONLY = frozenset({Problem.MAIL_FAILED})
+
+# What the server's own checks may raise through `python -m dmbot.owner_alert NAME` (#5461). Core
+# can't see the host's other disks or other containers' restarts (and must not be given the Docker
+# socket), so a script on the host says so by name. Only these three are accepted, and only by
+# name: nothing a script reads (a file name, a log line, a player's word) can reach an email.
+HOST_PROBLEMS: Mapping[str, Problem] = MappingProxyType(
+    {
+        problem.name: problem
+        for problem in (Problem.SERVICE_RESTARTED, Problem.HOST_DISK_FULL, Problem.MEMORY_LOW)
+    }
+)
+# What `Alerter.alert_host` did, so the command can give its exit code.
+SENT, HELD, FAILED = "sent", "held", "failed"
 
 SendEmail = Callable[[EmailMessage], Awaitable[None]]
 TellOwner = Callable[[str], Awaitable[None]]
@@ -147,6 +173,31 @@ class Alerter:
             self._last[Problem.MAIL_FAILED] = now
             return await self._discord(Problem.MAIL_FAILED.value)
         return await self._discord(problem.value)
+
+    def restore(self, last: Mapping[str, float], sent_at: Sequence[float]) -> None:
+        """Take over what an earlier process remembered (the host command is a fresh process each
+        time, so its once-an-hour and daily limits are kept in a small file; #5461). Names that are
+        not a problem are ignored."""
+        for name, when in last.items():
+            if name in Problem.__members__:
+                self._last[Problem[name]] = float(when)
+        self._sent_at = [float(t) for t in sent_at]
+
+    def remembered(self) -> tuple[dict[str, float], list[float]]:
+        """What `restore` takes: when each problem was last told, and when each email today went."""
+        self._sent_at = [t for t in self._sent_at if self._clock() - t < ALERT_WINDOW_S]
+        return {p.name: t for p, t in self._last.items()}, list(self._sent_at)
+
+    async def alert_host(self, name: str) -> str:
+        """Tell the owner about a problem the host's checks named (`HOST_PROBLEMS`): SENT, HELD
+        (told in the last hour, or today's limit is used up: not a failure) or FAILED (nothing
+        went out). An unknown name is a KeyError and sends nothing."""
+        problem = HOST_PROBLEMS[name]
+        now = self._clock()
+        last = self._last.get(problem)
+        if (last is not None and now - last < ALERT_EVERY_S) or not self._room(now):
+            return HELD
+        return SENT if await self.alert(problem) else FAILED
 
     def _room(self, now: float) -> bool:
         self._sent_at = [t for t in self._sent_at if now - t < ALERT_WINDOW_S]

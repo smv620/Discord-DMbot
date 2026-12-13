@@ -81,6 +81,9 @@ class Settings:
     # alert one.
     disk_warn_pct: int = 85
     disk_alert_pct: int = 95
+    # The memory check (#5461): the same two levels, for the server's memory.
+    memory_warn_pct: int = 85
+    memory_alert_pct: int = 95
     # The split of a session's opening through the three-pass structured-output adapter (#2714):
     # a strong model drafts, a fast one fills the schema. Off unless RECAP_STRUCTURED_OUTPUT_SPLIT.
     recap_structured_output_split: bool = False
@@ -811,6 +814,13 @@ def load_settings(env: Mapping[str, str] | None = None, *, worker: bool = False)
             "DMBOT_DISK_WARN_PCT must be lower than DMBOT_DISK_ALERT_PCT, got "
             f"{disk_warn_pct} and {disk_alert_pct}."
         )
+    memory_warn_pct = _percent(get, "DMBOT_MEMORY_WARN_PCT", 85)
+    memory_alert_pct = _percent(get, "DMBOT_MEMORY_ALERT_PCT", 95)
+    if memory_warn_pct >= memory_alert_pct:
+        raise ConfigError(
+            "DMBOT_MEMORY_WARN_PCT must be lower than DMBOT_MEMORY_ALERT_PCT, got "
+            f"{memory_warn_pct} and {memory_alert_pct}."
+        )
     images_day_raw = get("DMBOT_TABLE_IMAGES_PER_DAY") or "40"
     if not (images_day_raw.isascii() and images_day_raw.isdigit()) or not (
         1 <= int(images_day_raw) <= 1000
@@ -884,6 +894,8 @@ def load_settings(env: Mapping[str, str] | None = None, *, worker: bool = False)
         recap_cache=_on_off(get, "RECAP_CACHE"),
         disk_warn_pct=disk_warn_pct,
         disk_alert_pct=disk_alert_pct,
+        memory_warn_pct=memory_warn_pct,
+        memory_alert_pct=memory_alert_pct,
         recap_structured_output_split=_on_off(get, "RECAP_STRUCTURED_OUTPUT_SPLIT"),
         recap_structured_output_beats=_on_off(get, "RECAP_STRUCTURED_OUTPUT_BEATS"),
         gemini_key=get("GEMINI_API_KEY"),

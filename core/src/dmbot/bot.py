@@ -62,6 +62,7 @@ from dmbot import (
     mail,
     member_lookups,
     member_names,
+    memory_check,
     owner_presence,
     person_key,
     person_key_backfill,
@@ -877,6 +878,7 @@ MEMBER_NAMES_EVERY_S = 60
 MEMBER_LOOKUP_FIRST_S = 20
 MEMBER_LOOKUP_EVERY_S = 3  # a typed Discord ID is answered while the DM waits (#4225)
 DISK_CHECK_FIRST_S = 60  # the disk check (#4075), then every `disk_check.CHECK_EVERY_S`
+MEMORY_CHECK_FIRST_S = 90  # the memory check (#5461), then every `memory_check.CHECK_EVERY_S`
 WIZARD_SWEEP_EVERY_S = 3600  # drafts past their week are removed, with their documents
 CHANNEL_SYNC_FIRST_S = 120  # the first look at who sees each campaign's channels (#3891)
 CHANNEL_SYNC_EVERY_S = 3600  # and then every hour
@@ -2347,6 +2349,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             ),
             self._watched(self._member_lookup_loop(), "member-lookups"),
             self._watched(self._disk_check_loop(), "disk-check"),
+            self._watched(self._memory_check_loop(), "memory-check"),
             self._watched(self._trait_answer_loop(), "trait-answers"),
             self._watched(self._hand_over_loop(), "hand-over-answers"),
             self._watched(self._upload_undo_loop(), "upload-undos"),
@@ -18842,6 +18845,18 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         while True:
             await disk_check.look(watch)  # (never raises)
             await asyncio.sleep(disk_check.CHECK_EVERY_S)
+
+    async def _memory_check_loop(self) -> None:
+        """Every ten minutes: look at how much of the server's memory is used, and say so before
+        it runs out (#5461; `memory_check`). Counts only in the log; the owner is told by the usual
+        alert."""
+        watch = memory_check.MemoryWatch(
+            warn_pct=self.settings.memory_warn_pct, alert_pct=self.settings.memory_alert_pct
+        )
+        await asyncio.sleep(MEMORY_CHECK_FIRST_S)
+        while True:
+            await memory_check.look(watch)  # (never raises)
+            await asyncio.sleep(memory_check.CHECK_EVERY_S)
 
     async def _member_lookup_loop(self) -> None:
         """Every few seconds: answer the website's "who is this Discord ID?" questions, a few in
