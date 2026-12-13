@@ -2065,6 +2065,25 @@ class MemoryStore:
                     out.append((p.thread_id, live[p.thread_id], p, stage))
         return out
 
+    async def dated_time_limits(self, guild_id: int, campaign_id: str) -> list[tuple[str, int]]:
+        """The DM's view for the sidebar's date tools (#5469, slice 4): each dated running time
+        limit of a live thread as (the thread's confirmed name, the minute it falls due). Read
+        only: nothing is claimed or marked told, and no words of the limit itself leave."""
+        async with self._read(guild_id, campaign_id) as scope:
+            dated = await thread_parts.dated_running(scope)
+        if not dated:
+            return []
+        live = {
+            t.thread.id: t.thread.name
+            for t in await self.threads(guild_id, campaign_id)
+            if t.state is not None and t.state.condition in threads_mod.LIVE_STATES
+        }
+        return [
+            (live[p.thread_id], p.due_minute)
+            for p in dated
+            if p.thread_id in live and p.due_minute is not None
+        ]
+
     async def remove_thread_part(
         self, guild_id: int, campaign_id: str, part_id: str, *, source: str
     ) -> Written[None]:
