@@ -7,6 +7,7 @@ shapes the bot's applier takes. Postgres. Invented names."""
 
 from __future__ import annotations
 
+import unittest
 from typing import Any
 
 from dmbot.consent import TERMS_VERSION
@@ -24,7 +25,8 @@ OTHER = 4343
 EARLY = 100  # the session the earlier things were said in
 LATE = 500  # the session being checked
 KEYS = {
-    "id", "kind", "level", "name", "now", "earlier", "earlierWords", "ended", "earlierSession",
+    "id", "kind", "level", "name", "now", "earlier", "earlierWords", "nowWords", "ended",
+    "earlierSession",
     "quote", "pinned", "learner", "listed", "choice",
 }  # fmt: skip
 
@@ -151,6 +153,7 @@ class ContinuityOnTheWeb(Web):
                     "object": "Heartseeker", "label": None,
                 },
                 "earlierWords": "Bram carries Heartseeker",
+                "nowWords": "Kesh carries Heartseeker (in the cellar)",
                 "ended": None, "earlierSession": 2, "quote": "Bram carries Heartseeker",
                 "pinned": False, "learner": None, "listed": None, "choice": "story_changed",
             },
@@ -358,3 +361,31 @@ class ContinuityOnTheWeb(Web):
         self.assertEqual(read, {"state": "done", "error": "", "count": 3})
         read = await relationships.read_answer(self.web, self.session, self.cref, answered)
         self.assertEqual((read["state"], read["error"], read["count"]), ("failed", "gone", None))
+
+
+class NowWordsLeaveOutEmptyParts(unittest.TestCase):
+    """The plain line for what was said now (#3695): pure, no database."""
+
+    def test_now_words_leave_out_empty_parts(self) -> None:
+        def now(subject: str, relationship: str, obj: str, details: str) -> dict[str, Any]:
+            return {
+                "subject": subject,
+                "relationship": relationship,
+                "object": obj,
+                "details": details,
+            }
+
+        self.assertEqual(
+            continuity._now_words(now("Kesh", "carries", "Heartseeker", "")),
+            "Kesh carries Heartseeker",
+        )
+        self.assertEqual(continuity._now_words(now("Kesh", "carries", "", "")), "Kesh carries")
+        self.assertEqual(continuity._now_words(now("Kesh", "is", "dead", "")), "Kesh is dead")
+        self.assertEqual(
+            continuity._now_words(now("Kesh", "carries", "Heartseeker", "in the cellar")),
+            "Kesh carries Heartseeker (in the cellar)",
+        )
+        self.assertEqual(
+            continuity._now_words(now("Kesh", "carries", "", "in the cellar")),
+            "Kesh carries (in the cellar)",
+        )

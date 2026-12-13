@@ -84,6 +84,9 @@ async def read(
                 # niece of Tamsin"), built as `ContinuityStore` builds it, so the page copies no
                 # table of kinds. None for a death (it has no earlier fact) or a secret clue.
                 "earlierWords": None if before is None else _earlier_words(onto, before),
+                # What was said at the table, in the card's words ("Kesh carries Heartseeker (in the
+                # cellar)"), so the page copies no wording. Plain text: the page does not bold it.
+                "nowWords": _now_words(now),
                 "ended": _opt(h["ended"]),
                 "earlierSession": None if h["earlierSession"] is None else int(h["earlierSession"]),
                 "quote": _opt(h["quote"]),
@@ -106,6 +109,17 @@ def _earlier_words(onto: Ontology, before: dict[str, Any]) -> str:
     return " ".join(
         part for part in (str(before["subject"] or ""), kind, str(before["object"] or "")) if part
     )
+
+
+def _now_words(now: dict[str, Any]) -> str:
+    """What was said now as one plain line: "Kesh carries Heartseeker (in the cellar)". An empty
+    part is left out (no object: "Kesh is dead"), so there are no doubled or trailing spaces."""
+    line = " ".join(
+        part for part in (str(now["subject"]), str(now["relationship"]), str(now["object"])) if part
+    )
+    details = str(now["details"])
+    extra = f" ({details})" if details else ""
+    return f"{line}{extra}".strip()
 
 
 async def ask(db: Database, session: Session, ref: str) -> str:
