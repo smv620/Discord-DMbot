@@ -187,7 +187,7 @@ class TheRestatedQuestion(unittest.TestCase):
         from dmbot.sidebar import answer
 
         self.assertIn("QUESTION:", answer.SYSTEM)
-        self.assertEqual(answer.PROMPT_VERSION, "sidebar-13")
+        self.assertEqual(answer.PROMPT_VERSION, "sidebar-14")
 
 
 class LinkAllowlist(unittest.TestCase):
