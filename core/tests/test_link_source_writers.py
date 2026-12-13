@@ -21,7 +21,7 @@ STORE = "memory/store.py"
 
 
 class TheWriters(unittest.TestCase):
-    def test_only_the_own_writing_reads_record_a_link_source_and_they_say_so(self) -> None:
+    def test_only_the_lore_reads_keeps_record_a_link_source_with_the_reads_kind(self) -> None:
         callers: dict[str, list[str]] = {}
         for path in SRC.rglob("*.py"):
             text = path.read_text(encoding="utf-8")

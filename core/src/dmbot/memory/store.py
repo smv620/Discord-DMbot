@@ -6449,10 +6449,10 @@ class MemoryStore:
         `inferred`: why DMbot inferred it (#2959 item 5), "" for a stated one, so the "Why?" never
         reads an inference as the DM's own text. Nothing else about the upload is stored.
 
-        `kind` (#3742): `UPLOAD_OWN_WRITING` for the DM's own lore or backstory (the 📜 read,
-        confirmed as own writing), else `UPLOAD_UNKNOWN`. It has no default, so a caller that reads
-        any other material (a shared adventure) must say so: the graph-improvement poster posts a
-        lore quote only from the DM's own writing."""
+        `kind` (#3742): the kind the upload's read decided (#5519: `UPLOAD_OWN_WRITING` only for an
+        upload by one of the campaign's DMs at that moment), else `UPLOAD_UNKNOWN`. It has no
+        default, so a caller that reads any other material (a shared adventure) must say so: the
+        graph-improvement poster posts a lore quote only from the DM's own writing."""
         if kind not in UPLOAD_KINDS:
             raise ValueError(f"unknown upload kind {kind!r}")
         label = clean_text(label)[:120]

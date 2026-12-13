@@ -732,6 +732,7 @@ class BackgroundOffer(_Menu):
                     started=clicked,
                     progress=on_step,
                     choice=knows,
+                    # (who pressed: the offer goes only to the DM who uploaded, checked as a DM)
                     uploader_id=interaction.user.id,
                 )
             stored, queued, cut = done.stored, done.queued, done.cut
@@ -1280,7 +1281,7 @@ async def _read_background(
     # A name read from a picture that the text didn't plainly resolve (#4003): stored on its own,
     # after the text's names, with its note; never added by itself, and never in an "Add all".
     held_ids = await _store_held(
-        memory, campaign, pictures, known, found, stored, upload.label, read.stats.dropped, kind
+        memory, campaign, pictures, known, found, stored, upload.label, read.stats.dropped
     )
     if owner_of is not None:
         await _owners_learn(memory, campaign, found, made_ids, world_names, owner_of)
@@ -1612,7 +1613,6 @@ async def _store_held(
     stored: dict[str, list[str]],
     label: str,
     dropped: Counter[str] | None = None,
-    upload_kind: str = UPLOAD_UNKNOWN,
 ) -> set[str]:
     """Store the held picture names (#4003) as names to check, each with its own note, and add their
     ids to `stored` (the summary counts them). One the campaign or this reading already has is left
@@ -1643,9 +1643,8 @@ async def _store_held(
     if not held:
         return set()
     made: dict[str, str] = {}
-    more = await store(
-        memory, campaign, held, source=label, notes=notes, made=made, upload_kind=upload_kind
-    )
+    # (no upload kind: a picture's name has no quote, so its note is the picture's, never upload)
+    more = await store(memory, campaign, held, source=label, notes=notes, made=made)
     for kind, ids in more.items():
         stored.setdefault(kind, []).extend(ids)
     return set(made.values())

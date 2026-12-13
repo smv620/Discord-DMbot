@@ -13,6 +13,8 @@ from __future__ import annotations
 # never assumes. Rows already waiting were all read from a DM's upload and are kept as they would
 # have been (`own_writing`, the ruling on #5519: stored rows are not changed); a row written from
 # now on without a kind is `unknown`, the safe side, since the poster only ever quotes own writing.
+# (A waiting place parent DMbot assumed, which may come from a session's lines, gets the same label;
+# it is harmless: an assumed row records no source, and a text that states it sets its own kind.)
 SQL = r"""
     ALTER TABLE backstory_links
         ADD COLUMN upload_kind TEXT NOT NULL DEFAULT 'own_writing'

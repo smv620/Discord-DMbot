@@ -473,6 +473,14 @@ class WhenKept(NamesTest):
         # #5519: decided at the read (the DM pressed it), carried by the waiting row
         await self.read()
         self.assertEqual({w.upload_kind for w in await self.waiting()}, {"own_writing"})
+        async with self.db.guild(GUILD) as conn:  # (and the names' notes, the same read's kind)
+            cur = await conn.execute(
+                "SELECT DISTINCT description_upload_kind FROM memory_entities"
+                " WHERE campaign_id = %s AND description_from = 'upload'",
+                (self.campaign.id,),
+            )
+            notes = {str(r["description_upload_kind"]) for r in await cur.fetchall()}
+        self.assertEqual(notes, {"own_writing"})
         self.assertEqual(await self.kept_kinds(), {"own_writing"})
 
     async def test_a_read_of_unknown_kind_is_kept_as_unknown(self) -> None:

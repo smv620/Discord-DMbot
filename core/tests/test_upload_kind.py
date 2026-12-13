@@ -15,7 +15,7 @@ from dmbot.memory.models import UPLOAD_OWN_WRITING, UPLOAD_UNKNOWN
 from dmbot.ui import name_background as ui_bg
 from tests.test_memory_store import GUILD_A, ConfirmedMemoryTest
 
-DM, PLAYER, LEFT = 111, 222, 333
+DM, PLAYER, LEFT = 4_100_001, 4_100_002, 4_100_003  # (invented ids)
 
 
 def campaign(*dms: int) -> Any:
