@@ -106,8 +106,12 @@ class TheNumberCheck(unittest.TestCase):
         self.assertEqual(
             time_tools.unsupported_numbers("In a fortnight.", "q", trace, ""), ["a fortnight"]
         )
+        fort = [trace_of("between", '{"days": 14}')]
+        self.assertEqual(time_tools.unsupported_numbers("In a fortnight.", "q", fort, ""), [])
+        self.assertEqual(time_tools.unsupported_numbers("In 2 weeks.", "q", fort, ""), [])
         week = [trace_of("between", '{"days": 7}')]
         self.assertEqual(time_tools.unsupported_numbers("In a week.", "q", week, ""), [])
+        self.assertEqual(time_tools.unsupported_numbers("In 1 week.", "q", week, ""), [])
 
 
 @dataclass
