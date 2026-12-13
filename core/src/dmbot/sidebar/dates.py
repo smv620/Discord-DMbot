@@ -7,12 +7,14 @@ Names, counts and order only: never the text of a setting. Pure: no Discord, no 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from dmbot.timebot import calendar as cal
 from dmbot.timebot import calendar_setting
 from dmbot.timebot import layout as lay
 from dmbot.timebot.calendar import Calendar
 from dmbot.timebot.clock import MINUTES_PER_DAY, day_of
+from dmbot.timebot.split import Group
 
 # Words that make a question about dates or the calendar. The calendar's own month and festival
 # names count too (see `_names_in`), so "when is Midsummer?" needs no cue word.
@@ -105,21 +107,24 @@ def _cal_words(calendar: Calendar, day_number: int) -> str:
     return calendar.words((day_number - 1) * MINUTES_PER_DAY)
 
 
-def summary(calendar: Calendar, minute: int | None) -> str:
+def summary(calendar: Calendar, minute: int | None, group: str = "") -> str:
     """The short CALENDAR summary every prompt carries (#5465, second amendment): the calendar's
     name, today, the year's length and how many months or seasons and festival days it has. A
     campaign on Days gets one line; with no `minute` (no clock, or a split party) no today. It
     changes only when the day does, so it sits in the system text where caching keeps it cheap."""
     found = _layout(calendar)
+    # A split party's table is told only the asker's own group's day, by that group's name, so it
+    # never reads as the whole party's (#5469 5b).
+    who = f"{group} is on" if group else "Today is"
     if found is None:
-        today = f" Today is Day {day_of(minute)}." if minute is not None else ""
+        today = f" {who} Day {day_of(minute)}." if minute is not None else ""
         return f"CALENDAR (DMbot's own): this campaign counts days: Day 1, Day 2, and so on.{today}"
     layout, _ = found
     festivals = sum(1 for p in layout.parts if p.kind == lay.FESTIVAL)
     months = len(layout.parts) - festivals
     head = f"CALENDAR (DMbot's own): {layout.name} calendar."
     if minute is not None:
-        head += f" Today is {calendar.words(minute)}."
+        head += f" {who} {calendar.words(minute)}."
     days = sum(p.days for p in layout.parts)
     return (
         f"{head}\n{days} days in a year: {months} months or seasons and {festivals} festival "
@@ -155,3 +160,19 @@ For a day-count calendar, say it counts days. For "explain the calendar" give on
 many months and festival days, the leap rule, today) and end with "The 📅 Show calendar button \
 under the clock shows all of it." Never say what a month or festival means. At the table you \
 may give the date and the calendar's layout, never the exact time of day."""
+
+
+def own_group_day(
+    calendar: Calendar, groups: Sequence[Group], position: int | None, *, players_see: bool
+) -> tuple[Calendar, int, str] | None:
+    """A split party's table question (#5469 5b): the asker's own group's day, by that group's
+    current name, as (calendar, the minute its day starts, name). Only where the players are
+    already shown that group's line (`players_see`: the table's chat exists), only for the one
+    group the asker is known to be in, and only the day: the minute is moved back to the day's
+    start, so no hour is ever told. Anything else is None ("That's one for your DM")."""
+    if not players_see or position is None:
+        return None
+    group = next((g for g in groups if g.position == position), None)
+    if group is None:
+        return None
+    return calendar, (day_of(group.clock.minute) - 1) * MINUTES_PER_DAY, group.name

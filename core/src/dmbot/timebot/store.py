@@ -28,7 +28,7 @@ from dmbot.db import Conn, Database
 from dmbot.timebot import calendar as calendar_mod
 from dmbot.timebot import clock as game
 from dmbot.timebot import marks as marks_mod
-from dmbot.timebot import split
+from dmbot.timebot import split, stamp
 from dmbot.timebot.calendar import Calendar, DayOne
 from dmbot.timebot.clock import Clock
 from dmbot.timebot.layout import Layout
@@ -601,6 +601,15 @@ class ClockStore:
                 (guild_id, campaign_id, members),
             )
             return [(str(r["id"]), str(r["name"])) for r in await cur.fetchall()]
+
+    async def group_of_user(self, guild_id: int, campaign_id: str, user_id: int) -> int | None:
+        """The split-party group this person's player character is in now (its position), or None
+        when that cannot be told: not placed, characters in two groups, no character (the DM).
+        Never a guess (`stamp.group_of_speakers`)."""
+        async with self._db.guild(guild_id) as conn:
+            return await stamp.group_of_speakers(
+                conn, guild_id, campaign_id, [user_id], int(self._now())
+            )
 
     async def members(self, guild_id: int, campaign_id: str) -> dict[str, int]:
         """The player characters placed in a group right now (character entry id -> group)."""
