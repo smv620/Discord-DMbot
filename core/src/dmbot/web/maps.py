@@ -148,7 +148,12 @@ async def queue_scale(db: Database, session: Session, ref: str, map_id: str, bod
     ends, distance, unit = body.get("ends"), body.get("distance"), body.get("unit")
     if not isinstance(ends, list) or len(ends) != 4 or unit not in ("feet", "miles"):
         raise RecapError("bad_action")
-    if isinstance(distance, bool) or not isinstance(distance, (int, float)):
+    # Range first: float() of a huge JSON integer would overflow into a 500.
+    if (
+        isinstance(distance, bool)
+        or not isinstance(distance, (int, float))
+        or not 0 < distance < 1e6
+    ):
         raise RecapError("bad_action")
     typed = f"{round(float(distance), 2):.2f}".rstrip("0").rstrip(".")
     if not _DISTANCE.fullmatch(typed) or float(typed) <= 0:

@@ -375,6 +375,7 @@ class TheWorkbench(MapsDoor):
             {"ends": [0, 0, 1, 1], "distance": True, "unit": "feet"},
             {"ends": [0, 0, 1, 1], "distance": 0, "unit": "feet"},
             {"ends": [0, 0, 1, 1], "distance": 5, "unit": "yards"},
+            {"ends": [0, 0, 1, 1], "distance": 10**400, "unit": "feet"},
             {"ends": [0, 0, 1, "1"], "distance": 5, "unit": "feet"},
         ]  # fmt: skip
         for body in bad_scales:
