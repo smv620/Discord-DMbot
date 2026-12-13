@@ -26,6 +26,11 @@ function joined(parts: [string, boolean][]) {
 
 /** "At the table: subject relationship object (details)." */
 function nowLine(h: ContinuityHit) {
+  // The door's words match Discord's card; rebuild from h.now only when it sends none.
+  const words = h.nowWords?.trim();
+  if (words) {
+    return <>At the table: {words}.</>;
+  }
   const { subject, relationship, object, details } = h.now;
   return (
     <>

@@ -2572,6 +2572,8 @@ export interface ContinuityHit {
   earlier: { subject: string; relationship: string; object: string; details: string } | null;
   /** The words the story used earlier, for a clash (DMbot's own sentence); null when there are none. */
   earlierWords?: string | null;
+  /** What was said at the table, in the card's words (for example "Kesh carries Heartseeker (in the cellar)"); plain text. Absent or empty: the page builds it from `now`. */
+  nowWords?: string | null;
   ended: "dead" | "destroyed" | null;
   earlierSession: number | null;
   quote: string | null;
