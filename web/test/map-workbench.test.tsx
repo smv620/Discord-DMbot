@@ -84,4 +84,28 @@ describe("Set the scale", () => {
     fireEvent.click(screen.getByRole("button", { name: w.save }));
     await waitFor(() => expect(screen.getByText(w.noSize)).toBeTruthy());
   });
+
+  it("sets the two points from taps on the picture, then stops taking taps until they are cleared", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: w.button }));
+    const box = document.querySelector("img")!.parentElement!;
+    box.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.click(box, { clientX: 20, clientY: 50 });
+    await screen.findByText(w.pointTwo);
+    fireEvent.click(box, { clientX: 120, clientY: 50 });
+    await screen.findByText(w.ready);
+    fireEvent.click(box, { clientX: 0, clientY: 0 });
+    expect((screen.getByLabelText(w.across(1)) as HTMLInputElement).value).toBe("10.0");
+    expect((screen.getByLabelText(w.across(2)) as HTMLInputElement).value).toBe("60.0");
+    fireEvent.click(screen.getByRole("button", { name: w.again }));
+    await screen.findByText(w.pointOne);
+  });
+
+  it("asks for both points before it saves", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: w.button }));
+    fill(w.distance, "5");
+    fireEvent.click(screen.getByRole("button", { name: w.save }));
+    await screen.findByText(w.needPoints);
+  });
 });
