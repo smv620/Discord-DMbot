@@ -2528,6 +2528,11 @@ export interface WorldPlaceNote {
   /** "lore" or "session"; `fromSession` is when that session was, in seconds, or null. */
   from: string;
   fromSession: number | null;
+  /** The map this line was read from, its title and that map's latest read as a change number (#4698; core 0679): null when the line
+   * did not come from a map or its read can no longer be taken back; absent from an API older than that. */
+  mapId?: string | null;
+  mapTitle?: string | null;
+  layersBatch?: string | null;
 }
 /** One of DMbot's guesses of a language a character speaks. */
 export interface WorldLanguageNote {
