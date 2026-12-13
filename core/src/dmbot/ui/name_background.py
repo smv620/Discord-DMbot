@@ -4720,10 +4720,8 @@ class ConnectionOffer(_Menu):
             when = f"in {_md(c.upload)}" if c.upload else ""
             visit = place_words.visit_question(_md(c.subject), _md(c.object), "", when)
             if c.when_said:  # the text's own words for when (#5398, 2.6's "words only")
-                said = f" Said {when}." if when else ""
-                visit = (
-                    f"🗺️ **{_md(c.subject)}** was in **{_md(c.object)}** "
-                    f"**{_md(c.when_said)}**?{said}"
+                visit = place_words.said_visit_question(
+                    _md(c.subject), _md(c.object), _md(c.when_said), when
                 )
         proposal = visit or f"**{_md(c.subject)}** {how} **{_md(c.object)}**"
         if self._pair_old(c):
