@@ -1,10 +1,12 @@
 """A stage line while the DM's date tools work (#5478, the waiting rule in CLAUDE.md).
 
 A tool answer can take up to 12 seconds, so the DM is told once, in their own chat, that DMbot is
-still working and on what: "Checking the calendar…". The service that owns the chat sets who
-speaks (`speaking`) while it asks the engine; the engine says the stage the moment the first tool
-is called. A context variable carries it so the engine's signature, and every stand-in for it,
-stays as it was. Counts and stages only, never a word of the question or the tools' input.
+still working and on what: "Checking the calendar…". A wait of any kind is told "still working"
+after a few seconds, with the time (the waiting rule in CLAUDE.md). The service that owns the chat
+sets who speaks (`speaking`) while it asks the engine; the engine says the stage the moment the
+first tool is called. A context variable carries it so the engine's signature, and every
+stand-in for it, stays as it was. Counts and stages only, never a word of the question or the
+tools' input.
 Nothing here can stop an answer: a failed or slow line is dropped."""
 
 from __future__ import annotations
@@ -45,6 +47,10 @@ async def speaking(speaker: Speaker | None) -> AsyncIterator[None]:
     answer follows its stage line and never goes out before it. The line does not re-check consent
     (it carries no word of the question); a line that takes over `SAY_TIMEOUT_S` is given up on."""
     line = None if speaker is None else _Line(speaker)
+    if line is not None:
+        # The clock starts with the wait, so a plain answer with no tool stage is told "still
+        # working" too (#5486 item 3), not only one that reached a stage line.
+        line.ticker = asyncio.get_running_loop().create_task(_still(line))
     token = _current.set(line)
     try:
         yield
@@ -66,8 +72,6 @@ def say(text: str) -> None:
         return
 
     _send(line, text)
-    if line.ticker is None:  # the first stage line starts the clock for the "still" line
-        line.ticker = asyncio.get_running_loop().create_task(_still(line))
 
 
 def _send(line: _Line, text: str) -> None:
