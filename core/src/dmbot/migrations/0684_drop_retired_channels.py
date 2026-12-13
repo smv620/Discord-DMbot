@@ -1,4 +1,4 @@
-"""0681_drop_retired_channels
+"""0684_drop_retired_channels
 
 Drops what the retired game-time, rules and NPC channels left behind (#2892). Nothing reads or
 writes any of it since #2877 (and the sweep that deleted the old channels, `retired_channels`,
