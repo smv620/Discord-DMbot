@@ -59,11 +59,12 @@ RULES_QUESTIONS = [
     "who is the innkeeper",
 ]
 
-# Wanted later (#5469 tool replaces the cue): pinned as they are today, so a change shows up here.
+# Known gaps (#5469: the tool replaces the cue, so flip these when it lands). Pinned as they are
+# today, so a change shows up here.
 NOT_YET = [
-    ("how long ago did we meet Mira?", False),
-    ("is the deadline before the full moon?", False),
-    ("when does winter end?", False),
+    ("how long ago did we meet Mira?", False),  # a past-time question, no cue word
+    ("is the deadline before the full moon?", False),  # "full moon" is not a calendar name
+    ("when does winter end?", False),  # "winter" is a season, not a Harptos name
 ]
 
 CUSTOM_DATE_QUESTIONS = ["what comes after Soot", "is the market open on Bee", "when is Ember"]
@@ -95,4 +96,5 @@ class ACustomCalendarsOwnNames(unittest.TestCase):
         for question in CUSTOM_DATE_QUESTIONS:
             with self.subTest(question):
                 self.assertIs(dates.asks_about_dates(question, CUSTOM), True)
-        self.assertIs(dates.asks_about_dates("can I cast Shield as a reaction?", CUSTOM), False)
+        with self.subTest("can I cast Shield as a reaction? (custom)"):
+            self.assertIs(dates.asks_about_dates("can I cast Shield as a reaction?", CUSTOM), False)
