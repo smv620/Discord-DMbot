@@ -29,7 +29,7 @@ from dmbot.web.sessions import Session
 from dmbot.web.who_knows import who_text
 
 log = logging.getLogger(__name__)
-DESCRIBED_ASKED = 200  # most ids asked at once: the door takes no more
+DESCRIBED_ASKED = 200  # most ids asked at once; the door (0681) takes ids[1:200], keep equal
 PAGE_SIZE = 50  # the page's usual size (it was Discord's 20 until the compact list, 2026-10-27)
 PAGE_SIZES = (20, 50, 200, 500)  # what the page's "Names per page" offers; nothing else is asked
 KINDS_MAX = 40  # most kinds ticked at once (there are fewer than this)
