@@ -47,6 +47,7 @@ from dmbot.web import (
     admin_api,
     adventure,
     all_names,
+    calendar_card,
     calendar_setting,
     campaign_backup,
     campaign_delete,
@@ -2443,6 +2444,17 @@ def create_app(
         session, _token = signed
         try:
             return await calendar_setting.read(db, session, ref)
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/calendar/card")
+    async def me_campaign_calendar_card(ref: str, signed: Signed) -> dict[str, Any]:
+        """The 📅 Calendar card (#5464): `{lines: [words]}`, worded by core. A DM or a player of
+        the campaign (404 otherwise); read only."""
+        session, _token = signed
+        try:
+            return await calendar_card.read(db, session, ref)
         except RecapError as err:
             status, detail = relationship_refusals.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None
