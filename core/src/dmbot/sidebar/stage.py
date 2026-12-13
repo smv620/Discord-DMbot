@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 log = logging.getLogger(__name__)
 
 CALENDAR = "📅 Checking the calendar…"
+STILL_AFTER_S = 6.0  # (the wait has gone on this long: say so, once, with the time)
 SAY_TIMEOUT_S = 3.0  # (a line that has not gone out by then is not worth waiting for)
 
 Speaker = Callable[[str], Awaitable[object]]
@@ -31,6 +32,7 @@ class _Line:
 
     speaker: Speaker
     tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    ticker: asyncio.Task[None] | None = None
 
 
 _current: ContextVar[_Line | None] = ContextVar("sidebar_stage_line", default=None)
@@ -48,6 +50,8 @@ async def speaking(speaker: Speaker | None) -> AsyncIterator[None]:
         yield
     finally:
         _current.reset(token)
+        if line is not None and line.ticker is not None:
+            line.ticker.cancel()  # (the answer is here: no "still checking" after it)
         if line is not None and line.tasks:
             # (`wait`, not `gather`: if this is cancelled, the lines are left alone)
             await asyncio.wait(set(line.tasks))
@@ -61,6 +65,12 @@ def say(text: str) -> None:
     if line is None:
         return
 
+    _send(line, text)
+    if line.ticker is None:  # the first stage line starts the clock for the "still" line
+        line.ticker = asyncio.get_running_loop().create_task(_still(line))
+
+
+def _send(line: _Line, text: str) -> None:
     async def send() -> None:
         try:
             await asyncio.wait_for(line.speaker(text), SAY_TIMEOUT_S)
@@ -70,3 +80,10 @@ def say(text: str) -> None:
     task = asyncio.get_running_loop().create_task(send())
     line.tasks.add(task)
     task.add_done_callback(line.tasks.discard)
+
+
+async def _still(line: _Line) -> None:
+    """After `STILL_AFTER_S` of the same stage, once: how long it has run (the waiting rule:
+    it shows DMbot is still working, with the time). Stage and seconds only."""
+    await asyncio.sleep(STILL_AFTER_S)
+    _send(line, f"⏳ Still working on it… ({STILL_AFTER_S:.0f} seconds so far)")
