@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import ANY, AsyncMock
 
 from dmbot.ai import AIError
-from dmbot.sidebar import service
+from dmbot.sidebar import service, stage
 from dmbot.sidebar.ask import ASK_PER_MINUTE, AskLimiter
 from dmbot.sidebar.service import Recent, SidebarService
 from dmbot.transcript.models import (
@@ -238,6 +238,42 @@ class PrivateMessages(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(question_line.text, "find if you need line of sight for Fireball")
         self.assertEqual((answer_line.user_id, answer_line.sidebar), (DM, SIDEBAR_ANSWER))
         self.assertEqual(answer_line.heard, FakeAnswer().text)
+
+    async def test_a_tool_wait_shows_its_stage_before_the_answer(self) -> None:
+        """#5478: the DM's own wait says what DMbot is doing, once, and the answer follows it."""
+        answerer = self.answerer
+
+        async def staged(campaign: Any, question: str, **_: Any) -> FakeAnswer:
+            stage.say(stage.CALENDAR)
+            return FakeAnswer()
+
+        answerer.answer = staged  # type: ignore[method-assign]
+        message = dm_message(content="how long until Midsummer?")
+        await self.sidebar.on_dm_message(message)
+        self.assertEqual(sent(message), [stage.CALENDAR, FakeAnswer().text])
+
+    async def test_a_stage_line_that_fails_never_stops_the_answer(self) -> None:
+        async def staged(campaign: Any, question: str, **_: Any) -> FakeAnswer:
+            stage.say(stage.CALENDAR)
+            return FakeAnswer()
+
+        self.answerer.answer = staged  # type: ignore[method-assign]
+        message = dm_message(content="how long until Midsummer?")
+        message.channel.send = AsyncMock(side_effect=[RuntimeError("down"), None])
+        await self.sidebar.on_dm_message(message)  # (no error reaches the caller)
+        self.assertEqual(message.channel.send.await_count, 2)  # (the line failed, the answer came)
+
+    async def test_a_table_question_never_gets_a_stage_line(self) -> None:
+        said: list[str] = []
+
+        async def speaker(text: str) -> None:
+            said.append(text)
+
+        async with stage.speaking(None):  # (what the service sets for a public question)
+            stage.say(stage.CALENDAR)
+        async with stage.speaking(speaker):
+            pass
+        self.assertEqual(said, [])
 
     async def test_a_paused_dms_typed_question_is_answered_but_nothing_is_stored(self) -> None:
         """Off the record (#2466): a question to DMbot is a deliberate act and is answered, but no

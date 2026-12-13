@@ -312,6 +312,27 @@ class TheEngine(unittest.TestCase):
         ask(ai, events=events, q="when is the Garret deadline?")
         self.assertEqual(asked, [1])  # (two calls about events: one read)
 
+    def test_the_stage_line_is_said_once_at_the_first_tool_call_and_never_for_no_tool(self) -> None:
+        from dmbot.sidebar import stage
+
+        lines: list[str] = []
+
+        async def speaker(text: str) -> None:
+            lines.append(text)
+
+        async def go(calls: list[ToolCall]) -> None:
+            async with stage.speaking(speaker):
+                ai = ToolAI(calls, [reply("212 days.", "the game clock", "confident")])
+                await engine(ai, on=True).answer(
+                    campaign(), "how long until Midsummer?", asker_id=7, scene="", table=False
+                )
+
+        run(go([BETWEEN, BETWEEN]))
+        self.assertEqual(lines, [stage.CALENDAR])
+        lines.clear()
+        run(go([]))
+        self.assertEqual(lines, [])
+
     def test_one_malformed_match_loses_only_its_own_source(self) -> None:
         from dmbot.sidebar.answer import _sources_of
 

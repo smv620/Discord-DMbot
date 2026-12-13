@@ -36,7 +36,7 @@ from dmbot.mentions import NO_PINGS
 from dmbot.recaps import feedback as recap_feedback
 from dmbot.rules import house_voice
 from dmbot.rules.wins import RuleRef
-from dmbot.sidebar import guide_phrase, looked, memo, rule_clash, table_links
+from dmbot.sidebar import guide_phrase, looked, memo, rule_clash, stage, table_links
 from dmbot.sidebar.ask import AskLimiter, Request, request_in, voiced_by_npc
 from dmbot.transcript.models import (
     SIDEBAR_ANSWER,
@@ -754,11 +754,16 @@ class SidebarService:
             now,
             lambda u: self.host.sidebar_has_consent(guild_id, u),
         )
+        # The DM's own wait shows its stage (#5478); a table question's never does. (The private
+        # second pass for a table question the DM must answer shows none yet: a follow-up.)
         try:
-            answer = await asyncio.wait_for(
-                answerer.answer(campaign, question, asker_id=user_id, scene=scene, table=public),
-                ANSWER_TIMEOUT_S,
-            )
+            async with stage.speaking(None if public else reply):
+                answer = await asyncio.wait_for(
+                    answerer.answer(
+                        campaign, question, asker_id=user_id, scene=scene, table=public
+                    ),
+                    ANSWER_TIMEOUT_S,
+                )
         except AIError as exc:  # plain words from the engine: show them, keep nothing
             await reply(self._framed(table, user_id, question, str(exc), public))
             return
