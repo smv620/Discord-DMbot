@@ -83,12 +83,31 @@ class TheNumberCheck(unittest.TestCase):
         self.assertEqual(time_tools.unsupported_numbers("Day 40.", "is it day 40?", [], ""), [])
         self.assertEqual(time_tools.unsupported_numbers("Day 1.", "date?", [], "Today is 1."), [])
 
-    def test_a_number_nobody_gave_is_named(self) -> None:
+    def test_a_date_or_count_nobody_gave_is_named(self) -> None:
         trace = [trace_of("between", '{"days": 212}')]
         self.assertEqual(
             time_tools.unsupported_numbers("In 200 days, 1493 DR.", "how long?", trace, ""),
             ["200", "1493"],
         )
+
+    def test_rules_numbers_are_left_alone(self) -> None:
+        for text in (
+            "Fireball does 8d6 fire damage, DC 15 Dexterity save, 20-foot radius, 150 feet.",
+            "A 3rd level spell slot; take 2 actions and 10 minutes.",
+        ):
+            self.assertEqual(time_tools.unsupported_numbers(text, "how?", [], ""), [], text)
+
+    def test_a_count_in_words_is_checked_too(self) -> None:
+        trace = [trace_of("between", '{"days": 12}')]
+        self.assertEqual(time_tools.unsupported_numbers("In twelve days.", "q", trace, ""), [])
+        self.assertEqual(
+            time_tools.unsupported_numbers("In nine days.", "q", trace, ""), ["nine days"]
+        )
+        self.assertEqual(
+            time_tools.unsupported_numbers("In a fortnight.", "q", trace, ""), ["a fortnight"]
+        )
+        week = [trace_of("between", '{"days": 7}')]
+        self.assertEqual(time_tools.unsupported_numbers("In a week.", "q", week, ""), [])
 
 
 @dataclass
@@ -182,6 +201,13 @@ class TheEngine(unittest.TestCase):
         ask(ai)
         self.assertIn("200", ai.prompts[0])
         self.assertIn("212", ai.prompts[0])
+
+    def test_a_rules_answer_passes_untouched_with_the_setting_on(self) -> None:
+        text = "Fireball: 8d6 fire damage, DC 15 Dexterity save, 150 feet."
+        ai = ToolAI([], [reply(text, "SRD 5.2", "confident")])
+        got = ask(ai, q="how does fireball work?")
+        self.assertIn("8d6", got.text)
+        self.assertIn("DC 15", got.text)
 
     def test_the_setting_off_never_offers_tools(self) -> None:
         ai = ToolAI([], [])

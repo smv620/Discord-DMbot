@@ -81,18 +81,77 @@ def runner_for(game: GameTime) -> ToolRunner:
 
 
 _NUMBER = re.compile(r"\d+")
+_UNITS = r"(?:day|week|tenday|fortnight|month|season|year)s?"
+# What counts as a date or a count of time (the Expert's note, #5469): a number with a time unit,
+# "Day N", an ordinal day ("3rd of Mirtul", but not "3rd level"), or a year with its era. Every
+# other number (dice, a DC, feet) is a rules number and stays with the sidebar's other checks.
+_CHECKED = (
+    re.compile(rf"\b(\d+)[\s-]*{_UNITS}\b", re.I),
+    re.compile(r"\bday\s+(\d+)\b", re.I),
+    re.compile(r"\b(\d+)(?:st|nd|rd|th)\b(?![\s-]*level)", re.I),
+    re.compile(r"\b(\d+)\s*DR\b"),
+)
+_WORDS = {
+    w: i
+    for i, w in enumerate(
+        [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+            "twenty",
+        ]
+    )
+}
+_WORDS.update({"thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "a": 1, "an": 1})
+_WORD_COUNT = re.compile(rf"\b({'|'.join(_WORDS)})[\s-]+({_UNITS})\b", re.I)
+_A_FORTNIGHT = re.compile(r"\b(?:a|one)\s+fortnight\b", re.I)
+
+
+def _given(question: str, trace: Sequence[ToolTrace], summary: str) -> set[str]:
+    given = set(_NUMBER.findall(question + " " + summary))
+    for item in trace:
+        given.update(_NUMBER.findall(item.result.text))
+    return given
 
 
 def unsupported_numbers(
     answer: str, question: str, trace: Sequence[ToolTrace], summary: str
 ) -> list[str]:
-    """The numbers in the answer that no tool result, the summary or the question holds: a date
-    or a count the model made up or summed itself. Digits only (a number in words is not checked).
-    Empty when every number is accounted for."""
-    given = {n for n in _NUMBER.findall(question + " " + summary)}
-    for item in trace:
-        given.update(_NUMBER.findall(item.result.text))
-    return sorted({n for n in _NUMBER.findall(answer) if n not in given}, key=int)
+    """The dates and counts of time in the answer that no tool result, the summary or the
+    question holds: a sum the model made itself. Only a number that is part of a date or stands
+    with a time unit is checked (digits or a small word like "twelve days"; "a week" may be
+    given as 7 days). Empty when every one is accounted for."""
+    given = _given(question, trace, summary)
+    wrong: set[str] = set()
+    for pattern in _CHECKED:
+        wrong.update(n for n in pattern.findall(answer) if n not in given)
+    for word, unit in _WORD_COUNT.findall(answer):
+        count = _WORDS[word.lower()]
+        options = {str(count)}
+        if unit.lower().startswith("week"):
+            options.add(str(count * 7))
+        if not options & given:
+            wrong.add(f"{word} {unit}")
+    if _A_FORTNIGHT.search(answer) and not {"14", "2"} & given:
+        wrong.add("a fortnight")
+    return sorted(wrong, key=lambda n: (not n.isdigit(), int(n) if n.isdigit() else 0, n))
 
 
 def results_text(trace: Sequence[ToolTrace]) -> str:
