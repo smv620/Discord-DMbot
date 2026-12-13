@@ -451,6 +451,20 @@ class TheVisits(unittest.TestCase):
         no_order = self.order_game(None).between(self.A, self.B)
         self.assertEqual(no_order["sure"], "not_known")
 
+    def test_a_ref_to_an_undated_visit_orders_like_its_words(self) -> None:
+        game = self.order_game(lambda x, y: 1)
+        refs = []
+        for what in (self.A, self.B):
+            (match,) = game.when(what)["matches"]
+            self.assertNotIn("date", match)
+            refs.append({"kind": "ref", "text": match["ref"]})
+        self.assertEqual(len({r["text"] for r in refs}), 2)
+        by_ref = game.between(refs[0], refs[1])
+        self.assertEqual(by_ref, game.between(self.A, self.B))
+        self.assertEqual((by_ref["sure"], by_ref["first"]), ("order_only", "b"))
+        mixed = game.between(refs[0], self.B)
+        self.assertEqual(mixed, by_ref)
+
     def test_a_later_that_raises_is_not_known(self) -> None:
         def broken(x: Any, y: Any) -> int:
             raise ValueError("bad record")

@@ -181,6 +181,9 @@ class GameTime:
     # Which of two events with no day came later: 1 the first, -1 the second, 0 or None nothing
     # says (`visit_times.later`). Only used by `between`, for "after, how long isn't known".
     later: Callable[[Any, Any], int | None] | None = None
+    # `when` also hands a ref to an event with no day (when it can be ordered), so a ref stands for
+    # the same thing as the words did: the answer never depends on the route the model took.
+    undated_refs: dict[str, Event] = field(default_factory=dict)
 
     # -- the three calls ---------------------------------------------------------------------
 
@@ -206,9 +209,10 @@ class GameTime:
         number += plus_days
         if not 1 <= number <= lay.MAX_DAY_NUMBER:
             return _miss(NOT_KNOWN)
-        if len(self.refs) >= MAX_REFS:  # (a runaway loop of calls gets no more names)
+        # (a runaway loop of calls gets no more names)
+        if len(self.refs) + len(self.undated_refs) >= MAX_REFS:
             return _miss(NOTHING)
-        ref = f"t{len(self.refs) + 1}"
+        ref = f"t{len(self.refs) + len(self.undated_refs) + 1}"
         self.refs[ref] = (number, source)
         return {
             "found": True,
@@ -372,13 +376,18 @@ class GameTime:
             entry: dict[str, Any] = {"label": event.label, "about": event.about}
             number = None if event.day is None else event.day + plus_days
             if number is not None and 1 <= number <= lay.MAX_DAY_NUMBER:
-                if len(self.refs) >= MAX_REFS:
+                if len(self.refs) + len(self.undated_refs) >= MAX_REFS:
                     continue
-                ref = f"t{len(self.refs) + 1}"
+                ref = f"t{len(self.refs) + len(self.undated_refs) + 1}"
                 self.refs[ref] = (number, event.source)
                 entry.update({"ref": ref, "date": self._words(number)})
-            elif event.words:
-                entry["words"] = event.words  # (the story's own words: no day to count from)
+            elif event.words or event.order is not None:
+                if event.words:
+                    entry["words"] = event.words  # (the story's own words: no day to count from)
+                if event.order is not None and len(self.refs) + len(self.undated_refs) < MAX_REFS:
+                    ref = f"t{len(self.refs) + len(self.undated_refs) + 1}"
+                    self.undated_refs[ref] = event
+                    entry["ref"] = ref
             else:
                 continue
             entry["source"] = event.source
@@ -411,6 +420,8 @@ class GameTime:
 
     def _undated(self, what: Mapping[str, Any]) -> Event | None:
         """The one event a side names when it has no day (and has what `later` needs), else None."""
+        if isinstance(what, Mapping) and what.get("kind") == "ref":
+            return self.undated_refs.get(str(what.get("text")))
         if not isinstance(what, Mapping) or what.get("kind") != "event":
             return None
         text = what.get("text")
