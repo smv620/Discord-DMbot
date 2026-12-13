@@ -159,6 +159,8 @@ def edges_from(
             else None
         )
         how = str(row.get("knows_how") or "") if row["predicate"] == "knows" else None
+        # an old sighting a later one took the place of reads "was in" (#4585, door since 0680)
+        ended = bool(row.get("ended", False))
         pairs.setdefault((a, b), []).append(
             {
                 "id": row["id"],
@@ -176,6 +178,7 @@ def edges_from(
                     # "has met" / "has heard of" leads a knows line (#3882), feeling kept
                     knows_how=how,
                     route_state=state,
+                    ended=ended,
                 ),
                 "rawWords": str(row["detail"]) if own else None,
                 "standing": dm_word,
@@ -194,6 +197,7 @@ def edges_from(
                     knows_how=how,
                     both_ways=both_ways,
                     route_state=state,
+                    ended=ended,
                 ),
                 # "are rivals" for a line that reads both ways, said of the two names together
                 # (#4154): the page writes "Cerric ↔ Wit · are rivals" and never works words out.
@@ -214,6 +218,7 @@ def edges_from(
                     str(row["detail"] or ""),
                     directional,
                     subject_kind,
+                    ended=ended,
                 ),
                 "secret": bool(row["secret"]),  # (the real flag; masked on the way out)
                 "revealed": bool(row.get("revealed", True)),  # (the party believes it; masked too)

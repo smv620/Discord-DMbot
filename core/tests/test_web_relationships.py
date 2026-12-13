@@ -246,6 +246,22 @@ class TheShape(Web):
         expected = "a-b" if edge["a"] == self.rook else "b-a"
         self.assertEqual(link["direction"], expected)
 
+    async def test_an_old_sighting_a_dm_sees_reads_was_in_from_both_sides(self) -> None:
+        """#4585 (migration 0680): the door says the sighting has ended, so a DM reads where Rook
+        was, and the place reads "is where Rook was once"; a link that goes on is unchanged."""
+        got = await self.graph(center=self.keep, hops=1)
+        edge = next(e for e in got["edges"] if {e["a"], e["b"]} == {self.rook, self.keep})
+        link = edge["links"][0]
+        self.assertEqual(link["words"], "was last seen in")  # (it goes on)
+        await self.sql(
+            "UPDATE memory_relations SET to_session_at = 5 WHERE id = %s", link["id"]
+        )  # a later sighting took its place
+        got = await self.graph(center=self.keep, hops=1)
+        edge = next(e for e in got["edges"] if {e["a"], e["b"]} == {self.rook, self.keep})
+        (ended,) = [x for x in edge["links"] if x["id"] == link["id"]]
+        self.assertEqual(ended["words"], "was in")
+        self.assertNotIn("last seen", ended["words"] + ended["backAfter"])
+
     async def test_only_confirmed_connections_between_confirmed_names_are_drawn(self) -> None:
         stranger = await self.add("Stranger", "npc")
         await self.link("knows", self.mira, stranger, "kept")
