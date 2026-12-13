@@ -2921,6 +2921,15 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         throw failure;
       }
     },
+    // The 📅 Calendar card (#5464): core's lines for a made-up Harptos month; `.web-none` is not in the campaign, `.card-down` fails.
+    async calendarCard(ref) {
+      calls.push(`calendarCard:${ref}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) === "none") throw new ApiError("not-found");
+      if (/\.card-down$/.test(ref)) throw new ApiError("unavailable");
+      return ["Harptos calendar, year 1492 DR", "Today is Flamerule 14th, 1492 DR ◀ today", "Hammer: 30 days", "Midwinter: 1 day", "Alturiak: 30 days"];
+    },
     async clockMarks(ref) {
       calls.push(`clockMarks:${ref}`);
       await reachable();
