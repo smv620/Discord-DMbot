@@ -137,6 +137,38 @@ class ToolAI:
         return Reply(self.plain.pop(0), cut=False)
 
 
+TRY_AGAIN = "I couldn't answer that. Try again, or type it here."
+
+
+@dataclass
+class PlainOnly:
+    """A client without tool use: it has `complete` and nothing else."""
+
+    plain: list[str]
+    model: str = "fake-fast-model"
+    prompts: list[str] = field(default_factory=list)
+
+    async def complete(self, system: str, text: str, *, max_tokens: int = 8000) -> Reply:
+        self.prompts.append(text)
+        return Reply(self.plain.pop(0), cut=False)
+
+
+@dataclass
+class FailingTools:
+    """A client with tool use whose tool call fails."""
+
+    error: AIError = field(default_factory=lambda: AIError(TRY_AGAIN))
+    model: str = "fake-fast-model"
+
+    async def complete_with_tools(
+        self, system: str, text: str, *, tools: Sequence[Any], run: Any, max_tokens: int = 8000
+    ) -> ToolReply:
+        raise self.error
+
+    async def complete(self, system: str, text: str, *, max_tokens: int = 8000) -> Reply:
+        raise AssertionError("a failed tool call must not fall back to a plain answer")
+
+
 def engine(ai: Any, *, on: bool, events: Any = None) -> Sidebar:
     async def gate(c: Campaign, user: int) -> str | None:
         return None
@@ -280,6 +312,27 @@ class TheEngine(unittest.TestCase):
         ask(ai, events=events, q="when is the Garret deadline?")
         self.assertEqual(asked, [1])  # (two calls about events: one read)
 
+    def test_the_stage_line_is_said_once_at_the_first_tool_call_and_never_for_no_tool(self) -> None:
+        from dmbot.sidebar import stage
+
+        lines: list[str] = []
+
+        async def speaker(text: str) -> None:
+            lines.append(text)
+
+        async def go(calls: list[ToolCall]) -> None:
+            async with stage.speaking(speaker):
+                ai = ToolAI(calls, [reply("212 days.", "the game clock", "confident")])
+                await engine(ai, on=True).answer(
+                    campaign(), "how long until Midsummer?", asker_id=7, scene="", table=False
+                )
+
+        run(go([BETWEEN, BETWEEN]))
+        self.assertEqual(lines, [stage.CALENDAR])
+        lines.clear()
+        run(go([]))
+        self.assertEqual(lines, [])
+
     def test_one_malformed_match_loses_only_its_own_source(self) -> None:
         from dmbot.sidebar.answer import _sources_of
 
@@ -299,6 +352,30 @@ class TheEngine(unittest.TestCase):
         ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
         ask(ai, table=True, q="what's the date?")
         self.assertEqual(ai.offered, [])
+
+    def test_a_client_without_tool_use_answers_plainly(self) -> None:
+        ai = PlainOnly(["Hammer, the first day of the year."])
+        got = ask(ai, q="what's the date?")
+        self.assertEqual(got.tools, ())
+        self.assertIn("Hammer", got.text)
+        self.assertEqual(len(ai.prompts), 1)
+
+    def test_a_table_question_leaves_a_scripted_call_unused(self) -> None:
+        ai = ToolAI([BETWEEN], ["212 days."])
+        ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
+        got = ask(ai, table=True, q="what's the date?")
+        self.assertEqual(ai.offered, [])
+        self.assertEqual(got.tools, ())
+        self.assertEqual(ai.answers, ["212 days."])
+        self.assertIn("Hammer", got.text)
+        self.assertEqual(ai.plain, [])
+
+    def test_a_failed_tool_call_is_the_ai_error(self) -> None:
+        ai = FailingTools()
+        with self.assertRaises(AIError) as raised:
+            ask(ai)
+        self.assertIs(raised.exception, ai.error)
+        self.assertEqual(str(raised.exception), TRY_AGAIN)
 
 
 if __name__ == "__main__":
