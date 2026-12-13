@@ -31,9 +31,9 @@ SOURCE_MARK = "a mark you set"
 
 NOTHING = "nothing_by_that_name"  # the same reason for a true miss and for a hidden thing
 NOT_KNOWN = "time_not_known"
-MAX_MATCHES = 3  # (a `when` gives at most this many)
+MAX_REFS = 9  # (names one answer's calls may hand out)
 
-_DAY_N = re.compile(r"^\s*day\s+(\d{1,9})\s*$", re.IGNORECASE)
+_DAY_N = re.compile(r"^\s*day\s+(\d+)\s*$", re.IGNORECASE)
 KINDS = ("today", "date", "event")
 
 
@@ -87,7 +87,7 @@ class GameTime:
     `between` can name a thing again; they live for this one answer."""
 
     view: View
-    refs: dict[str, int] = field(default_factory=dict)
+    refs: dict[str, tuple[int, str]] = field(default_factory=dict)
 
     # -- the three calls ---------------------------------------------------------------------
 
@@ -111,10 +111,10 @@ class GameTime:
         number += plus_days
         if not 1 <= number <= lay.MAX_DAY_NUMBER:
             return _miss(NOT_KNOWN)
-        ref = f"t{len(self.refs) + 1}"
-        if len(self.refs) >= MAX_MATCHES * 3:  # (a runaway loop of calls gets no more names)
+        if len(self.refs) >= MAX_REFS:  # (a runaway loop of calls gets no more names)
             return _miss(NOTHING)
-        self.refs[ref] = number
+        ref = f"t{len(self.refs) + 1}"
+        self.refs[ref] = (number, source)
         return {
             "found": True,
             "matches": [
@@ -132,10 +132,14 @@ class GameTime:
         """Which of two moments comes first and how many days apart, already worded."""
         first, second = self._resolve(a), self._resolve(b)
         if first is None or second is None:
+            # The reason never depends on which side or how many sides missed: only a clock that
+            # is plainly absent on every missing side says "not known"; anything else is the one
+            # reason a hidden thing and a missing one share.
+            reasons = {self._why(w) for w, found in ((a, first), (b, second)) if found is None}
             return {
                 "known": False,
                 "sure": "not_known",
-                "reason": NOT_KNOWN if (first is None and second is None) else NOTHING,
+                "reason": NOT_KNOWN if reasons == {NOT_KNOWN} else NOTHING,
             }
         x, y = first[0], second[0]
         gap = abs(y - x)
@@ -168,7 +172,8 @@ class GameTime:
             today = self._today()
             return None if today is None else (today, "today", SOURCE_CLOCK)
         if kind == "ref" and text in self.refs:
-            return self.refs[text], text, SOURCE_CALENDAR
+            number, source = self.refs[text]
+            return number, text, source
         if kind == "date" and text:
             coming = what.get("coming", "next")
             return self._date(text, coming if coming in COMING else "next")
@@ -186,11 +191,16 @@ class GameTime:
             layout, start = found
             # "until" is next and "ago" is last, said by the model (intent, not arithmetic); a date
             # that is today is today either way, never a year away.
-            here = today or 1
-            number = layout.parse(text, start, today=here, direction=lay.LAST)
-            if number is None or number != here:
+            if today is None:
+                # No clock: a date that carries its own year reads the same whatever "today" is;
+                # a yearless one would be counted from a made-up day, so it is not known.
+                low = layout.parse(text, start, today=1, direction=lay.NEXT)
+                high = layout.parse(text, start, today=lay.MAX_DAY_NUMBER, direction=lay.NEXT)
+                return None if low is None or low != high else (low, text.strip(), SOURCE_CALENDAR)
+            number = layout.parse(text, start, today=today, direction=lay.LAST)
+            if number is None or number != today:
                 direction = lay.LAST if coming == "last" else lay.NEXT
-                number = layout.parse(text, start, today=here, direction=direction)
+                number = layout.parse(text, start, today=today, direction=direction)
             if number is not None:
                 return number, text.strip(), SOURCE_CALENDAR
         return self._by_mark(text, today)

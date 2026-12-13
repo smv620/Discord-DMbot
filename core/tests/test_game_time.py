@@ -198,3 +198,86 @@ class Scope(unittest.TestCase):
         )
         got = tool(1, calendar=custom).between({"kind": "today"}, {"kind": "date", "text": "Ember"})
         self.assertEqual(got["days"], 3)
+
+
+def summer_mark(day: int = 5) -> Mark:
+    named = mark_phrases.find_mark("today is the 10th day of summer")
+    assert named is not None
+    return Mark(day, named)
+
+
+class TheMarks(unittest.TestCase):
+    def test_a_time_of_the_marked_summer_is_a_real_day_with_its_source(self) -> None:
+        got = tool(5, marks=(summer_mark(5),)).when(
+            {"kind": "date", "text": "the 12th day of summer"}
+        )
+        (match,) = got["matches"]
+        self.assertEqual(match["date"], HARPTOS.words(6 * MINUTES_PER_DAY))  # (Day 7)
+        self.assertEqual(match["source"], gt.SOURCE_MARK)
+
+    def test_a_ref_keeps_its_source(self) -> None:
+        t = tool(5, marks=(summer_mark(5),))
+        t.when({"kind": "date", "text": "the 12th day of summer"})
+        got = t.between({"kind": "ref", "text": "t1"}, {"kind": "today"})
+        self.assertEqual(got["source"], sorted({gt.SOURCE_MARK, gt.SOURCE_CLOCK}))
+
+    def test_nothing_before_day_one_and_no_mark_means_no_answer(self) -> None:
+        early = tool(5, marks=(summer_mark(5),)).when(
+            {"kind": "date", "text": "the 2nd day of summer"}
+        )
+        self.assertFalse(early["found"])  # (that is before Day 1)
+        none = tool(5).when({"kind": "date", "text": "the 12th day of summer"})
+        self.assertEqual(none, {"found": False, "reason": gt.NOTHING})
+
+    def test_a_mark_far_from_today_is_not_trusted(self) -> None:
+        far = tool(400, marks=(summer_mark(5),)).when(
+            {"kind": "date", "text": "the 12th day of summer"}
+        )
+        self.assertFalse(far["found"])
+
+    def test_the_second_mark_is_tried_when_the_first_does_not_fit(self) -> None:
+        moon = mark_phrases.find_mark("tonight is the full moon")
+        assert moon is not None
+        got = tool(5, marks=(Mark(5, moon), summer_mark(5))).when(
+            {"kind": "date", "text": "the 12th day of summer"}
+        )
+        self.assertTrue(got["found"])
+
+
+class TheEdges(unittest.TestCase):
+    def test_a_yearless_date_with_no_clock_is_not_known_but_a_dated_one_is(self) -> None:
+        self.assertFalse(tool(None).when({"kind": "date", "text": "Midsummer"})["found"])
+        self.assertFalse(tool(None).when({"kind": "date", "text": "Hammer 1st"})["found"])
+        dated = tool(None).when({"kind": "date", "text": "Midsummer, 1493 DR"})
+        self.assertTrue(dated["found"])
+        self.assertTrue(tool(None).when({"kind": "date", "text": "Day 40"})["found"])
+
+    def test_between_gives_one_reason_whichever_side_missed(self) -> None:
+        clockless = tool(None)
+        a = clockless.between({"kind": "today"}, {"kind": "date", "text": "Day 4"})
+        b = clockless.between({"kind": "date", "text": "Day 4"}, {"kind": "today"})
+        self.assertEqual(a, b)
+        self.assertEqual(a["reason"], gt.NOT_KNOWN)
+        mixed = tool(None).between({"kind": "today"}, {"kind": "event", "text": "x"})
+        self.assertEqual(mixed["reason"], gt.NOTHING)
+
+    def test_refs_are_capped_and_a_miss_uses_none(self) -> None:
+        t = tool(1)
+        t.when({"kind": "date", "text": "Nobody"})  # (a miss takes no name)
+        for _ in range(gt.MAX_REFS):
+            self.assertTrue(t.when({"kind": "today"})["found"])
+        self.assertEqual(t.when({"kind": "today"}), {"found": False, "reason": gt.NOTHING})
+
+    def test_huge_or_odd_inputs_are_misses_never_errors(self) -> None:
+        t = tool(1)
+        self.assertEqual(t.when({"kind": "today"}, plus_days=10**30)["reason"], gt.NOT_KNOWN)
+        self.assertFalse(t.when({"kind": "today"}, plus_days=True)["found"])
+        self.assertFalse(t.when({"kind": "date", "text": "Day 1000000000"})["found"])
+        self.assertEqual(t.when({"kind": "date", "text": "Day 1000000000"})["reason"], gt.NOT_KNOWN)
+        for odd in ("today", None, ["x"]):
+            self.assertFalse(t.when(odd)["found"])  # type: ignore[arg-type]
+        self.assertTrue(t.when({"kind": "date", "text": "Midsummer", "coming": ["x"]})["found"])
+
+    def test_the_calendar_without_a_clock_has_no_today(self) -> None:
+        lines = tool(None).calendar()["lines"]
+        self.assertFalse(any(x.startswith("Today") for x in lines))
