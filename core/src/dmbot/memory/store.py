@@ -88,6 +88,7 @@ from dmbot.memory import thread_guesses as guesses_mod
 from dmbot.memory import thread_progress as tp_mod
 from dmbot.memory import threads as threads_mod
 from dmbot.memory import unnamed as unnamed_mod
+from dmbot.memory import visit_times as visit_times_mod
 from dmbot.memory import visit_when as visit_when_mod
 from dmbot.memory import worked_out as worked_out_mod
 from dmbot.memory._changes import (
@@ -136,7 +137,7 @@ from dmbot.memory.lookalikes import Name as LookAlikeName
 from dmbot.memory.lookalikes import family_of
 from dmbot.memory.lookalikes import find as find_look_alikes
 from dmbot.memory.lookalikes import pair as not_same_pair
-from dmbot.memory.lookup import LookupData
+from dmbot.memory.lookup import CampaignLookup, LookupData
 from dmbot.memory.lore_knowledge import SECTION_MAX
 from dmbot.memory.models import (
     AFFECTED,
@@ -9867,6 +9868,21 @@ class MemoryStore:
                 return None  # (nothing kept from the players: the common case, one read)
             lines = await _first_lines(scope, visits)
             return whereabouts.kept_newer(visits, str(mover["type"]), lines.get)
+
+    async def dm_visit_times(
+        self, guild_id: int, campaign_id: str, lookup: CampaignLookup
+    ) -> list[visit_times_mod.VisitTime]:
+        """For the DM's date tools only (#5469 slice 4b): every confirmed visit of this campaign
+        with its time, by `visit_times.build` (secret ones included: never for a table question).
+        `lookup` is this campaign's DM lookup, for the names and kinds (a player's is refused).
+        One snapshot read."""
+        async with self._read(guild_id, campaign_id, snapshot=True) as scope:
+            rows = await scope.select(
+                RELATIONS, " AND predicate = %s AND status = %s", [whereabouts.LOCATED, CONFIRMED]
+            )
+            visits = [_relation(r) for r in rows]
+            lines = await _first_lines(scope, visits) if visits else {}
+        return visit_times_mod.build(visits, lines, lookup)
 
     async def own_learned_times(
         self, guild_id: int, campaign_id: str, user_id: int, relation_ids: Sequence[str]
