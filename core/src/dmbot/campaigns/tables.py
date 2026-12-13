@@ -275,6 +275,7 @@ NOT_IN_BACKUP: dict[str, str] = {
     "picture_actions": _WAIT,
     "speaker_removals": _QUEUE,
     "web_rule_actions": _WAIT,
+    "web_house_rule_actions": _WAIT,
     "web_recap_style_actions": _WAIT,
     "web_report_requests": _WAIT,
     "lore_uploads": _WAIT,
