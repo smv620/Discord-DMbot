@@ -91,6 +91,21 @@ class KnownGaps(unittest.TestCase):
                 self.assertIs(dates.asks_about_dates(question, HARPTOS), expected)
 
 
+# Each cue word on its own, so a one-word edit to `_CUES` shows up here (#5475 review, ruling 1).
+CUE_WORD_QUESTIONS = [
+    "is there a holiday soon?",
+    "what was yesterday like?",
+    "does a leap happen this time?",
+    "which season is next?",
+    "what weekday is it?",
+    "how long is a tenday?",
+    "how many days has the fair run?",
+    "how long until the fair?",
+    "which day is the fair?",
+    "What is the date?",
+]
+
+
 class ACustomCalendarsOwnNames(unittest.TestCase):
     def test_a_custom_calendars_own_names(self) -> None:
         for question in CUSTOM_DATE_QUESTIONS:
@@ -98,3 +113,13 @@ class ACustomCalendarsOwnNames(unittest.TestCase):
                 self.assertIs(dates.asks_about_dates(question, CUSTOM), True)
         with self.subTest("can I cast Shield as a reaction? (custom)"):
             self.assertIs(dates.asks_about_dates("can I cast Shield as a reaction?", CUSTOM), False)
+        # The Harptos names are not this calendar's names (ruling 2).
+        with self.subTest("what comes after Hammer (custom)"):
+            self.assertIs(dates.asks_about_dates("what comes after Hammer", CUSTOM), False)
+
+
+class EachCueWordIsPinned(unittest.TestCase):
+    def test_each_cue_word_is_pinned(self) -> None:
+        for question in CUE_WORD_QUESTIONS:
+            with self.subTest(question):
+                self.assertIs(dates.asks_about_dates(question, HARPTOS), True)
