@@ -51,6 +51,12 @@ class TheNumberCheck(unittest.TestCase):
             self.assertEqual(time_tools.unsupported_numbers("In 12 days.", "q", twelve, ""), [])
         with self.subTest("In twelve days. (tool gave 12)"):
             self.assertEqual(time_tools.unsupported_numbers("In twelve days.", "q", twelve, ""), [])
+        with self.subTest("It is Day 47. (tool gave 47)"):
+            day = [trace_of("calendar", '{"day": 47}')]
+            self.assertEqual(time_tools.unsupported_numbers("It is Day 47.", "q", day, ""), [])
+        with self.subTest("In 1493 DR. (tool gave 1493)"):
+            year = [trace_of("calendar", '{"year": 1493}')]
+            self.assertEqual(time_tools.unsupported_numbers("In 1493 DR.", "q", year, ""), [])
         with self.subTest("In a week. (tool gave 7)"):
             self.assertEqual(time_tools.unsupported_numbers("In a week.", "q", seven, ""), [])
         # Pinned as the check gives it today: "1 week" is not converted to 7 days for a digit
