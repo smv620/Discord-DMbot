@@ -547,11 +547,13 @@ class Sidebar:
         refusal = await self._gate(campaign, asker_id)
         if refusal is not None:
             return Answer(refusal, in_game=False, refused=True, parts=(refusal,))
+        # The longer budget is for a question that may use the tools: never a table question.
+        budget = TOOL_BUDGET_S if self._time_tools and not table else TOTAL_BUDGET_S
         try:
-            async with asyncio.timeout(TOOL_BUDGET_S if self._time_tools else TOTAL_BUDGET_S):
+            async with asyncio.timeout(budget):
                 return await self._answer(campaign, question, scene, started, table, asker_id)
         except TimeoutError as exc:
-            log.warning("The sidebar took over %d seconds in all", TOTAL_BUDGET_S)
+            log.warning("The sidebar took over %d seconds in all", budget)
             raise AIError(TOO_SLOW) from exc
 
     async def _answer(
@@ -717,24 +719,20 @@ class Sidebar:
             )
         # A source the entry or the house rule doesn't support is a failed check too, and the
         # careful tier is asked before the source is cut (#1017).
-        problems += self._uncited(fields, ctx, text)  # a label it was not given (#1370)
+        citation_problems = self._uncited(fields, ctx, text)  # a label it was not given (#1370)
+        problems += citation_problems
+        source_problems: list[str] = []
         quick_problems = list(problems)  # (what the same-model retry has always fixed)
         if self._careful() is not None:  # (without the careful tier, today's checks stand)
-            problems += self._unsupported_source(fields, text, ctx)
+            source_problems = self._unsupported_source(fields, text, ctx)
+            problems += source_problems
         # One more try, telling the model what to fix. On the careful tier when there is time
         # (the quick answer stands if the try is slow, fails or runs out of money); else, as
         # before, on the same model unless the table has waited long enough.
-        if trace:
-            # A tool round used the time the brevity retry would need: it is skipped. What is
-            # checked instead is every number in the answer: one that no tool, the summary or the
-            # question gave is a sum the model made itself (calendars.md, section 8), so it gets
-            # one more try with the results in front of it, and then no answer at all.
-            problems = []
-            wrong = time_tools.unsupported_numbers(text, question, trace, brief or "")
-            if wrong:
-                text, reply = await self._number_retry(
-                    ctx.prompt, system, question, trace, brief or "", wrong, started
-                )
+        if tooled:
+            # The brevity retry is dropped (a tool round used its time); the citation and source
+            # checks stay, as they guard against an invented source.
+            problems = [p for p in problems if p in citation_problems or p in source_problems]
         if problems:
             retry = await self._second_try(
                 ctx.prompt,
@@ -743,7 +741,7 @@ class Sidebar:
                 started,
                 first_started,
                 same_model=bool(quick_problems),
-                system=system,
+                system=system.replace(time_tools.TOOL_RULES, ""),
             )
             if retry is not None:
                 again = parse(retry.text)
@@ -759,6 +757,23 @@ class Sidebar:
                         brevity.strip_padding(_NOTE_ANYWHERE.sub("", again.answer).strip()),
                         retry,
                     )
+        if tooled:
+            # Every number in the answer must come from a tool, the summary, the calendar lines or
+            # the question: one that doesn't is a sum the model made itself (calendars.md, section
+            # 8), so it gets one more try with the results in front of it, then no answer at all.
+            # Checked even when no tool was called (the usual way for a small model to go wrong).
+            known = (brief or "") + (about or "")
+            wrong = time_tools.unsupported_numbers(text, question, trace, known)
+            if wrong:
+                text, reply = await self._number_retry(
+                    ctx.prompt,
+                    system.replace(time_tools.TOOL_RULES, ""),
+                    question,
+                    trace,
+                    known,
+                    wrong,
+                    started,
+                )
         if ctx.recall is not None:
             if [p for p in self._uncited(fields, ctx) if p.startswith("CITED")]:
                 # Still citing what it was not given: the answer is not known to come from what
@@ -807,7 +822,7 @@ class Sidebar:
                 prompt_version=PROMPT_VERSION
                 + ("+recall" if ctx.labels else "")
                 + ("+homebrew" if ctx.homebrew else "")
-                + ("+tools" if trace else ""),
+                + ("+tools" if tooled else ""),
                 sources=ctx.sources,
                 parts=(text,),
                 looked_at=looked.of(ctx, index),

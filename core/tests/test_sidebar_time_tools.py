@@ -170,6 +170,19 @@ class TheEngine(unittest.TestCase):
         ai.plain = [reply("In 212 days.", "your calendar", "confident")]
         self.assertIn("212", ask(ai).text)
 
+    def test_an_invented_number_is_refused_even_when_no_tool_was_called(self) -> None:
+        ai = ToolAI([], [reply("In 47 days.", "your calendar", "confident")])
+        ai.plain = [reply("Still 47 days.", "your calendar", "confident")]
+        with self.assertRaises(AIError):
+            ask(ai)
+
+    def test_the_retry_does_not_offer_the_tool_rule(self) -> None:
+        ai = ToolAI([BETWEEN], [reply("In 200 days.", "your calendar", "confident")])
+        ai.plain = [reply("In 212 days.", "your calendar", "confident")]
+        ask(ai)
+        self.assertIn("200", ai.prompts[0])
+        self.assertIn("212", ai.prompts[0])
+
     def test_the_setting_off_never_offers_tools(self) -> None:
         ai = ToolAI([], [])
         ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
