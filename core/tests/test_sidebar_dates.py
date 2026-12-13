@@ -50,7 +50,7 @@ class TheSum(unittest.TestCase):
         found = dates.days_until("how long until Midsummer?", HARPTOS, 0)
         self.assertIsNotNone(found)
         assert found is not None
-        self.assertTrue(found.startswith("Midsummer is 212 days away"), found)
+        self.assertTrue(found.startswith("Midsummer is in 212 days"), found)
 
     def test_a_month_counts_to_its_first_day_and_a_passed_one_to_next_year(self) -> None:
         later = 40 * MINUTES_PER_DAY  # (day 41, Alturiak 9th or so)
@@ -58,10 +58,27 @@ class TheSum(unittest.TestCase):
         assert found is not None
         self.assertIn("1494 DR", found)
 
+    def test_an_extra_day_four_years_off_is_found(self) -> None:
+        found = dates.days_until(
+            "how long until Shieldmeet?", HARPTOS, 0
+        )  # (1493: not a leap year)
+        assert found is not None
+        self.assertIn("1496 DR", found)
+
+    def test_the_first_name_asked_wins(self) -> None:
+        found = dates.days_until("how long until Midsummer or Greengrass", HARPTOS, 0)
+        assert found is not None
+        self.assertTrue(found.startswith("Midsummer"), found)
+
+    def test_tomorrow_and_a_clock_past_the_end(self) -> None:
+        found = dates.days_until("how long until Alturiak", HARPTOS, 30 * MINUTES_PER_DAY)
+        assert found is not None
+        self.assertTrue(found.startswith("Alturiak is tomorrow"), found)
+
     def test_today_and_unknown_names(self) -> None:
         found = dates.days_until("how long until Hammer", HARPTOS, 0)
         assert found is not None
-        self.assertTrue(found.startswith("Hammer is today"), found)
+        self.assertTrue(found.startswith("Hammer is today."), found)
         self.assertIsNone(dates.days_until("how long until Tuesday", HARPTOS, 0))
         self.assertIsNone(dates.days_until("how long until Hammer", HARPTOS, None))
 
@@ -82,7 +99,7 @@ class TheSection(unittest.TestCase):
     def test_the_sum_is_marked_for_the_model_to_use_as_it_is(self) -> None:
         text = dates.section("how long until Midsummer?", HARPTOS, 0)
         assert text is not None
-        self.assertIn("WORKED OUT BY DMBOT, use it as it is: Midsummer is 212 days away", text)
+        self.assertIn("WORKED OUT BY DMBOT, use it as it is: Midsummer is in 212 days", text)
 
 
 def engine(ai: Any, given: tuple[cal.Calendar, int | None] | None) -> Sidebar:
