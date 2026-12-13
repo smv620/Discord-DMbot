@@ -569,6 +569,7 @@ from dmbot.sidebar import rule_clash as sidebar_rule_clash
 from dmbot.sidebar.answer import PROMPT_VERSION as SIDEBAR_PROMPT_VERSION
 from dmbot.sidebar.answer import Sidebar
 from dmbot.sidebar.ask import asks_off_record, is_table_question, request_in, voiced_by_npc
+from dmbot.sidebar.dm_events import dm_events
 from dmbot.sidebar.people import lines as people_lines
 from dmbot.sidebar.service import SidebarService
 from dmbot.table import HintPeople, Table
@@ -581,7 +582,6 @@ from dmbot.timebot import combat_phrases, durations, import_time, mark_phrases, 
 from dmbot.timebot import phrases as clock_phrases
 from dmbot.timebot import suggest as time_suggest
 from dmbot.timebot.calendar import Calendar
-from dmbot.timebot.clock import day_of
 from dmbot.timebot.effects import EffectsSection, EffectStore
 from dmbot.timebot.game_time import Event
 from dmbot.timebot.store import ClockSection, ClockStore
@@ -4668,32 +4668,25 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             return stored.calendar, None if stored.split else stored.clock.minute
 
         async def events(campaign: Campaign) -> Sequence[Event]:
-            # The DM's date tools (#5469, slice 4): the last long rest and each dated time limit
-            # of a live thread, named by confirmed names only (never a limit's own words). Never
-            # asked for a table question. A visit comes in the next part.
-            found: list[Event] = []
-            if self.clocks is not None:
-                stored = await self.clocks.get(campaign.guild_id, campaign.id)
-                if stored is not None and stored.clock.last_long_rest > 0:
-                    found.append(
-                        Event(
-                            "The party's last long rest",
-                            "rest",
-                            day_of(stored.clock.last_long_rest),
-                            "the game clock",
-                        )
-                    )
-            if self.memory is not None:
-                try:
-                    async with asyncio.timeout(1.0):  # (optional: the rest above is kept)
-                        limits = await self.memory.dated_time_limits(campaign.guild_id, campaign.id)
-                except TimeoutError:
-                    limits = []
-                found += [
-                    Event(f"{name} time limit", "limit", day_of(due), "a time limit you set")
-                    for name, due in limits
-                ]
-            return found
+            # The DM's date tools (#5469): see `sidebar.dm_events`. Never for a table question.
+            async def rest() -> int | None:
+                stored = (
+                    await self.clocks.get(campaign.guild_id, campaign.id)
+                    if self.clocks is not None
+                    else None
+                )
+                return None if stored is None else stored.clock.last_long_rest
+
+            lookup = self.lookup
+
+            async def names(seconds: float) -> CampaignLookup | None:
+                if lookup is None:
+                    return None
+                return await lookup.get_within(campaign.guild_id, campaign.id, seconds)
+
+            return await dm_events(
+                campaign.guild_id, campaign.id, last_long_rest=rest, memory=self.memory, names=names
+            )
 
         recall_service = RecallService(self.memory) if self.memory is not None else None
 

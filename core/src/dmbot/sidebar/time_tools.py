@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 
 from dmbot.ai import Tool, ToolCall, ToolResult, ToolRunner, ToolTrace
+from dmbot.memory.visit_times import VisitTime
 from dmbot.sidebar import stage
 from dmbot.timebot.game_time import Event, GameTime
 
@@ -63,6 +64,24 @@ coming "none" when they do not apply. If a tool says it is not known, answer "No
 <what is missing>." with no apology and no guess. Give the date or count first, in one line, \
 with no lead-in. Cite SOURCE as the tool's source ("your calendar", "the game clock"), \
 CONFIDENCE confident."""
+
+
+SOURCE_VISIT = "a fact you confirmed"
+WORDS_MAX = 80  # (the one free text that reaches a tool result: one short line)
+
+
+def visit_event(v: VisitTime) -> Event:
+    """A confirmed visit as the tools' event. Its words are the story's own, so they are cut to
+    one short line; its label and names are confirmed ones (the DM's audience only)."""
+    return Event(
+        v.label,
+        "visit",
+        v.day,
+        SOURCE_VISIT,
+        words=" ".join(v.words.split())[:WORDS_MAX],
+        about=v.about,
+        names=v.names,
+    )
 
 
 def _asks_for_an_event(call: ToolCall) -> bool:
