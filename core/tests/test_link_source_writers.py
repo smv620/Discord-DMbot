@@ -1,7 +1,8 @@
-"""Who writes a kept connection's source (#3742): every writer is a read of the DM's own lore or
-backstory and says so, so the graph-improvement poster can trust `own_writing`. A new caller (a
-shared adventure's reader) must be added here on purpose, with the kind it really is. Pure: reads
-the source files only."""
+"""Who writes a kept connection's source (#3742): every writer keeps a connection the lore read
+queued, and passes the kind that read decided (`c.upload_kind`: own writing only for a DM's
+upload, #5519), never one of its own, so the graph-improvement poster can trust `own_writing`. A
+new caller (a shared adventure's reader) must be added here on purpose, with the kind it really
+is. Pure: reads the source files only."""
 
 from __future__ import annotations
 
@@ -13,14 +14,14 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "dmbot"
 # Each file that may record a link source, and the kind it must say (a new reader of other
 # material is added here with `UPLOAD_UNKNOWN`, on purpose).
 ALLOWED = {
-    "ui/name_background.py": "UPLOAD_OWN_WRITING",  # the 📜 read, confirmed as own writing
-    "memory/backstory_keep.py": "UPLOAD_OWN_WRITING",  # keeps a link the own-writing reads queued
+    "ui/name_background.py": "c.upload_kind",  # the 📜 card's keep: the waiting link's own kind
+    "memory/backstory_keep.py": "c.upload_kind",  # keeps a link with the kind its read decided
 }
 STORE = "memory/store.py"
 
 
 class TheWriters(unittest.TestCase):
-    def test_only_the_own_writing_reads_record_a_link_source_and_they_say_so(self) -> None:
+    def test_only_the_lore_reads_keeps_record_a_link_source_with_the_reads_kind(self) -> None:
         callers: dict[str, list[str]] = {}
         for path in SRC.rglob("*.py"):
             text = path.read_text(encoding="utf-8")
