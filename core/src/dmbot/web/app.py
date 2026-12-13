@@ -72,6 +72,7 @@ from dmbot.web import (
     handover_offer,
     heard_waiting,
     house_file,
+    house_rule_edit,
     import_clock,
     imports,
     join_choices,
@@ -1697,6 +1698,45 @@ def create_app(
         "empty": (422, "empty"),  # a blank must-have line (#3328)
         "too_many": (422, "too_many"),  # more than 40 must-have lines
     }
+
+    house_rule_edit_refusals = {
+        "not_allowed": (403, "not_allowed"),
+        "bad_action": (400, "bad_action"),
+        "bad_arg": (422, "bad_arg"),
+        "empty": (422, "empty"),
+        "too_long": (422, "too_long"),
+        "too_soon": (429, "too_soon"),
+    }
+
+    @app.post("/me/campaigns/{ref}/house-rules/actions", status_code=202)
+    async def me_house_rule_change(ref: str, signed: Signed, request: Request) -> dict[str, Any]:
+        """Queue one change to the campaign's own house rules for the bot (#3775): `{"action":
+        "add" | "edit" | "remove", "number", "version", "rule", "instead"}` (`number` and
+        `version` are the rule the page showed, for edit and remove). Answers `{"id": ...}`; poll
+        `GET .../house-rules/actions/{id}`. DM only (403). 404 while DMBOT_WEB_HOUSE_RULE_EDIT is
+        off."""
+        session, _token = signed
+        if not settings.house_rule_edit_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            body = await bounded_json(request, 16 * 1024)  # two 500-character boxes, all escaped
+            return await house_rule_edit.add(db, session, ref, body)
+        except RecapError as err:
+            status, detail = house_rule_edit_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.get("/me/campaigns/{ref}/house-rules/actions/{action_id}")
+    async def me_house_rule_action(ref: str, action_id: str, signed: Signed) -> dict[str, Any]:
+        """Where one queued house rule change stands: stage, times, the rule's number once it is
+        saved, then the clash numbers; never its words. DM only."""
+        session, _token = signed
+        if not settings.house_rule_edit_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return await house_rule_edit.action(db, session, ref, action_id)
+        except RecapError as err:
+            status, detail = house_rule_edit_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
 
     @app.get("/me/campaigns/{ref}/recap-style")
     async def me_recap_style(ref: str, signed: Signed) -> dict[str, Any]:

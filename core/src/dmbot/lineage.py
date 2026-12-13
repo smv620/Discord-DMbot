@@ -217,6 +217,7 @@ NOT_STAMPED: dict[str, str] = {
             "web_calendar_saves",
             "web_line_fixes",
             "web_peeks",
+            "web_house_rule_actions",
             "web_recap_style_actions",
             "web_report_requests",
             "web_rule_actions",

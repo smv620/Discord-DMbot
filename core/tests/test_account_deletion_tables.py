@@ -33,6 +33,7 @@ FORGET_ADVENTURE_READS = import_module("dmbot.migrations.0644_forget_adventure_r
 FORGET_ADVENTURE_GUIDES = import_module("dmbot.migrations.0646_forget_adventure_guides")
 FORGET_ADVENTURE_MATCHES = import_module("dmbot.migrations.0648_forget_adventure_matches")
 FORGET_CALENDAR_SAVES = import_module("dmbot.migrations.0655_forget_calendar_saves")
+FORGET_HOUSE_RULE_ACTIONS = import_module("dmbot.migrations.0677_web_house_rule_actions")
 DELETED: tuple[tuple[str, str], ...] = (
     FORGET_PERSON.DELETED
     + FORGET_REQUESTS.DELETED
@@ -46,6 +47,7 @@ DELETED: tuple[tuple[str, str], ...] = (
     + FORGET_ADVENTURE_GUIDES.DELETED
     + FORGET_ADVENTURE_MATCHES.DELETED
     + FORGET_CALENDAR_SAVES.DELETED
+    + FORGET_HOUSE_RULE_ACTIONS.DELETED
 )
 ZEROED: tuple[tuple[str, str], ...] = (
     FORGET_PERSON.ZEROED
@@ -87,6 +89,7 @@ EXPECTED_DELETED: frozenset[tuple[str, str]] = frozenset(
         ("web_calendar_saves", "user_id"),
         ("web_connection_reads", "user_id"),
         ("web_house_file_actions", "user_id"),
+        ("web_house_rule_actions", "user_id"),
         ("web_line_deletions", "user_id"),
         ("web_line_fixes", "user_id"),
         ("web_peeks", "user_id"),
@@ -251,6 +254,10 @@ ROWS: dict[str, str] = {
     "web_recap_style_actions": (
         "INSERT INTO web_recap_style_actions (guild_id, campaign_id, id, user_id, action,"
         " created_at, updated_at) VALUES (%(g)s, %(c)s, %(k)s, %(u)s, 'add_example', 1, 1)"
+    ),
+    "web_house_rule_actions": (
+        "INSERT INTO web_house_rule_actions (guild_id, campaign_id, id, user_id, action,"
+        " created_at, updated_at) VALUES (%(g)s, %(c)s, %(k)s, %(u)s, 'remove', 1, 1)"
     ),
     "web_house_file_actions": (
         "INSERT INTO web_house_file_actions (guild_id, campaign_id, id, user_id, action,"
