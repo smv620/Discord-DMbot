@@ -11,31 +11,34 @@ from typing import Any
 
 from dmbot.memory import visit_times as vt
 from dmbot.memory.lookup import LookupCache
+from dmbot.memory.models import CONFIRMED
 from dmbot.timebot.calendar import minute_of
-from tests.test_memory_store import GUILD_A, ConfirmedMemoryTest
+from tests.test_memory_store import DM, GUILD_A, ConfirmedMemoryTest
 from tests.test_visit_order import BRYN, MARA, S1, S2, TARGOS, day, named, said, seen, visit
 
-KINDS = {MARA: "character", BRYN: "place", TARGOS: "place"}
+
+def entry(name: str, kind: str, status: str = CONFIRMED) -> SimpleNamespace:
+    return SimpleNamespace(name=name, type=kind, status=status)
 
 
-def lookup(**others: tuple[str, ...]) -> Any:
-    """A stand-in for the campaign's lookup: the three entries, and any other names by entry."""
+def lookup(guarded: frozenset[str] = frozenset(), **others: tuple[str, ...]) -> Any:
+    """A stand-in for the campaign's DM lookup: the three entries, and any other names by entry (a
+    name starting with "?" is still proposed)."""
     entities = {
-        MARA: SimpleNamespace(name="Mara Vell"),
-        BRYN: SimpleNamespace(name="Bryn Shander"),
-        TARGOS: SimpleNamespace(name="Targos"),
+        MARA: entry("Mara Vell", "character"),
+        BRYN: entry("Bryn Shander", "place"),
+        TARGOS: entry("Targos", "place"),
     }
     names = [
-        SimpleNamespace(entity_id=eid, text=text, person=False)
+        SimpleNamespace(entity_id=eid, text=text.lstrip("?"), confirmed=not text.startswith("?"))
         for eid, texts in others.items()
         for text in texts
     ]
-    names.append(SimpleNamespace(entity_id=MARA, text="Mara's player", person=True))
-    return SimpleNamespace(entities=entities, names=names)
+    return SimpleNamespace(entities=entities, names=names, guarded=guarded)
 
 
 def one(r: Any, **others: tuple[str, ...]) -> vt.VisitTime:
-    (got,) = vt.build([r], KINDS, {}, lookup(**others))
+    (got,) = vt.build([r], {}, lookup(frozenset(), **others))
     return got
 
 
@@ -48,8 +51,8 @@ class TheDay(unittest.TestCase):
         )
 
     def test_worked_out_from_words_is_about(self) -> None:
-        r = visit("1", BRYN, S1, **{**said(10, "two days ago"), "when_from": "worked_out"})
-        self.assertEqual((one(r).day, one(r).about), (10, True))
+        got = one(visit("1", BRYN, S1, **{**said(10, "two days ago"), "when_from": "worked_out"}))
+        self.assertEqual((got.day, got.about), (10, True))
 
     def test_seen_is_the_minute_the_table_saw_it(self) -> None:
         got = one(visit("1", BRYN, S1, **seen(minute_of(7, 15))))
@@ -74,14 +77,27 @@ class TheDay(unittest.TestCase):
 
 
 class TheNames(unittest.TestCase):
-    def test_every_name_of_mover_and_place_but_never_a_players(self) -> None:
-        got = one(visit("1", BRYN, S1), **{MARA: ("Bel",), BRYN: ("Bryn",)})
+    def test_every_confirmed_name_of_mover_and_place(self) -> None:
+        got = one(visit("1", BRYN, S1), **{MARA: ("Bel", "?Mar"), BRYN: ("Bryn",)})
         self.assertEqual(got.names, {"mara vell", "bel", "bryn shander", "bryn"})
 
-    def test_not_a_visit_or_a_gone_entry_is_left_out(self) -> None:
+    def test_not_a_visit_a_gone_or_a_proposed_entry_is_left_out(self) -> None:
         home = dataclasses.replace(visit("1", BRYN, S1), detail="lives in")
         gone = dataclasses.replace(visit("2", BRYN, S1), object_id="e" * 32)
-        self.assertEqual(vt.build([home, gone], KINDS, {}, lookup()), [])
+        names = lookup()
+        names.entities[TARGOS] = entry("Targos", "place", "proposed")
+        self.assertEqual(vt.build([home, gone, visit("3", TARGOS, S1)], {}, names), [])
+
+    def test_a_hidden_visit_is_marked_and_two_alike_stay_two(self) -> None:
+        a = vt.build([visit("1", BRYN, S1, secret=True), visit("2", BRYN, S1)], {}, lookup())
+        self.assertEqual([v.hidden for v in a], [True, False])
+        self.assertEqual(
+            len(set(vt.build([visit("1", BRYN, S1), visit("2", BRYN, S2)], {}, lookup()))), 2
+        )
+
+    def test_a_players_lookup_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            vt.build([visit("1", BRYN, S1)], {}, lookup(guarded=frozenset({"Targos"})))
 
 
 class TheOrder(unittest.TestCase):
@@ -92,9 +108,9 @@ class TheOrder(unittest.TestCase):
 
     def test_lines_order_two_visits_of_one_session(self) -> None:
         a, b = visit("1", TARGOS, S1), visit("2", BRYN, S1)
-        x, y = vt.build([a, b], KINDS, {a.id: 4, b.id: 9}, lookup())
+        x, y = vt.build([a, b], {a.id: 4, b.id: 9}, lookup())
         self.assertEqual(vt.later(x, y), -1)
-        x, y = vt.build([a, b], KINDS, {}, lookup())
+        x, y = vt.build([a, b], {}, lookup())
         self.assertEqual(vt.later(x, y), 0)  # (nothing orders them: never a guess)
 
 
@@ -107,7 +123,8 @@ class FromTheStore(ConfirmedMemoryTest):
             GUILD_A, self.c, bryn, "Bryn", kind="nickname", source="dm", status="confirmed"
         )
         await self.relate(mara, "located_in", bryn, status="confirmed", detail="was last seen in",
-                          from_session_at=S1)  # fmt: skip
+                          from_session_at=S1, learned_game_time=minute_of(10, 12),
+                          when_words="on Day 2")  # fmt: skip
         await self.relate(mara, "located_in", targos, status="confirmed",
                           detail="was last seen in", from_session_at=S2, secret=True)  # fmt: skip
         await self.relate(targos, "located_in", bryn, status="confirmed", detail="is in")
@@ -119,8 +136,23 @@ class FromTheStore(ConfirmedMemoryTest):
         )
         (at_bryn,) = [v for v in got if v.place_id == bryn]
         self.assertIn("bryn", at_bryn.names)
+        self.assertEqual((at_bryn.day, at_bryn.about, at_bryn.hidden), (2, False, False))
         (at_targos,) = [v for v in got if v.place_id == targos]
+        self.assertTrue(at_targos.hidden)
         self.assertEqual(vt.later(at_targos, at_bryn), 1)
+
+    async def test_another_campaigns_visits_are_never_read(self) -> None:
+        other = (await self.campaigns.create(GUILD_A, "Other Table", DM)).id
+        mara = await self.add("Mara Vell", type="character", role="npc", campaign=other)
+        bryn = await self.add("Bryn Shander", type="place", campaign=other)
+        await self.memory.add_relation(
+            GUILD_A, other, mara, "located_in", bryn, source="dm", confidence=1.0,
+            status="confirmed", detail="was last seen in", from_session_at=S1,
+        )  # fmt: skip
+        mine = await LookupCache(self.memory).get(GUILD_A, self.c)
+        self.assertEqual(await self.memory.dm_visit_times(GUILD_A, self.c, mine), [])
+        theirs = await LookupCache(self.memory).get(GUILD_A, other)
+        self.assertEqual(len(await self.memory.dm_visit_times(GUILD_A, other, theirs)), 1)
 
     async def test_nothing_kept_is_an_empty_list(self) -> None:
         names = await LookupCache(self.memory).get(GUILD_A, self.c)

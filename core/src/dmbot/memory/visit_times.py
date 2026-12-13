@@ -1,9 +1,10 @@
 """When each confirmed visit of one campaign happened, for the DM's date tools (#5469 slice 4b,
-the Expert's design note): a label from DM-confirmed names, the game day when there is one known
-day, else the story's own words, and the names it may be asked by. The same time rule as the DM's
-card (`kept_newer_words.when_words`), so the sidebar never gives a visit a day the card doesn't.
-Reads only, and only for the DM's audience: a table question needs its own reader (no secret
-visit, no secret name, the asker's own learned day, #5412)."""
+the Expert's design note): a label from confirmed names, the game day when there is one known day,
+else the story's own words, and the names it may be asked by. The day is the DM's card's own rule
+(`kept_newer_words.when_words`), so the sidebar never gives a visit a day the card doesn't; the
+card's last fallback, "noted Day N" (when the table learned it), is left out on purpose: that is
+not when the visit happened. Reads only, and only for the DM's audience: a table question needs
+its own reader (no secret visit, no secret name, the asker's own learned day, #5412)."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from dataclasses import dataclass, field
 
 from dmbot.memory import whereabouts
 from dmbot.memory.lookup import CampaignLookup
-from dmbot.memory.models import Relation
+from dmbot.memory.models import CONFIRMED, Relation
 from dmbot.timebot.when_words import WORKED_OUT
 
 MINUTES_PER_DAY = whereabouts.MINUTES_PER_DAY
@@ -22,13 +23,15 @@ MINUTES_PER_DAY = whereabouts.MINUTES_PER_DAY
 class VisitTime:
     """One confirmed visit, as the date tools see it.
 
-    `label`: "Mara was in Bryn Shander", the entries' own names. `names`: every name and other
-    name of the mover and the place, lowercased (secret ones too: the DM's audience only), so a
-    question can name either by any of them. `day`: the 1-based game day, only when the visit
-    happened on one known day; never a guess. `about`: that day was worked out from words ("two
-    days ago"), not said, seen or set by the DM. `words`: the story's own words when there is no
-    day ("last winter"), else ""."""
+    `label`: "Mara was in Bryn Shander", the entries' own names. `names`: every confirmed name and
+    other name of the mover and the place, lowercased (secret ones too: the DM's audience only), so
+    a question can name either by any of them. `day`: the 1-based game day, only when the visit
+    happened on one known day; never a guess. `about`: that day was worked out ("two days ago", or a
+    season time placed by the DM's marks, #5423), not said, seen or set by the DM. `words`: the
+    story's own words when there is no day ("last winter"), else "". `hidden`: kept from the players
+    (secret, or not yet shown), for a caller that marks it."""
 
+    relation_id: str
     subject_id: str
     place_id: str
     label: str
@@ -36,14 +39,15 @@ class VisitTime:
     day: int | None
     about: bool
     words: str
-    # (for `later`; not compared: two visits are the same visit by their fields above)
+    hidden: bool
+    # (for `later` only; `relation_id` already tells two visits apart)
     relation: Relation = field(compare=False, repr=False)
     line: int | None = field(default=None, compare=False, repr=False)
 
 
-def day_of(r: Relation) -> int | None:
-    """The visit's game day when it happened on one known day (its span starts and ends on the same
-    day), else None: the card's own rule (`kept_newer_words.when_words`)."""
+def known_day(r: Relation) -> int | None:
+    """The visit's 1-based game day when it happened on one known day (its span starts and ends on
+    the same day), else None: the condition of `kept_newer_words.when_words`."""
     if r.when_earliest is None or r.when_latest is None:
         return None
     first, last = r.when_earliest // MINUTES_PER_DAY, r.when_latest // MINUTES_PER_DAY
@@ -51,30 +55,31 @@ def day_of(r: Relation) -> int | None:
 
 
 def build(
-    visits: Sequence[Relation],
-    kinds: Mapping[str, str],
-    lines: Mapping[str, int],
-    lookup: CampaignLookup,
+    visits: Sequence[Relation], lines: Mapping[str, int], lookup: CampaignLookup
 ) -> list[VisitTime]:
-    """The visits among `visits` (confirmed connections of one campaign; `kinds`: each entry's
-    kind), ready for the tools. A connection that is not a visit, or whose mover or place the
-    lookup no longer has, is left out."""
+    """The visits among `visits` (confirmed connections of one campaign), ready for the tools. A
+    connection that is not a visit, or whose mover or place isn't a confirmed entry in the lookup,
+    is left out. `lookup` must be the DM's: a player's (narrowed by `for_viewer`) is refused, since
+    the result still holds secret visits."""
+    if lookup.guarded:
+        raise ValueError("visit times are for the DM's lookup only")
     names: dict[str, set[str]] = {}
     for entry in lookup.names:
-        if not entry.person:  # (someone at the table, not a story name)
+        if entry.confirmed:  # (a proposed name never decides which visit a question means)
             names.setdefault(entry.entity_id, set()).add(entry.text.lower())
     out: list[VisitTime] = []
     for r in visits:
         mover, place = lookup.entities.get(r.subject_id), lookup.entities.get(r.object_id)
         if mover is None or place is None:
             continue
-        if not whereabouts.is_visit(
-            r.predicate, r.detail, kinds.get(r.subject_id, ""), kinds.get(r.object_id, "")
-        ):
+        if mover.status != CONFIRMED or place.status != CONFIRMED:
             continue
-        day = day_of(r)
+        if not whereabouts.is_visit(r.predicate, r.detail, mover.type, place.type):
+            continue
+        day = known_day(r)
         out.append(
             VisitTime(
+                relation_id=r.id,
                 subject_id=r.subject_id,
                 place_id=r.object_id,
                 label=f"{mover.name} was in {place.name}",
@@ -86,6 +91,7 @@ def build(
                 day=day,
                 about=day is not None and r.when_from == WORKED_OUT,
                 words="" if day is not None else r.when_words,
+                hidden=r.secret or r.unrevealed,
                 relation=r,
                 line=lines.get(r.id),
             )
@@ -97,5 +103,5 @@ def later(a: VisitTime, b: VisitTime) -> int | None:
     """Which of two visits happened later, by the one visit order (`whereabouts.visit_order`,
     fact_times.md 2.5): 1 if `a`, -1 if `b`, 0 when nothing orders them, None when one is a told
     visit nothing places. For `between`'s "after, how long isn't known"."""
-    lines = {a.relation.id: a.line, b.relation.id: b.line}
+    lines = {a.relation_id: a.line, b.relation_id: b.line}
     return whereabouts.visit_order(a.relation, b.relation, lines.get)

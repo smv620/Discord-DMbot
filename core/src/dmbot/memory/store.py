@@ -9874,21 +9874,15 @@ class MemoryStore:
     ) -> list[visit_times_mod.VisitTime]:
         """For the DM's date tools only (#5469 slice 4b): every confirmed visit of this campaign
         with its time, by `visit_times.build` (secret ones included: never for a table question).
-        `lookup` is this campaign's, for the names. One read."""
+        `lookup` is this campaign's DM lookup, for the names and kinds (a player's is refused).
+        One snapshot read."""
         async with self._read(guild_id, campaign_id, snapshot=True) as scope:
             rows = await scope.select(
                 RELATIONS, " AND predicate = %s AND status = %s", [whereabouts.LOCATED, CONFIRMED]
             )
             visits = [_relation(r) for r in rows]
-            if not visits:
-                return []
-            ids = sorted({v.subject_id for v in visits} | {v.object_id for v in visits})
-            kinds = {
-                str(e["id"]): str(e["type"])
-                for e in await scope.select(ENTITIES, " AND id = ANY(%s)", [ids])
-            }
-            lines = await _first_lines(scope, visits)
-        return visit_times_mod.build(visits, kinds, lines, lookup)
+            lines = await _first_lines(scope, visits) if visits else {}
+        return visit_times_mod.build(visits, lines, lookup)
 
     async def own_learned_times(
         self, guild_id: int, campaign_id: str, user_id: int, relation_ids: Sequence[str]
