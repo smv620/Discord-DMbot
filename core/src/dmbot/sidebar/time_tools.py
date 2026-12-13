@@ -56,8 +56,9 @@ TOOL_RULES = """
 16. You may call the tools calendar, when and between for any question about time: the date, \
 the calendar, how long until or ago, which comes first. Use their words and numbers exactly as \
 given; never work out a date or a count yourself. Always send every field: plus_days 0 and \
-coming "none" when they do not apply. If a tool says it is not known, say so in a few words. \
-Cite SOURCE as the tool's source ("your calendar", "the game clock"), CONFIDENCE confident."""
+coming "none" when they do not apply. If a tool says it is not known, answer "Not known: \
+<what is missing>." with no apology and no guess. Give the date or count first, in one line, \
+with no lead-in. Cite SOURCE as the tool's source ("your calendar", "the game clock"), CONFIDENCE confident."""
 
 
 def runner_for(game: GameTime) -> ToolRunner:
