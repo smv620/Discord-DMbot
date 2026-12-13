@@ -20,6 +20,27 @@ const scaleRefusals: Partial<Record<ApiErrorKind, string>> = {
   "still-waiting": bw.slow,
 };
 
+// What each refusal of a moved pin says (#5528); anything else is the general "nothing changed".
+const moveRefusals: Partial<Record<ApiErrorKind, string>> = {
+  "map-no-pin": bw.noPin,
+  "map-not-yet": bw.notYet,
+  gone: bw.gone,
+  "not-allowed": bw.notAllowed,
+  "still-waiting": bw.slowMove,
+};
+
+type PinRow = MapFeatures["features"][number];
+
+// Where a tap landed on the picture, as percents across and down to one decimal; null when the picture has no size yet.
+function spotOf(event: MouseEvent): [string, string] | null {
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  if (box.width === 0 || box.height === 0) return null;
+  return [
+    Math.min(100, Math.max(0, ((event.clientX - box.left) / box.width) * 100)).toFixed(1),
+    Math.min(100, Math.max(0, ((event.clientY - box.top) / box.height) * 100)).toFixed(1),
+  ];
+}
+
 // A typed percent as a fraction of the picture, or null when it is not a number from 0 to 100.
 function fraction(percent: string): number | null {
   const n = Number(percent);
@@ -44,6 +65,10 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
   const [unit, setUnit] = useState<"feet" | "miles">("miles");
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string; batch: number | null } | null>(null);
+  const [moving, setMoving] = useState<string | null>(null); // the pin whose "Move" panel is open (#5528)
+  const [moveSpot, setMoveSpot] = useState<[string, string]>(["", ""]); // where the DM puts it, as percents
+  const [moveBusy, setMoveBusy] = useState(false);
+  const [moveSaid, setMoveSaid] = useState<{ ok: boolean; text: string; batch: number | null } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -58,13 +83,18 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
   }, [api, campaignRef, map.id]);
 
   const workbench = MAP_WORKBENCH_LIVE && api.setMapScale !== undefined;
+  const movable = MAP_WORKBENCH_LIVE && api.moveMapPin !== undefined;
 
   function click(event: MouseEvent): void {
+    if (moving !== null) {
+      const hit = moveBusy ? null : spotOf(event);
+      if (hit) setMoveSpot(hit);
+      return;
+    }
     if (!setting || busy || next === null) return; // both points set: a stray tap moves nothing
-    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    if (box.width === 0 || box.height === 0) return;
-    const across = Math.min(100, Math.max(0, ((event.clientX - box.left) / box.width) * 100)).toFixed(1);
-    const down = Math.min(100, Math.max(0, ((event.clientY - box.top) / box.height) * 100)).toFixed(1);
+    const hit = spotOf(event);
+    if (!hit) return;
+    const [across, down] = hit;
     const at = next * 2;
     setSpots((was) => {
       const now: [string, string, string, string] = [...was];
@@ -98,6 +128,46 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
     }
   }
 
+  // Opens the Move panel for one pin; only one of "Set the scale" and "Move" is open at a time (#5528).
+  function openMove(id: string): void {
+    setSetting(false);
+    setMoving(id);
+    setMoveSpot(["", ""]);
+    setMoveSaid(null);
+  }
+
+  async function saveMove(pin: PinRow): Promise<void> {
+    const at = moveSpot.map(fraction);
+    if (at.some((e) => e === null) || !api.moveMapPin) return setMoveSaid({ ok: false, text: bw.needSpot, batch: null });
+    setMoveBusy(true);
+    setMoveSaid(null);
+    try {
+      const made = await api.moveMapPin(campaignRef, map.id, { pin: pin.id, at: [at[0]!, at[1]!] });
+      setMoveSaid({ ok: true, text: bw.moved(pin.label), batch: made.batch });
+      setMoving(null);
+      setMoveSpot(["", ""]);
+      refresh();
+    } catch (error) {
+      setMoveSaid({ ok: false, text: (error instanceof ApiError && moveRefusals[error.kind]) || bw.couldNot, batch: null });
+    } finally {
+      setMoveBusy(false);
+    }
+  }
+
+  async function undoMove(batch: number): Promise<void> {
+    if (!api.changeMaps) return;
+    setMoveBusy(true);
+    try {
+      await api.changeMaps(campaignRef, { action: "undo", batch });
+      setMoveSaid({ ok: true, text: bw.movedBack, batch: null });
+      refresh();
+    } catch {
+      setMoveSaid({ ok: false, text: bw.undoCouldNot, batch: null });
+    } finally {
+      setMoveBusy(false);
+    }
+  }
+
   async function undoScale(batch: number): Promise<void> {
     if (!api.changeMaps) return;
     setBusy(true);
@@ -126,7 +196,7 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
       <h3 id={`pins-${map.id}`}>{w.heading}</h3>
       <p class="small">{w.privacy}</p>
       {picture && (
-        <div style={`position: relative; max-width: 100%${setting ? "; cursor: crosshair" : ""}`} onClick={click}>
+        <div style={`position: relative; max-width: 100%${setting || moving !== null ? "; cursor: crosshair" : ""}`} onClick={click}>
           <img src={map.openUrl} alt={map.title} style="max-width: 100%; display: block" onError={() => setPicture(false)} />
           {setting &&
             ([0, 2] as const).map((at) => {
@@ -142,6 +212,19 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
                 </span>
               );
             })}
+          {moving !== null &&
+            (() => {
+              const x = fraction(moveSpot[0]);
+              const y = fraction(moveSpot[1]);
+              return x === null || y === null ? null : (
+                <span
+                  aria-hidden="true"
+                  style={`position: absolute; left: ${x * 100}%; top: ${y * 100}%; transform: translate(-50%, -50%); padding: 0 0.35em; font-weight: bold; background: Canvas; color: CanvasText; border: 2px solid currentColor; border-radius: 0.3em`}
+                >
+                  ✕
+                </span>
+              );
+            })()}
           {pins.map((f) => (
             <span
               key={f.id}
@@ -156,7 +239,7 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
       {workbench && (
         <div class="stack">
           <p class="small">
-            <button type="button" class="button secondary" aria-expanded={setting} onClick={() => setSetting(!setting)}>{bw.button}</button>
+            <button type="button" class="button secondary" aria-expanded={setting} onClick={() => { setMoving(null); setSetting(!setting); }}>{bw.button}</button>
           </p>
           {setting && (
             <fieldset class="stack" aria-label={bw.heading} aria-busy={busy}>
@@ -220,9 +303,44 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
               </p>
               <p class="small">{sayTarget(f)}</p>
               <p class="small">{w.source[f.source] ?? ""}</p>
+              {movable && f.shape === "pin" && (
+                <p class="row">
+                  <button type="button" class="button secondary" aria-expanded={moving === f.id} disabled={moveBusy} onClick={() => openMove(f.id)}>{bw.move}</button>
+                </p>
+              )}
+              {moving === f.id && (
+                <fieldset class="stack" aria-label={bw.move} aria-busy={moveBusy}>
+                  <p class="small">{bw.moveHow(f.label)}</p>
+                  <p class="row">
+                    <label>
+                      {bw.newAcross}
+                      <input type="number" min="0" max="100" step="0.1" value={moveSpot[0]} onInput={(e) => setMoveSpot((was) => [(e.currentTarget as HTMLInputElement).value, was[1]])} />
+                    </label>
+                    <label>
+                      {bw.newDown}
+                      <input type="number" min="0" max="100" step="0.1" value={moveSpot[1]} onInput={(e) => setMoveSpot((was) => [was[0], (e.currentTarget as HTMLInputElement).value])} />
+                    </label>
+                  </p>
+                  <p class="row">
+                    <button type="button" class="button" disabled={moveBusy} onClick={() => void saveMove(f)}>{moveBusy ? bw.moving : bw.moveSave}</button>
+                    <button type="button" class="button secondary" disabled={moveBusy} onClick={() => { setMoving(null); setMoveSpot(["", ""]); setMoveSaid(null); }}>{bw.cancel}</button>
+                  </p>
+                </fieldset>
+              )}
             </li>
           ))}
         </ul>
+      )}
+      {moveSaid && (
+        <p class={moveSaid.ok ? "small" : "warn"} role={moveSaid.ok ? "status" : "alert"}>
+          {moveSaid.text}
+          {moveSaid.ok && moveSaid.batch !== null && (
+            <>
+              {" "}
+              <button type="button" class="button secondary" disabled={moveBusy} onClick={() => void undoMove(moveSaid.batch!)}>{moveBusy ? bw.undoing : bw.undo}</button>
+            </>
+          )}
+        </p>
       )}
     </section>
   );

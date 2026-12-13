@@ -30,4 +30,17 @@ export const mapWorkbenchWords = {
   undoCouldNot: "That couldn't be put back. Nothing changed.",
   across: (n: number): string => `Point ${n}, across (%)`,
   down: (n: number): string => `Point ${n}, down (%)`,
+  // Moving a pin (#5528): press Move on the pin's row, then tap the new spot or type it.
+  move: "Move",
+  moveHow: (label: string): string => `Tap where ${label} should be, or type where it is.`,
+  newAcross: "New spot, across (%)",
+  newDown: "New spot, down (%)",
+  moveSave: "Move it",
+  moving: "Moving it…",
+  cancel: "Cancel",
+  moved: (label: string): string => `Moved ${label}. Wrong?`,
+  movedBack: "Pin put back where it was.",
+  needSpot: "Set the spot first: tap the picture, or type the numbers.",
+  noPin: "That pin isn't on this map any more. Reload the page.",
+  slowMove: "DMbot is slow to answer. Check the pin in a minute before you try again.",
 } as const;
