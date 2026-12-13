@@ -16,6 +16,7 @@ from typing import Any
 from dmbot.timebot import calendar as cal
 from dmbot.timebot import layout as lay
 from dmbot.timebot.calendar import Calendar
+from dmbot.timebot.clock import day_of
 
 # One plain sentence for each code `timebot.layout` refuses with, saying what to change. The word
 # "part" is the page's own for a month, a season or a festival.
@@ -205,6 +206,68 @@ def leap_line(calendar: Calendar) -> str | None:
     if leap is None:
         return None
     return f"{leap.name} comes every {leap.every} years, after {leap.after}."
+
+
+def _layout_and_start(calendar: Calendar) -> tuple[lay.Layout, lay.Start] | None:
+    """The layout and Day 1 in it, Harptos included. None for Days."""
+    if calendar.kind == cal.HARPTOS and calendar.start is not None:
+        return lay.HARPTOS, lay.Start(calendar.start.year, calendar.start.ordinal)
+    if calendar.layout is not None and calendar.layout_start is not None:
+        return calendar.layout, calendar.layout_start
+    return None
+
+
+def _part_line(part: lay.Part) -> str:
+    if part.kind == lay.FESTIVAL:
+        return (
+            f"{part.name}: festival day"
+            if part.days == 1
+            else (f"{part.name}: festival, {part.days} days")
+        )
+    return f"{part.name}: {part.days} days"
+
+
+def reference_lines(calendar: Calendar, minute: int | None) -> list[str]:
+    """What the 📅 Calendar card says, one plain line each, so Discord and the website use the same
+    words (#5464): the months and festivals in order with their days, the extra day, the weekdays,
+    and where today falls. Names, counts and order only, never the setting's own text.
+
+    `minute` None leaves out today (no clock, or a split party whose exact time stays private).
+    A clock past the calendar's end also leaves it out rather than guess."""
+    found = _layout_and_start(calendar)
+    if found is None:
+        return [
+            "This campaign counts days: Day 1, Day 2, and so on. "
+            "A DM can set a calendar with 📅 Game calendar."
+        ]
+    layout, start = found
+    today: lay.Date | None = None
+    if minute is not None:
+        try:
+            today = layout.date_of(day_of(minute), start)
+        except ValueError:
+            today = None
+    year = today.year if today is not None else start.year
+    label = f" {layout.year_label}" if layout.year_label else ""
+    out = [f"{layout.name} calendar" + (f", year {year}{label}" if today is not None else "")]
+    for part in layout.sections(year):
+        line = _part_line(part)
+        if today is not None and part.name == today.part:
+            line += " ◀ today"
+        out.append(line)
+    out.append(f"{layout.year_days(year)} days in the year.")
+    extra = leap_line(
+        calendar
+        if calendar.kind != cal.HARPTOS
+        else Calendar(cal.CUSTOM, layout=layout, layout_start=start)
+    )
+    if extra is not None:
+        out.append(extra)
+    if layout.weekdays:
+        out.append("Weekdays, in order: " + ", ".join(layout.weekdays) + ".")
+    if today is not None:
+        out.append(f"Today is {calendar.words(minute or 0)}")
+    return out
 
 
 def text_of(layout: lay.Layout) -> dict[str, str]:
