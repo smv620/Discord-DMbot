@@ -122,9 +122,12 @@ class FromTheStore(ConfirmedMemoryTest):
         await self.memory.add_alias(
             GUILD_A, self.c, bryn, "Bryn", kind="nickname", source="dm", status="confirmed"
         )
-        await self.relate(mara, "located_in", bryn, status="confirmed", detail="was last seen in",
-                          from_session_at=S1, learned_game_time=minute_of(10, 12),
-                          when_words="on Day 2")  # fmt: skip
+        async with self.memory._write(GUILD_A, self.c, "dm") as w:  # (the learned time's writer)
+            await self.memory.add_relation_in(
+                w, mara, "located_in", bryn, confidence=1.0, status="confirmed",
+                detail="was last seen in", from_session_at=S1,
+                learned_game_time=minute_of(10, 12), when_words="on Day 2",
+            )  # fmt: skip
         await self.relate(mara, "located_in", targos, status="confirmed",
                           detail="was last seen in", from_session_at=S2, secret=True)  # fmt: skip
         await self.relate(targos, "located_in", bryn, status="confirmed", detail="is in")
