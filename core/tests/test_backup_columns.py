@@ -39,12 +39,9 @@ NOT_IN_BACKUP: dict[str, str] = {
     "house_rules_made": "carried by the house-rules section (`made`), not the campaign row",
     "dm_screen_channel_id": "a channel of one server; made again at the next /dmbot start",
     "transcript_channel_id": "a channel of one server; made again at the next /dmbot start",
-    "gametime_channel_id": "a channel of one server; made again at the next /dmbot start",
     "dmbchat_channel_id": "a channel of one server; made again at the next /dmbot start",
     "dm_bot_channel_id": "a channel of one server; made again at the next /dmbot start",
     "dm_bot_message_id": "a message of one server's channel; made again with the channel",
-    "rules_channel_id": "a channel of one server; made again at the next /dmbot start",
-    "npcs_channel_id": "a channel of one server; made again at the next /dmbot start",
     "last_voice_channel_id": "a voice channel of one server",
     "table_chat_channel_id": "a channel of one server; only the switch (table_chat) travels",
     "share_improve": "the DM's own consent to share the story to improve DMbot (#3741): whoever "
@@ -179,7 +176,7 @@ class TodaysBackupTest(unittest.TestCase):
         # (so a reader that finds nothing cannot pass for the right reason)
         columns = campaign_columns()
         self.assertGreater(len(columns), 35)
-        self.assertIn("npcs_channel_id", columns)
+        self.assertIn("dm_bot_channel_id", columns)
         self.assertIn("initiative_style", exported_keys() & validated_keys() & imported_keys())
         self.assertIn("recaps_audio", validated_keys())
 

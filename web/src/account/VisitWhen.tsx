@@ -31,15 +31,18 @@ export default function VisitWhen({
   const [day, setDay] = useState("");
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<Said | null>(null);
+  const [batch, setBatch] = useState<number | null>(null); // the last change's batch, for ↩ Undo (#5515)
   if (!VISIT_WHEN_LIVE || !canEdit || !offer) return null;
 
   async function send(change: { choice: "day"; day: string } | { choice: "learned" | "unknown" | "apart" }): Promise<void> {
     if (busy) return;
     setBusy(true);
     setSaid(null);
+    setBatch(null);
     try {
       if (!api.changeVisitWhen) throw new ApiError("server");
-      await api.changeVisitWhen(refId, { id, ...change });
+      const made = await api.changeVisitWhen(refId, { id, ...change });
+      setBatch(typeof made?.batch === "number" ? made.batch : null);
       setSaid({ ok: true, text: w.saved });
       setOpen(false);
       setAsking(false);
@@ -52,6 +55,26 @@ export default function VisitWhen({
     } finally {
       setBusy(false);
       // The page is read again after every outcome: the server may have applied a change that failed on the way back (#5035).
+      onChanged();
+    }
+  }
+
+  // ↩ Undo of the one change: the connection Undo, which puts the mover's visits back in their old order too (core #5515).
+  async function undo(): Promise<void> {
+    if (busy || batch === null) return;
+    setBusy(true);
+    try {
+      if (!api.changeWebLink) throw new ApiError("server");
+      // (the route's path wants a link id but core ignores it, as the connection panel's Undo does)
+      await api.changeWebLink(refId, { action: "undo", id: "0".repeat(32), batch });
+      setBatch(null);
+      setSaid({ ok: true, text: w.undone });
+    } catch (error) {
+      const kind = error instanceof ApiError ? error.kind : "";
+      setSaid({ ok: false, text: kind === "undo-late" ? w.undoLate : kind === "not-found" ? w.undoGone : kind === "changed" ? w.undoChanged : w.undoCouldNot });
+      if (kind === "undo-late" || kind === "not-found" || kind === "changed") setBatch(null); // (pressing again could only fail the same way)
+    } finally {
+      setBusy(false);
       onChanged();
     }
   }
@@ -108,6 +131,13 @@ export default function VisitWhen({
         <p class={said.ok ? "small" : "small warn"} role={said.ok ? "status" : "alert"}>
           {said.text}
         </p>
+      )}
+      {batch !== null && !busy && (
+        <div class="row">
+          <button type="button" class="button secondary" onClick={() => void undo()}>
+            {w.undo}
+          </button>
+        </div>
       )}
       <SavingWait active={busy} />
     </div>

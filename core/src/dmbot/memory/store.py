@@ -193,7 +193,6 @@ from dmbot.memory.models import (
     STORY_LANGUAGE_MAX,
     THREAD_TYPES,
     UPLOAD_KINDS,
-    UPLOAD_OWN_WRITING,
     WHEN_FROMS,
     WHEN_WORDS_MAX,
     WHO_SOURCE,
@@ -6215,7 +6214,7 @@ class MemoryStore:
         kept = 0
         cur = await w.conn.execute(
             "SELECT id, subject_id, predicate, object_id, quote, secret, detail, decided, known_by,"
-            " upload FROM backstory_links" + between + " AND inferred_reason = ''"
+            " upload, upload_kind FROM backstory_links" + between + " AND inferred_reason = ''"
             " AND NOT assumed AND hand_over = '' ORDER BY created_at",
             pair,
         )
@@ -6243,15 +6242,15 @@ class MemoryStore:
                 except MemoryRuleError:
                     log.info("A kept tie's first knower was refused")
             if link["upload"]:  # (where it came from, for the DM's "Why?", #2946)
-                # (a waiting backstory link is queued only by the 📜 read or the website's lore
-                # upload, both confirmed as the DM's own writing, #3742)
+                # (its upload's kind, decided when the upload was read: own writing only for a
+                # DM's upload, #5519, #3742)
                 await w.conn.execute(
                     "INSERT INTO memory_link_sources (guild_id, campaign_id, relation_id, label,"
                     " quote, created_at, inferred_reason, upload_kind)"
                     " VALUES (%s, %s, %s, %s, %s, %s, '', %s) ON CONFLICT DO NOTHING",
                     (
                         *w.ids, made.id, str(link["upload"])[:120], str(link["quote"])[:240],
-                        w.now, UPLOAD_OWN_WRITING,
+                        w.now, str(link["upload_kind"]),
                     ),
                 )  # fmt: skip
             # (answered: off the list in this same write, as the DM's own keep takes it off)
@@ -6450,10 +6449,10 @@ class MemoryStore:
         `inferred`: why DMbot inferred it (#2959 item 5), "" for a stated one, so the "Why?" never
         reads an inference as the DM's own text. Nothing else about the upload is stored.
 
-        `kind` (#3742): `UPLOAD_OWN_WRITING` for the DM's own lore or backstory (the 📜 read,
-        confirmed as own writing), else `UPLOAD_UNKNOWN`. It has no default, so a caller that reads
-        any other material (a shared adventure) must say so: the graph-improvement poster posts a
-        lore quote only from the DM's own writing."""
+        `kind` (#3742): the kind the upload's read decided (#5519: `UPLOAD_OWN_WRITING` only for an
+        upload by one of the campaign's DMs at that moment), else `UPLOAD_UNKNOWN`. It has no
+        default, so a caller that reads any other material (a shared adventure) must say so: the
+        graph-improvement poster posts a lore quote only from the DM's own writing."""
         if kind not in UPLOAD_KINDS:
             raise ValueError(f"unknown upload kind {kind!r}")
         label = clean_text(label)[:120]
