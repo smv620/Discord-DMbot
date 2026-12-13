@@ -33,6 +33,8 @@ type Outcome = {
   undo?: { label: string; change: HouseRuleChange };
   clashes?: Clash[];
 };
+// Once a winner is picked the undo would remove the winning rule, so it goes away.
+const withoutUndo = ({ undo: _undo, ...rest }: Outcome): Outcome => rest;
 type Work = { answer: HouseRuleChangeAnswer | null; gaveUp: boolean };
 
 export default function HouseRuleEditor({
@@ -170,7 +172,7 @@ export default function HouseRuleEditor({
       if (!live.current) return;
       setWork(null);
       if (got.error || !got.answer) return setOutcome((o) => ({ ...(o ?? { text: "" }), text: problem(got.error || "server"), failed: true }));
-      setOutcome((o) => (o ? { ...o, text: w.clashPicked(winner), failed: false, clashes: (o.clashes ?? []).map((c) => (c === clash ? { ...c, picked: true } : c)) } : o));
+      setOutcome((o) => (o ? withoutUndo({ ...o, text: w.clashPicked(winner), failed: false, clashes: (o.clashes ?? []).map((c) => (c === clash ? { ...c, picked: true } : c)) }) : o));
     } finally {
       inFlight.current = false;
       if (live.current) setWork((now) => (now?.gaveUp ? now : null));
