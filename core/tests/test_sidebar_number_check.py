@@ -59,10 +59,18 @@ class TheNumberCheck(unittest.TestCase):
             self.assertEqual(time_tools.unsupported_numbers("In 1493 DR.", "q", year, ""), [])
         with self.subTest("In a week. (tool gave 7)"):
             self.assertEqual(time_tools.unsupported_numbers("In a week.", "q", seven, ""), [])
-        # Pinned as the check gives it today: "1 week" is not converted to 7 days for a digit
-        # count (only a word count is), so the 1 is named. Flag for CloudDev-lead; no code change.
         with self.subTest("In 1 week. (tool gave 7)"):
-            self.assertEqual(time_tools.unsupported_numbers("In 1 week.", "q", seven, ""), ["1"])
+            self.assertEqual(time_tools.unsupported_numbers("In 1 week.", "q", seven, ""), [])
+        with self.subTest("In a fortnight. (tool gave 14)"):
+            fortnight = [trace_of("between", '{"days": 14}')]
+            self.assertEqual(
+                time_tools.unsupported_numbers("In a fortnight.", "q", fortnight, ""), []
+            )
+        with self.subTest("In a fortnight. (tool gave 12)"):
+            twelve = [trace_of("between", '{"days": 12}')]
+            self.assertEqual(
+                time_tools.unsupported_numbers("In a fortnight.", "q", twelve, ""), ["a fortnight"]
+            )
 
     def test_the_question_and_summary_count_as_given(self) -> None:
         with self.subTest("the question gives 12"):
