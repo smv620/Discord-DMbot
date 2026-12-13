@@ -44,6 +44,22 @@ describe("the heads-ups panel", () => {
     expect(text).toContain("⚠️ Probable: Captain Brask. Before in Session 2: Brask is in the keep (“Brask was in the keep”). At the table: Captain Brask is at the ferry.");
   });
 
+  it("uses the door's nowWords line", async () => {
+    const view = panel(mockApi("table"));
+    await screen.findByText(w.heading);
+    const text = view.container.textContent ?? "";
+    expect(text.split("At the table: Captain Brask is at the ferry.").length - 1).toBe(1);
+  });
+
+  it("builds its own line when nowWords is empty", async () => {
+    const api = mockApi("table");
+    const base = await api.continuityHits!(REF);
+    api.continuityHits = async () => ({ ...base, hits: base.hits.map((h) => ({ ...h, nowWords: "" })) });
+    const view = panel(api);
+    await screen.findByText(w.heading);
+    expect(view.container.textContent).toContain("At the table: Captain Brask is at the ferry.");
+  });
+
   it("writes the ended line for a death, and the pin line with the pin sentence in the header", async () => {
     const view = panel(mockApi("table"));
     await screen.findByText(w.heading);

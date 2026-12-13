@@ -26,6 +26,9 @@ function joined(parts: [string, boolean][]) {
 
 /** "At the table: subject relationship object (details)." */
 function nowLine(h: ContinuityHit) {
+  if (h.nowWords) {
+    return <>At the table: {h.nowWords}.</>;
+  }
   const { subject, relationship, object, details } = h.now;
   return (
     <>
