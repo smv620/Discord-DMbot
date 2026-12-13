@@ -33,6 +33,7 @@ from typing import Any, Protocol, TypeVar
 
 from dmbot.ai import AIError, AIOutOfFunds, Reply, ToolTrace
 from dmbot.campaigns.models import Campaign
+from dmbot.memory import visit_times
 from dmbot.memory.lookup import CampaignLookup
 from dmbot.memory.recall import Recall, check_citations
 from dmbot.rules import facts as rule_facts
@@ -966,7 +967,7 @@ class Sidebar:
             return await self._call(prompt, system=system), ()
         try:
             async with asyncio.timeout(TOOL_BUDGET_S - 3):  # (room left for one more try)
-                game = GameTime(View(*given))
+                game = GameTime(View(*given), later=visit_times.later)
                 got = await offered(
                     system,
                     prompt,

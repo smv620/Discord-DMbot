@@ -81,6 +81,7 @@ def visit_event(v: VisitTime) -> Event:
         words=" ".join(v.words.split())[:WORDS_MAX],
         about=v.about,
         names=v.names,
+        order=v,
     )
 
 

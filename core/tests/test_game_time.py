@@ -5,6 +5,7 @@ can ask its way past the fixed view. Invented names only."""
 from __future__ import annotations
 
 import unittest
+from typing import Any, ClassVar
 
 from dmbot.timebot import calendar as cal
 from dmbot.timebot import game_time as gt
@@ -410,6 +411,79 @@ class TheVisits(unittest.TestCase):
         ):
             with self.subTest(text):
                 self.assertEqual(self.ask(text), ["Garret was in Bryn Shander"])
+
+    def order_game(self, later: Any, *, second_day: int | None = None) -> gt.GameTime:
+        def undated(label: str, day: int | None, token: str) -> gt.Event:
+            return gt.Event(label, "visit", day, "a fact you confirmed", order=token)
+
+        events = (
+            undated("Garret was in Bryn Shander", None, "g"),
+            undated("Mara was in Targos", second_day, "m"),
+        )
+        return gt.GameTime(gt.View(HARPTOS, 19 * MINUTES_PER_DAY, events=events), later=later)
+
+    A: ClassVar[dict[str, Any]] = {
+        "kind": "event",
+        "text": "when was Garret in Bryn Shander",
+        "coming": "none",
+    }
+    B: ClassVar[dict[str, Any]] = {
+        "kind": "event",
+        "text": "when was Mara in Targos",
+        "coming": "none",
+    }
+
+    def test_two_visits_with_no_day_are_put_in_order_only(self) -> None:
+        for answer, first in ((1, "b"), (-1, "a")):
+            with self.subTest(answer):
+                got = self.order_game(lambda x, y, a=answer: a).between(self.A, self.B)
+                self.assertEqual(
+                    (got["known"], got["sure"], got["first"]), (True, "order_only", first)
+                )
+                self.assertNotIn("days", got)
+                self.assertIn("isn't known", got["apart"])
+
+    def test_visits_nothing_orders_are_not_known(self) -> None:
+        for answer in (None, 0):
+            with self.subTest(answer):
+                got = self.order_game(lambda x, y, a=answer: a).between(self.A, self.B)
+                self.assertEqual((got["known"], got["sure"]), (False, "not_known"))
+        no_order = self.order_game(None).between(self.A, self.B)
+        self.assertEqual(no_order["sure"], "not_known")
+
+    def test_a_ref_to_an_undated_visit_orders_like_its_words(self) -> None:
+        game = self.order_game(lambda x, y: 1)
+        refs = []
+        for what in (self.A, self.B):
+            (match,) = game.when(what)["matches"]
+            self.assertNotIn("date", match)
+            refs.append({"kind": "ref", "text": match["ref"]})
+        self.assertEqual(len({r["text"] for r in refs}), 2)
+        by_ref = game.between(refs[0], refs[1])
+        self.assertEqual(by_ref, game.between(self.A, self.B))
+        self.assertEqual((by_ref["sure"], by_ref["first"]), ("order_only", "b"))
+        mixed = game.between(refs[0], self.B)
+        self.assertEqual(mixed, by_ref)
+
+    def test_a_later_that_raises_is_not_known(self) -> None:
+        def broken(x: Any, y: Any) -> int:
+            raise ValueError("bad record")
+
+        got = self.order_game(broken).between(self.A, self.B)
+        self.assertEqual((got["known"], got["sure"]), (False, "not_known"))
+
+    def test_a_date_against_an_undated_visit_stays_not_known(self) -> None:
+        game = self.order_game(lambda x, y: 1)
+        for other in ({"kind": "today"}, {"kind": "date", "text": "Day 3"}):
+            with self.subTest(other["kind"]):
+                self.assertEqual(game.between(self.A, other)["sure"], "not_known")
+
+    def test_a_dated_visit_is_never_ordered_by_later(self) -> None:
+        def boom(x: Any, y: Any) -> int:
+            raise AssertionError("later was asked about a dated visit")
+
+        got = self.order_game(boom, second_day=7).between(self.A, self.B)
+        self.assertEqual(got["sure"], "not_known")
 
     def test_a_different_place_is_nothing_by_that_name(self) -> None:
         self.assertEqual(self.ask("when did we leave Targos"), [])
