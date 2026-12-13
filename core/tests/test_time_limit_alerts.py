@@ -164,18 +164,17 @@ class Telling(MemoryTest):
         await self.memory.set_condition(GUILD_A, self.c, self.quest, "resolved", source=DM)
         self.assertEqual(await self.tell(9 * DAY), [])
 
-    async def dated_limit(self, campaign: str, name: str, days: int) -> str:
-        """A kept quest with one dated time limit in `campaign`; returns the limit's part id."""
+    async def dated_limit(self, campaign: str, name: str, days: int) -> None:
+        """A kept quest with one dated time limit in `campaign`."""
         kept = await self.memory.keep_thread(
             GUILD_A, campaign, name, "quest", "active", aim="", parts=[], source=DM
         )
         added = await self.memory.add_thread_part(
             GUILD_A, campaign, kept.value.id, tp.TIME_LIMIT, "before the new moon", source=DM
         )
-        dated = await self.memory.set_time_limit_date(
+        await self.memory.set_time_limit_date(
             GUILD_A, campaign, added.value.id, days * DAY, now=0, source=DM
         )
-        return str(dated.value.id)
 
     async def test_two_live_limits_are_both_returned(self) -> None:
         await self.dated_limit(self.c, "Garret's debt", 9)
