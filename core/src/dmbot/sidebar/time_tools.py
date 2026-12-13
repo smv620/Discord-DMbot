@@ -9,12 +9,14 @@ or a database; who is asking is fixed in the `GameTime` the runner is built with
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 
 from dmbot.ai import Tool, ToolCall, ToolResult, ToolRunner, ToolTrace
-from dmbot.timebot.game_time import GameTime
+from dmbot.timebot.game_time import Event, GameTime
 
 _MOMENT = {
     "type": "object",
@@ -62,10 +64,28 @@ with no lead-in. Cite SOURCE as the tool's source ("your calendar", "the game cl
 CONFIDENCE confident."""
 
 
-def runner_for(game: GameTime) -> ToolRunner:
-    """The runner for one question: each call is answered by the one `GameTime` made for it."""
+def _asks_for_an_event(call: ToolCall) -> bool:
+    """Does this call name an event (so the events must be read)? Looks at the moments only."""
+    moments = [call.input.get(k) for k in ("what", "a", "b")]
+    return any(isinstance(m, dict) and m.get("kind") == "event" for m in moments)
+
+
+def runner_for(
+    game: GameTime, load: Callable[[], Awaitable[Sequence[Event]]] | None = None
+) -> ToolRunner:
+    """The runner for one question: each call is answered by the one `GameTime` made for it.
+    `load` reads the events, once, on the first call that names one: a question that calls no
+    tool, or none about an event, costs no store read (the Expert's note, #5469)."""
+    lock = asyncio.Lock()  # (calls of one round run together: the second waits for the read)
+    loaded = False
 
     async def run(call: ToolCall) -> ToolResult:
+        nonlocal loaded
+        if load is not None and _asks_for_an_event(call):
+            async with lock:
+                if not loaded:
+                    loaded = True
+                    game.view = replace(game.view, events=await load())
         data = call.input
         if call.name == "calendar":
             found = game.calendar()
