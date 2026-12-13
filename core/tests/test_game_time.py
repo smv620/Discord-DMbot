@@ -35,6 +35,26 @@ class Words(unittest.TestCase):
         self.assertEqual(gt.days_words(15), "15 days (2 weeks and 1 day)")
 
 
+class TheWeek(unittest.TestCase):
+    def test_the_weeks_follow_the_calendars_own_week(self) -> None:
+        from dmbot.timebot import layout as lay
+
+        self.assertEqual(gt.week_length(DAYS), 7)
+        self.assertIsNone(gt.week_length(HARPTOS))  # (a tenday: counted in days only)
+        seasons = cal.Calendar(
+            cal.CUSTOM, layout=lay.four_seasons(90), layout_start=lay.Start(1, 0, 0)
+        )
+        self.assertEqual(gt.week_length(seasons), 7)
+        self.assertEqual(gt.days_words(12, None), "12 days")
+        self.assertEqual(gt.days_words(12, 10), "12 days (1 week and 2 days)")
+        got = tool(1).between({"kind": "today"}, {"kind": "date", "text": "Midsummer"})
+        self.assertEqual(got["apart"], "212 days")  # Harptos: no weeks
+
+    def test_value_lists_are_declared(self) -> None:
+        self.assertEqual(gt.SURE, ("exact", "about", "order_only", "not_known"))
+        self.assertEqual(gt.COMING, ("next", "last"))
+
+
 class TheCalendar(unittest.TestCase):
     def test_the_lines_and_the_source(self) -> None:
         got = tool(5).calendar()
@@ -82,6 +102,14 @@ class TheWhen(unittest.TestCase):
         ):
             self.assertEqual(tool().when(what), {"found": False, "reason": gt.NOTHING}, what)
 
+    def test_a_day_before_the_start_or_past_the_limit_is_not_known_never_an_error(self) -> None:
+        for text in ("Day 0", "Day 100000"):
+            self.assertEqual(
+                tool().when({"kind": "date", "text": text}),
+                {"found": False, "reason": gt.NOT_KNOWN},
+                text,
+            )
+
     def test_no_clock_means_today_is_not_known(self) -> None:
         self.assertEqual(
             tool(None).when({"kind": "today"}), {"found": False, "reason": gt.NOT_KNOWN}
@@ -91,13 +119,38 @@ class TheWhen(unittest.TestCase):
         self.assertFalse(tool().when({"kind": "today"}, plus_days=1.5)["found"])  # type: ignore[arg-type]
 
 
+class TheComing(unittest.TestCase):
+    def test_next_and_last_say_which_midsummer(self) -> None:
+        t = tool(250)  # (after Midsummer, day 213)
+        nxt = t.when({"kind": "date", "text": "Midsummer", "coming": "next"})
+        last = t.when({"kind": "date", "text": "Midsummer", "coming": "last"})
+        self.assertEqual(nxt["matches"][0]["date"], "Midsummer, 1494 DR")
+        self.assertEqual(last["matches"][0]["date"], "Midsummer, 1493 DR")
+
+    def test_a_date_that_is_today_is_today_either_way(self) -> None:
+        for coming in ("next", "last"):
+            got = tool(213).between(
+                {"kind": "today"}, {"kind": "date", "text": "Midsummer", "coming": coming}
+            )
+            self.assertEqual(got["days"], 0, coming)
+
+    def test_any_other_value_means_next(self) -> None:
+        got = tool(250).when({"kind": "date", "text": "Midsummer", "coming": "sideways"})
+        self.assertEqual(got["matches"][0]["date"], "Midsummer, 1494 DR")
+
+    def test_every_date_is_exactly_the_calendars_own_words(self) -> None:
+        t = tool(250)
+        got = t.when({"kind": "date", "text": "Day 40"})
+        self.assertEqual(got["matches"][0]["date"], HARPTOS.words(39 * MINUTES_PER_DAY))
+
+
 class TheBetween(unittest.TestCase):
     def test_how_long_until_a_festival(self) -> None:
         got = tool(1).between({"kind": "today"}, {"kind": "date", "text": "Midsummer"})
         self.assertTrue(got["known"])
         self.assertEqual(got["first"], "a")
         self.assertEqual(got["days"], 212)
-        self.assertEqual(got["apart"], "212 days (30 weeks and 2 days)")
+        self.assertEqual(got["apart"], "212 days")
         self.assertEqual(got["sure"], "exact")
 
     def test_order_the_other_way_and_the_same_day(self) -> None:

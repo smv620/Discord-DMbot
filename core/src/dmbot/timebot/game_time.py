@@ -33,7 +33,7 @@ NOTHING = "nothing_by_that_name"  # the same reason for a true miss and for a hi
 NOT_KNOWN = "time_not_known"
 MAX_MATCHES = 3  # (a `when` gives at most this many)
 
-_DAY_N = re.compile(r"^\s*day\s+(\d{1,5})\s*$", re.IGNORECASE)
+_DAY_N = re.compile(r"^\s*day\s+(\d{1,9})\s*$", re.IGNORECASE)
 KINDS = ("today", "date", "event")
 
 
@@ -47,13 +47,34 @@ class View:
     marks: Sequence[Mark] = ()
 
 
-def days_words(n: int) -> str:
+# The full value lists, declared now so the tool definitions never change later and the remembered
+# prompt stays remembered (slice 1 only gives some of them).
+SURE = ("exact", "about", "order_only", "not_known")
+COMING = ("next", "last")
+
+
+def week_length(calendar: Calendar) -> int | None:
+    """Days in the calendar's week, or None where it is not known: the count of its weekday names
+    when it has them, 7 for plain days and a calendar of seasons only. Harptos has no weekday
+    names (its week is a tenday), so it is counted in days only."""
+    found = calendar_setting.layout_and_start(calendar)
+    if found is None:
+        return 7
+    layout = found[0]
+    if layout.weekdays:
+        return len(layout.weekdays)
+    if all(p.kind == lay.SEASON for p in layout.parts):
+        return 7
+    return None
+
+
+def days_words(n: int, week: int | None = 7) -> str:
     """ "12 days (1 week and 5 days)": a count of days as it should be said, worded here so the
-    model never has to do the sum. Weeks are given only for a seven-day week."""
+    model never has to do the sum. Weeks are given only where the week's length is known."""
     plain = "1 day" if n == 1 else f"{n} days"
-    if n < 7:
+    if week is None or n < week:
         return plain
-    weeks, rest = divmod(n, 7)
+    weeks, rest = divmod(n, week)
     part = f"{weeks} week" + ("s" if weeks != 1 else "")
     if rest:
         part += f" and {rest} day" + ("s" if rest != 1 else "")
@@ -124,7 +145,9 @@ class GameTime:
             "sure": "exact",
             "first": order,
             "days": gap,
-            "apart": "the same day" if gap == 0 else days_words(gap),
+            "apart": "the same day"
+            if gap == 0
+            else days_words(gap, week_length(self.view.calendar)),
             "source": sorted({first[2], second[2]}),
         }
 
@@ -147,19 +170,27 @@ class GameTime:
         if kind == "ref" and text in self.refs:
             return self.refs[text], text, SOURCE_CALENDAR
         if kind == "date" and text:
-            return self._date(text)
+            coming = what.get("coming", "next")
+            return self._date(text, coming if coming in COMING else "next")
         return None  # ("event": slice 4)
 
-    def _date(self, text: str) -> tuple[int, str, str] | None:
+    def _date(self, text: str, coming: str = "next") -> tuple[int, str, str] | None:
         said = _DAY_N.match(text)
         if said is not None:
             counted = int(said.group(1))
-            return (counted, f"Day {counted}", SOURCE_CALENDAR) if counted >= 1 else None
+            ok = 1 <= counted <= lay.MAX_DAY_NUMBER  # (past the clock's limit is not known)
+            return (counted, f"Day {counted}", SOURCE_CALENDAR) if ok else None
         today = self._today()
         found = calendar_setting.layout_and_start(self.view.calendar)
         if found is not None:
             layout, start = found
-            number = layout.parse(text, start, today=today or 1, direction=lay.NEXT)
+            # "until" is next and "ago" is last, said by the model (intent, not arithmetic); a date
+            # that is today is today either way, never a year away.
+            here = today or 1
+            number = layout.parse(text, start, today=here, direction=lay.LAST)
+            if number is None or number != here:
+                direction = lay.LAST if coming == "last" else lay.NEXT
+                number = layout.parse(text, start, today=here, direction=direction)
             if number is not None:
                 return number, text.strip(), SOURCE_CALENDAR
         return self._by_mark(text, today)
@@ -179,6 +210,9 @@ class GameTime:
     def _why(self, what: Mapping[str, Any]) -> str:
         if isinstance(what, Mapping) and what.get("kind") == "today":
             return NOT_KNOWN  # (no clock)
+        text = what.get("text") if isinstance(what, Mapping) else None
+        if isinstance(text, str) and _DAY_N.match(text):
+            return NOT_KNOWN  # ("Day 0", or past the clock's limit: a time the clock hasn't got)
         return NOTHING
 
     def _words(self, number: int) -> str:
