@@ -50,7 +50,8 @@ export const worldNotesWords = {
   mapReadLine: (title: string): string => `DMbot read notes from ${title ? `the map "${title}"` : "an uploaded map"}.`,
   mapUndo: "↩ Undo this map's notes",
   mapUndoLabel: (title: string): string => `Undo what DMbot read from ${title ? `the map "${title}"` : "an uploaded map"}`,
-  mapUndone: (title: string): string => `↩ Undone. DMbot took back what it read from ${title ? `"${title}"` : "an uploaded map"}, including where places sit on it, and won't place them again. The map is still kept.`,
+  // (Discord's own sentence, `undone_text`: the Undo takes back the notes only; where places sit on the map stays, #4700)
+  mapUndone: (title: string): string => `↩ Undone. Nothing from ${title ? `"${title}"` : "an uploaded map"} is in World notes now. The map itself is still kept.`,
   mapAlreadyUndone: "Already undone (by you or another DM). The list is up to date.",
   mapNotUndone: "Not undone: some of these notes were changed since. Use Keep or Not right on each one.",
   mapTooLate: "Not undone: that was too long ago. Use Keep or Not right on each note.",

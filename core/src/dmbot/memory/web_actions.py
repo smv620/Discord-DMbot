@@ -558,6 +558,18 @@ class ActionStore:
             )
             return await cur.fetchone() is not None
 
+    async def map_read_batch(self, guild_id: int, campaign_id: str, batch: int) -> bool:
+        """Whether `batch` is the latest layer read of one of this campaign's maps (#4698,
+        `campaign_maps.layers_batch`), so the page's Undo of a map's read can take it back though
+        no website action made it. Only that exact batch: any other number stays refused."""
+        async with self._db.guild(guild_id) as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM campaign_maps WHERE guild_id = %s AND campaign_id = %s"
+                " AND layers_batch = %s LIMIT 1",
+                (guild_id, campaign_id, batch),
+            )
+            return await cur.fetchone() is not None
+
     async def lookalike_batch_made(
         self, guild_id: int, campaign_id: str, user_id: int, batch: int
     ) -> bool:
@@ -2866,7 +2878,11 @@ async def _world_undo(
     if not (a.text.isascii() and a.text.isdigit()) or len(a.text) > 15:
         return _failed(GONE)  # ("²" is a digit to Python and int() refuses it)
     batch = int(a.text)
-    if not await actions.world_batch_made(guild_id, cid, a.user_id, batch):
+    # (a map's latest read, #4698, is no website action's batch: the DM's own press or that read)
+    if not (
+        await actions.world_batch_made(guild_id, cid, a.user_id, batch)
+        or await actions.map_read_batch(guild_id, cid, batch)
+    ):
         return _failed(GONE)
     try:
         await memory.undo(guild_id, cid, batch)
@@ -2875,7 +2891,8 @@ async def _world_undo(
     except MemoryRuleError as exc:
         if str(exc) == ALREADY_UNDONE:
             return Outcome()  # (taken back already: a retried Undo)
-        return _failed(GONE if str(exc) == STORE_NOT_FOUND else CHANGED)
+        # (the map went with its picture since: "gone" as the Maps page's undo says, #4697)
+        return _failed(GONE if str(exc) in (STORE_NOT_FOUND, MAP_PICTURE_GONE) else CHANGED)
     return Outcome()
 
 

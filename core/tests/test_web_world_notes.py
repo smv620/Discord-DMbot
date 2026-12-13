@@ -8,10 +8,12 @@ from __future__ import annotations
 from typing import Any
 
 from dmbot.maps.store import MapStore
+from dmbot.memory import map_fact_store
 from dmbot.memory import map_facts as mf
 from dmbot.memory import web_actions as wa
 from dmbot.memory import world_notes as wn
 from dmbot.memory.map_fact_store import Read
+from dmbot.memory.store import _load_ontology
 from dmbot.pictures.store import MB, PictureStore
 from dmbot.web.recaps import _scoped
 from tests.test_recap_web import BOB
@@ -393,3 +395,24 @@ class TheMapARead(WorldNotesDoor):
         (line,) = [x for x in await self.lines() if x.get("layer") == mf.TERRAIN]
         self.assertEqual(line["mapId"], map_id)
         self.assertIsNone(line["layersBatch"])
+
+    async def test_a_maps_latest_read_can_be_taken_back_from_the_page_and_nothing_else_can(
+        self,
+    ) -> None:
+        map_id = await self.a_map()
+        async with self.memory._write(self.g, self.one.id, "background") as w:  # as the read does
+            onto = await _load_ontology(w)
+            await map_fact_store.add_read(
+                w, onto, [Read(self.keep, mf.CLIMATE, "cold")], source=mf.FROM_MAP, map_id=map_id
+            )
+            assert w.batch is not None
+            batch = w.batch
+            await w.conn.execute(
+                "UPDATE campaign_maps SET layers_batch = %s WHERE guild_id = %s AND id = %s",
+                (batch, self.g, map_id),
+            )
+        # (a number that is no map's read, and no action of this DM's, is still refused)
+        self.assertEqual((await self.act("world-undo", str(batch + 1000))).error, wa.GONE)
+        self.assertEqual((await self.act("world-undo", str(batch))).error, "")
+        self.assertEqual([x for x in await self.lines() if x.get("layer") == mf.CLIMATE], [])
+        self.assertEqual((await self.act("world-undo", str(batch))).error, "")  # (a retry)

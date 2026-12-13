@@ -40,7 +40,8 @@ describe("the Undo of a map's read", () => {
   it("takes the read back with the map's change number and says what that did", async () => {
     const api = await open();
     fireEvent.click(await screen.findByRole("button", { name: w.mapUndoLabel("Icewind Dale") }));
-    expect(await screen.findByText(w.mapUndone("Icewind Dale"))).toBeTruthy();
+    expect(await screen.findByText('↩ Undone. Nothing from "Icewind Dale" is in World notes now. The map itself is still kept.')).toBeTruthy();
+    expect(screen.queryByText(/where places sit/)).toBeNull();
     expect(api.calls.some((c) => c.includes('"action":"undo","batch":41'))).toBe(true);
     await waitFor(() => expect(screen.queryByText(w.mapReadLine("Icewind Dale"))).toBeNull());
   });
