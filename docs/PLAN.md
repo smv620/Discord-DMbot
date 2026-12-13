@@ -1567,9 +1567,10 @@ so the docs always show names the way Discord does. For the campaign
   the ids. **NPC pages and My notes stay**: `npc_pages` keeps being written from `RecallService.roster` by
   its own pass (`dm_screen/npc_pages.refresh`; at most one pass a campaign a minute, at every `/dmbot start` and once
   for every campaign when the bot starts), so no NPC is marked "no longer listed" because the channel went, and the story
-  graph links to each NPC's page. The clean-up lives in `dm_screen/retired_channels.py`; a failed delete is counted and never
-  stops a start, the audit-log reason is "DMbot no longer uses this channel", and the two id columns and
-  `npcs_channel_messages` stay until every server has run it (#2892), then a migration drops them. Neither channel was ever announced (`RULES_CHANNEL_LIVE`, `NPCS_CHANNEL_LIVE` off). The two
+  graph links to each NPC's page. The clean-up (`dm_screen/retired_channels.py`) ran at every bot start and `/dmbot start`
+  from #2891 until #2892 (Supervisor, 2026-12-13): migration 0681 then dropped the two id columns, `gametime_channel_id`,
+  the clock's `players_channel_id`/`players_message_id` and `npcs_channel_messages`, and the sweep was removed with them.
+  An old channel whose delete kept failing (DMbot lacked the permission) is now a server admin's to delete. Neither channel was ever announced (`RULES_CHANNEL_LIVE`, `NPCS_CHANNEL_LIVE` off). The two
   paragraphs below record what was built and are history.
 - **The rules archive is built (2026-10-17, #1752), house rules only.** `dmb-rules-<short name>`
   is made and repaired at every `/dmbot start`, in the DM screen's category, with a topic and a
@@ -1607,7 +1608,7 @@ so the docs always show names the way Discord does. For the campaign
   than 10. A change to the campaign's memory (confirm, merge, reject, rename, secret flags, Undo)
   refreshes the list a few seconds later, at most one pass a campaign a minute, and a pass sends
   edits that take a name away before cosmetic ones. Which message shows which entry is a small
-  table (`npcs_channel_messages`, migration 0128), so no id is in the text; it is not in a backup,
+  table (`npcs_channel_messages`, migration 0128; dropped by 0681, #2892), so no id is in the text; it is not in a backup,
   and a lost row is made good by deleting DMbot's own unrecorded messages and posting them again.
   Organized mode is a separate
   decision and is not changed here.
@@ -3477,7 +3478,7 @@ is wrong for half the table, so the DM can split it.
   clock changes (the day and its approximate word, never the exact time), DMbot posts one small line in the campaign's
   `dmb-chat` channel, `-# 🕰️ Day 5, morning`, and the rest and new-day lines go there the same way. If its last 🕰️ line
   is still the newest message there, it is edited instead, so quick changes stay one line. DMbot deletes its own old
-  game-time channel once, as for #2874. What follows is the history of the channel.
+  game-time channel once, as for #2874 (that sweep and the channel's ids were removed in #2892, 2026-12-13). What follows is the history of the channel.
 - **Players see the clock in its own channel.** The players see the clock in a game-time channel,
   `dmb-gametime-<slug>`, without needing the DM screen. Like the transcript channel, everyone
   can read it and only the bot posts in it. `/dmbot start` creates or repairs it, and a failure
@@ -4286,7 +4287,7 @@ in a running session is skipped. The owner gets a private message 14 days and 3 
 campaign (`retention_warned_stage`, `retention_warned_for`, migration 0039), so a restart doesn't
 repeat one and playing a session (which moves the date) starts them over. Deletion is the
 existing `CampaignStore.delete`, then the owner is told once; the log has counts only. **Its Discord channels
-(2026-10-16, #1598):** after a successful delete, its **DM screen and game-time channels are deleted**, while they
+(2026-10-16, #1598):** after a successful delete, its **DM screen and DM Bot channels are deleted** (the game-time channel's id was dropped in #2892), while they
 are still named like DMbot's (a renamed, reused one is skipped; they hold only DMbot's own messages and the DM-only notes), and its **transcript and `dmb-chat` channels are kept**
 with one closing note, DMbot's own buttons taken off (they hold what people wrote or said, which is not
 DMbot's to delete; a server admin can). Only the channels recorded on that campaign, found in its own server;
