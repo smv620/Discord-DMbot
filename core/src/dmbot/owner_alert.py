@@ -93,14 +93,14 @@ async def run(name: str, path: Path, alerter: alerts.Alerter) -> int:
         return EXIT_BAD_NAME
     alerter.restore(*_load(path))
     result = await alerter.alert_host(name)
-    if result == alerts.SENT:
+    if result is alerts.HostResult.SENT:
         try:
             _save(path, *alerter.remembered())
         except OSError as exc:  # it went out, but the memory of it couldn't be written
             log.error("Couldn't write the owner alert file (%s)", type(exc).__name__)
-    elif result == alerts.HELD:
-        log.info("Owner alert %s: told lately, so not again", name)
-    return EXIT_FAILED if result == alerts.FAILED else EXIT_OK
+    elif result is alerts.HostResult.HELD:
+        log.info("Owner alert %s: held back (told lately, or today's limit is used)", name)
+    return EXIT_FAILED if result is alerts.HostResult.FAILED else EXIT_OK
 
 
 def main(argv: list[str] | None = None) -> None:

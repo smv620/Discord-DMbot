@@ -45,10 +45,10 @@ DAILY_CAP_DEFAULT = 400
 # answers from admin@ by hand, so a robot sending as it would look like a person's word).
 RESERVED_SENDERS = ("admin@getdmbot.com",)
 # Daily slots kept back for owner alerts: other mail stops this many short of the cap, so a flood
-# of sign-in links can't starve an alert. Three times dmbot.alerts.ALERT_DAILY_MAX because the bot,
-# the website and the host's checks (`python -m dmbot.owner_alert`, #5461) each send up to that
-# many.
-ALERT_RESERVE = 15
+# of sign-in links can't starve an alert. Four times dmbot.alerts.ALERT_DAILY_MAX because four
+# processes each send up to that many: the bot, the website, the worker and the host's checks
+# (`python -m dmbot.owner_alert`, #5461).
+ALERT_RESERVE = 20
 DAY_S = 86400
 # A Try It's sent notes (the last-day and 30-more-days emails and their private-message
 # records) have no job left after a year: a Try It can't be taken twice, because the DMbot ID

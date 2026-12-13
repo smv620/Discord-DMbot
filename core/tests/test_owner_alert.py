@@ -96,7 +96,8 @@ class TheLimitsHoldAcrossRuns(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await rig.run("MEMORY_LOW"), 0)  # (held back: still exit 0)
             self.assertEqual(len(rig.sent), 1)
             self.assertEqual(
-                logged.records[0].getMessage(), "Owner alert MEMORY_LOW: told lately, so not again"
+                logged.records[0].getMessage(),
+                "Owner alert MEMORY_LOW: held back (told lately, or today's limit is used)",
             )
             self.assertEqual(await rig.run("HOST_DISK_FULL"), 0)  # (another problem: its own hour)
             self.assertEqual(len(rig.sent), 2)
@@ -123,6 +124,18 @@ class TheLimitsHoldAcrossRuns(unittest.IsolatedAsyncioTestCase):
             await rig.run("SERVICE_RESTARTED")
             data = json.loads(rig.path.read_text(encoding="utf-8"))
             self.assertEqual(data, {"last": {"SERVICE_RESTARTED": rig.now}, "sent": [rig.now]})
+
+    async def test_times_that_cannot_be_real_do_not_hold_a_problem_back_for_good(self) -> None:
+        with TemporaryDirectory() as tmp:
+            rig = Rig(tmp)
+            for last in ("Infinity", "-Infinity", "NaN", str(rig.now + 86400)):
+                text = '{"last": {"MEMORY_LOW": ' + last + '}, "sent": [' + last + "]}"
+                rig.path.write_text(text, encoding="utf-8")
+                with self.subTest(last=last):
+                    before = len(rig.sent)
+                    self.assertEqual(await rig.run("MEMORY_LOW"), 0)
+                    self.assertEqual(len(rig.sent), before + 1)
+                    rig.now += alerts.ALERT_EVERY_S
 
     async def test_a_file_that_cannot_be_read_is_started_again_not_fatal(self) -> None:
         for junk in ("not json", '{"last": 5}', '{"last": {"MEMORY_LOW": "soon"}, "sent": []}', ""):
@@ -152,6 +165,28 @@ class WhenTheSendFails(unittest.IsolatedAsyncioTestCase):
             rig = Rig(tmp, env={**ENV, "OWNER_ALERT_EMAIL": ""})
             self.assertEqual(await rig.run("MEMORY_LOW"), 1)
             self.assertEqual(rig.sent, [])
+
+
+class TheLock(unittest.TestCase):
+    def test_a_second_run_waits_until_the_first_has_finished(self) -> None:
+        import threading
+        import time
+
+        order: list[str] = []
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / owner_alert.FILE_NAME
+
+            def second() -> None:
+                with owner_alert._locked(path):
+                    order.append("second")
+
+            with owner_alert._locked(path):
+                thread = threading.Thread(target=second)
+                thread.start()
+                time.sleep(0.2)  # (long enough for it to have run, had it not been held)
+                order.append("first")
+            thread.join(timeout=5)
+        self.assertEqual(order, ["first", "second"])
 
 
 @contextmanager

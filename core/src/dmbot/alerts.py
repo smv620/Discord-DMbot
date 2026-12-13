@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from email.message import EmailMessage
@@ -30,8 +31,9 @@ log = logging.getLogger(__name__)
 
 ALERT_EVERY_S = 3600  # one email per problem per hour
 ALERT_WINDOW_S = 24 * 3600
-# Alerts never send more than this many emails a day from one process. The bot and the website each
-# count for themselves, so mail.py keeps back twice this many slots from MAIL_DAILY_CAP.
+# Alerts never send more than this many emails a day from one process. The bot, the website, the
+# worker and the host's checks each count for themselves, so mail.py keeps back four times this many
+# slots from MAIL_DAILY_CAP.
 ALERT_DAILY_MAX = 5
 DEEPGRAM_DOWN_AFTER_S = 10 * 60  # "not answering for N minutes"
 
@@ -109,8 +111,15 @@ HOST_PROBLEMS: Mapping[str, Problem] = MappingProxyType(
         for problem in (Problem.SERVICE_RESTARTED, Problem.HOST_DISK_FULL, Problem.MEMORY_LOW)
     }
 )
-# What `Alerter.alert_host` did, so the command can give its exit code.
-SENT, HELD, FAILED = "sent", "held", "failed"
+
+
+class HostResult(enum.Enum):
+    """What `Alerter.alert_host` did, so the command can give its exit code."""
+
+    SENT = "sent"
+    HELD = "held"  # told in the last hour, or today's limit is used up: not a failure
+    FAILED = "failed"  # nothing went out
+
 
 SendEmail = Callable[[EmailMessage], Awaitable[None]]
 TellOwner = Callable[[str], Awaitable[None]]
@@ -180,26 +189,33 @@ class Alerter:
         """Take over what an earlier process remembered (the host command is a fresh process each
         time, so its once-an-hour and daily limits are kept in a small file; #5461). Names that are
         not a problem are ignored."""
+        # A time that is not a real past moment (infinite, or ahead of the clock after it was set
+        # back) would hold a problem back for good, so it is dropped: telling the owner once too
+        # often beats never.
+        now = self._clock()
+
+        def usable(when: float) -> bool:
+            return math.isfinite(when) and when <= now
+
         for name, when in last.items():
-            if name in Problem.__members__:
+            if name in Problem.__members__ and usable(float(when)):
                 self._last[Problem[name]] = float(when)
-        self._sent_at = [float(t) for t in sent_at]
+        self._sent_at = [float(t) for t in sent_at if usable(float(t))]
 
     def remembered(self) -> tuple[dict[str, float], list[float]]:
         """What `restore` takes: when each problem was last told, and when each email today went."""
         self._sent_at = [t for t in self._sent_at if self._clock() - t < ALERT_WINDOW_S]
         return {p.name: t for p, t in self._last.items()}, list(self._sent_at)
 
-    async def alert_host(self, name: str) -> str:
-        """Tell the owner about a problem the host's checks named (`HOST_PROBLEMS`): SENT, HELD
-        (told in the last hour, or today's limit is used up: not a failure) or FAILED (nothing
-        went out). An unknown name is a KeyError and sends nothing."""
+    async def alert_host(self, name: str) -> HostResult:
+        """Tell the owner about a problem the host's checks named (`HOST_PROBLEMS`). An unknown
+        name is a KeyError and sends nothing."""
         problem = HOST_PROBLEMS[name]
         now = self._clock()
         last = self._last.get(problem)
         if (last is not None and now - last < ALERT_EVERY_S) or not self._room(now):
-            return HELD
-        return SENT if await self.alert(problem) else FAILED
+            return HostResult.HELD
+        return HostResult.SENT if await self.alert(problem) else HostResult.FAILED
 
     def _room(self, now: float) -> bool:
         self._sent_at = [t for t in self._sent_at if now - t < ALERT_WINDOW_S]
