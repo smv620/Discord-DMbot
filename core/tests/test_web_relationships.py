@@ -312,6 +312,23 @@ class Shaping(unittest.TestCase):
         return {"id": tag, "a": a, "b": b, "predicate": predicate, "detail": "", "secret": False,
                 "at": at, **kw}  # fmt: skip
 
+    def test_an_ended_sighting_reads_was_in_from_both_sides(self) -> None:
+        # (#4585: the door says `ended`; only the words change, on both sides)
+        kinds = {"a": "npc", "c": "place"}
+        live = self.row("1", "a", "c", "located_in", 1)
+        old = self.row("2", "a", "c", "located_in", 2, ended=True)
+        by_id = {
+            x["id"]: x
+            for e in relationships.edges_from([live, old], can_edit=True, is_dm=True, kinds=kinds)
+            for x in e["links"]
+        }
+        self.assertEqual(
+            (by_id["1"]["words"], by_id["1"]["backAfter"]), ("was last seen in", "was last seen")
+        )
+        self.assertEqual(by_id["2"]["words"], "was in")
+        self.assertNotIn("last seen", by_id["2"]["backAfter"] + str(by_id["2"]["back"]))
+        self.assertEqual(by_id["2"]["kind"], by_id["1"]["kind"])  # (nothing else changes)
+
     def test_a_knows_line_leads_with_whether_they_met(self) -> None:
         # (#3882: the door sends knows_how; the words lead with it, the DM's feeling kept)
         rows = [self.row("1", "a", "b", "knows", 1, detail="wary", knows_how="met")]
