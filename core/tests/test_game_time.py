@@ -451,6 +451,19 @@ class TheVisits(unittest.TestCase):
         no_order = self.order_game(None).between(self.A, self.B)
         self.assertEqual(no_order["sure"], "not_known")
 
+    def test_a_later_that_raises_is_not_known(self) -> None:
+        def broken(x: Any, y: Any) -> int:
+            raise ValueError("bad record")
+
+        got = self.order_game(broken).between(self.A, self.B)
+        self.assertEqual((got["known"], got["sure"]), (False, "not_known"))
+
+    def test_a_date_against_an_undated_visit_stays_not_known(self) -> None:
+        game = self.order_game(lambda x, y: 1)
+        for other in ({"kind": "today"}, {"kind": "date", "text": "Day 3"}):
+            with self.subTest(other["kind"]):
+                self.assertEqual(game.between(self.A, other)["sure"], "not_known")
+
     def test_a_dated_visit_is_never_ordered_by_later(self) -> None:
         def boom(x: Any, y: Any) -> int:
             raise AssertionError("later was asked about a dated visit")

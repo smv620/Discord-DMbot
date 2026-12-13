@@ -428,7 +428,10 @@ class GameTime:
         x, y = self._undated(a), self._undated(b)
         if x is None or y is None:
             return None
-        later = self.later(x.order, y.order)
+        try:
+            later = self.later(x.order, y.order)
+        except Exception:  # (a record the order can't read is "not known", never a broken call)
+            return None
         if later not in (1, -1):
             return None
         return {
