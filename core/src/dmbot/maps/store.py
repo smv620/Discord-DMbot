@@ -15,6 +15,7 @@ the rolling removal of old pictures never takes it; removing the map clears that
 from __future__ import annotations
 
 import dataclasses
+import math
 import re
 import time
 from collections.abc import Callable, Collection
@@ -53,6 +54,13 @@ GONE = "That map is gone. Open the Maps page again to see it as it is now."
 DMS_FILE = (
     "This map can't be shown to the table: it came from a DM's file, so it stays with the DMs."
 )
+# The DM's own scale and pin placement on the website (#5523, MapBot slice 5a). Each refusal also
+# has a short code the page turns into its own words (`web_actions`).
+SCALE_UNITS = ("feet", "miles")  # the two `campaign_maps.scale_unit` allows
+NO_SIZE = "DMbot doesn't know this picture's size yet. Try again in a minute."
+SAME_POINT = "Those two points are the same place. Click two different points."
+BAD_DISTANCE = "Type a distance bigger than zero."
+NO_PIN = "That pin isn't on this map any more."
 
 
 class MapError(Exception):
@@ -701,6 +709,78 @@ class MapStore:
                     raise MapError(DMS_FILE)
             row = await w.update(MAPS, map_id, {"audience": audience})
             return Written(_map(row), w.batch)
+
+    async def set_scale(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        map_id: str,
+        ends: tuple[float, float, float, float],
+        distance: float,
+        unit: str,
+    ) -> Written[Map]:
+        """The DM's scale for a map (#5523): two points on the picture, as fractions, and the
+        distance between them. It is the DM's own (`scale_from = dm`, design 4.2: exact, and it
+        wins) and replaces what a read gave in the same row, as one batch, so Undo puts the old
+        value back; a later read never changes it (`positions.record_in` writes a scale only
+        where none is set). The picture's own size turns the points into a distance per pixel,
+        as a drawn scale bar does (`positions.scale_from`); the caller has checked this is a DM."""
+        if unit not in SCALE_UNITS or not math.isfinite(distance) or distance <= 0:
+            raise MapError(BAD_DISTANCE)
+        if not all(math.isfinite(x) and 0.0 <= x <= 1.0 for x in ends):
+            raise MapError(BAD)
+        async with self._memory.map_write(guild_id, campaign_id) as w:
+            await _lock(w.conn, guild_id, campaign_id)
+            current = await w.get(MAPS, map_id)
+            if current is None:
+                raise MapError(GONE)
+            if current["use_ok"] is not True:
+                raise MapError(NOT_YET)
+            width, height = current["width"], current["height"]
+            if not width or not height:
+                raise MapError(NO_SIZE)
+            x1, y1, x2, y2 = ends
+            length = math.hypot((x2 - x1) * width, (y2 - y1) * height)
+            if length < 1.0:
+                raise MapError(SAME_POINT)
+            row = await w.update(
+                MAPS,
+                map_id,
+                {"scale_value": distance / length, "scale_unit": unit, "scale_from": "dm"},
+            )
+            return Written(_map(row), w.batch)
+
+    async def move_pin(
+        self, guild_id: int, campaign_id: str, map_id: str, pin_id: str, x: float, y: float
+    ) -> Written[Map]:
+        """The DM drags one pin to where the place really is (#5523). The pin's own row changes
+        (a place has one open pin on a map, so there is never a second one): its point, and it
+        becomes the DM's (`source = dm`, `status = confirmed`), so a later read keeps it
+        (`positions.record_in` never touches a place that has a pin). One batch, so Undo puts
+        the old point and source back. The caller has checked this is a DM."""
+        if not (math.isfinite(x) and math.isfinite(y) and 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            raise MapError(BAD)
+        async with self._memory.map_write(guild_id, campaign_id) as w:
+            await _lock(w.conn, guild_id, campaign_id)
+            current = await w.get(MAPS, map_id)
+            if current is None:
+                raise MapError(GONE)
+            if current["use_ok"] is not True:
+                raise MapError(NOT_YET)
+            pin = await w.get(MAP_FEATURES, pin_id)
+            if (
+                pin is None
+                or pin["map_id"] != map_id
+                or pin["shape"] != "pin"
+                or pin["status"] == "rejected"
+            ):
+                raise MapError(NO_PIN)
+            await w.update(
+                MAP_FEATURES,
+                pin_id,
+                {"points": [x, y], "source": "dm", "status": "confirmed"},
+            )
+            return Written(_map(current), w.batch)
 
     async def remove_map(self, guild_id: int, campaign_id: str, map_id: str) -> Written[Map | None]:
         """Take a picture's map status away (a DM can always; its poster can too). The picture

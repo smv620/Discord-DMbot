@@ -13,6 +13,7 @@ A campaign is named by `<server>.<campaign>`, as for the recap and transcript pa
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from typing import Any
 
@@ -27,6 +28,8 @@ from dmbot.web.recaps import RecapError, _guild_of, _scoped
 from dmbot.web.sessions import Session
 from dmbot.web.who_knows import who_text
 
+log = logging.getLogger(__name__)
+DESCRIBED_ASKED = 200  # most ids asked at once; the door (0687) takes ids[1:200], keep equal
 PAGE_SIZE = 50  # the page's usual size (it was Discord's 20 until the compact list, 2026-10-27)
 PAGE_SIZES = (20, 50, 200, 500)  # what the page's "Names per page" offers; nothing else is asked
 KINDS_MAX = 40  # most kinds ticked at once (there are fewer than this)
@@ -111,6 +114,38 @@ async def list_sources(db: Database, session: Session, ref: str) -> dict[str, An
     return {"sources": list(got["sources"])}
 
 
+async def _mark_described(
+    db: Database, session: Session, guild_id: int, campaign_id: str, names: list[dict[str, Any]]
+) -> None:
+    """`described: true` on a listed entry that is a thing or a place the story keeps coming back
+    to with no name of its own (#5175, `memory_entities.described`), so its row says so. The door
+    gives the mark only for names this reader may see, and never the story's words. A failed look
+    leaves the rows as they are: the page then simply shows no mark."""
+    keys: set[str] = set()
+    try:
+        async with db.user(session.user_id, session=session.id_hash) as conn:
+            await _scoped(conn, guild_id)
+            for start in range(0, len(names), DESCRIBED_ASKED):
+                cur = await conn.execute(
+                    "SELECT dmbot_web_described(%s, %s, %s) AS r",
+                    (
+                        guild_id,
+                        campaign_id,
+                        [str(n["id"]) for n in names[start : start + DESCRIBED_ASKED]],
+                    ),
+                )
+                found = await cur.fetchone()
+                marked = found["r"] if found else None
+                if isinstance(marked, list):
+                    keys.update(str(i) for i in marked)
+    except Exception:  # (the mark is a nicety: the list must still draw)
+        log.warning("The described marks could not be read", exc_info=True)
+        return
+    for row in names:
+        if str(row["id"]) in keys:
+            row["described"] = True
+
+
 async def read_page(
     db: Database,
     session: Session,
@@ -185,6 +220,8 @@ async def read_page(
     names = got["names"]
     for row in names:
         _label_unnamed(row)
+    if names:
+        await _mark_described(db, session, guild_id, campaign_id, names)
     if got["canEdit"] and names:
         await _add_said_as(db, session, guild_id, campaign_id, names)
         await _add_scenes(db, session, guild_id, campaign_id, names)

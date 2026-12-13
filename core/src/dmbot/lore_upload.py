@@ -345,6 +345,7 @@ async def _read(
                         started=time.monotonic(),
                         progress=report,
                         choice=claim.choice,
+                        uploader_id=claim.user_id,  # (the sender, checked as a DM above)
                     )
         except asyncio.CancelledError:
             if (

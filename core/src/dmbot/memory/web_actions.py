@@ -259,10 +259,57 @@ CLUE_ACTIONS = ("clue-add", "clue-word", "clue-off", "clue-undo")
 # is the place's land, climate and ruler.)
 MAPS_PAGE_ACTIONS = (
     "maps-use", "maps-show", "maps-remove", "maps-takeback", "maps-undo", "maps-add",
+    "maps-scale", "maps-pin",
 )  # fmt: skip
+# The DM's own scale and pin placement on the Maps page (#5523): the refusals the page words itself
+MAP_WORKBENCH_ERRORS = {
+    "same_point": "map_same_point", "no_size": "map_no_size", "bad_distance": "map_bad_distance",
+    "no_pin": "map_no_pin", "not_yet": "map_not_yet",
+}  # fmt: skip
 # What a campaign's player (not a DM) may do on the Maps page: send a map, take back their own, and
 # Undo one of those two; the map store checks it is their own map (#4347)
 PLAYER_MAPS_ACTIONS = ("maps-add", "maps-takeback", "maps-undo")
+
+
+async def _map_workbench(
+    maps: MapStore, guild_id: int, cid: str, a: Action, map_id: str, rest: str
+) -> Outcome:
+    """The DM's own scale (`<x1> <y1> <x2> <y2> <distance> <unit>`) or pin (`<pin id> <x> <y>`) on a
+    map (#5523). The door checked each text's shape; the store checks the rest again. One change,
+    one batch, so the page's ↩ Undo (`maps-undo`) takes it back."""
+    from dmbot.maps import store as map_store
+    from dmbot.maps.store import MapError
+
+    parts = rest.split()
+    try:
+        if a.action == "maps-scale":
+            if len(parts) != 6:
+                return _failed(FAILED)
+            x1, y1, x2, y2, distance = (float(p) for p in parts[:5])
+            written = await maps.set_scale(
+                guild_id, cid, map_id, (x1, y1, x2, y2), distance, parts[5]
+            )
+        else:
+            if len(parts) != 3:
+                return _failed(FAILED)
+            written = await maps.move_pin(
+                guild_id, cid, map_id, parts[0], float(parts[1]), float(parts[2])
+            )
+    except ValueError:
+        return _failed(FAILED)
+    except MapError as exc:
+        sentence = str(exc)
+        for words, code in (
+            (map_store.SAME_POINT, "same_point"),
+            (map_store.NO_SIZE, "no_size"),
+            (map_store.BAD_DISTANCE, "bad_distance"),
+            (map_store.NO_PIN, "no_pin"),
+            (map_store.NOT_YET, "not_yet"),
+        ):
+            if sentence == words:
+                return _failed(MAP_WORKBENCH_ERRORS[code])
+        return _failed(GONE)
+    return Outcome(batches=(written.batch,) if written.batch is not None else ())
 
 
 async def _map_fact(
@@ -772,7 +819,15 @@ class ActionStore:
                     # `own_only`: a person who is not a DM may Undo only what a player may do
                     ["maps-add", "maps-takeback"]
                     if own_only
-                    else ["maps-use", "maps-show", "maps-remove", "maps-takeback", "maps-add"],
+                    else [
+                        "maps-use",
+                        "maps-show",
+                        "maps-remove",
+                        "maps-takeback",
+                        "maps-add",
+                        "maps-scale",
+                        "maps-pin",
+                    ],
                     batch,
                 ),
             )
@@ -2845,6 +2900,8 @@ async def _maps(
     map_id, _, word = a.text.partition(" ")
     made: int | None  # the change the press made, for the page's Undo (none when nothing changed)
     try:
+        if a.action in ("maps-scale", "maps-pin"):
+            return await _map_workbench(maps, guild_id, cid, a, map_id, word)
         if a.action == "maps-use":
             made = (
                 await maps.answer_use(

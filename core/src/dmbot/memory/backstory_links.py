@@ -22,7 +22,7 @@ from psycopg.types.json import Jsonb
 
 from dmbot.db import Database
 from dmbot.memory import reputation_words, route_words
-from dmbot.memory.models import BACKGROUND_SOURCE, WHEN_WORDS_MAX, is_id
+from dmbot.memory.models import BACKGROUND_SOURCE, UPLOAD_UNKNOWN, WHEN_WORDS_MAX, is_id
 from dmbot.memory.models import END_REASONS as HAND_OVERS
 from dmbot.memory.pronouns import is_pronoun
 from dmbot.memory.store import TRAVELS_WITH, companion_order
@@ -98,6 +98,9 @@ class NewLink:
     assumed: bool = False
     # When a visit happened, in the text's own words, checked against the quote (#5398), else ""
     when_said: str = ""
+    # The upload's kind (#5519, `models.UPLOAD_KINDS`): decided when it was read (own writing only
+    # for a DM's upload) and copied to the kept connection's source, never assumed at the keep
+    upload_kind: str = UPLOAD_UNKNOWN
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +122,7 @@ class NewWhich:
     known_by: str = ""  # as on `NewLink`
     world: int = 0  # as on `NewLink`
     when_said: str = ""  # as on `NewLink`: a visit's time words, kept through the pick (#5402)
+    upload_kind: str = UPLOAD_UNKNOWN  # as on `NewLink` (#5519), kept through the pick
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +182,7 @@ class Waiting:
     # kept row, whose view is the gate's (Supervisor's ruling (a) on #4823)
     clue_end: bool = False
     when_said: str = ""  # a visit's time words from the text (#5398), else ""
+    upload_kind: str = UPLOAD_UNKNOWN  # as on `NewLink` (#5519): what the kept source records
 
     @property
     def own_secret(self) -> bool:
@@ -260,16 +265,17 @@ class BackstoryLinks:
                     "INSERT INTO backstory_links (guild_id, campaign_id, subject_id, predicate,"
                     " object_id, quote, secret, detail, truth, created_at, upload, decided,"
                     " known_by, world, inferred_reason, npc_guesses, hand_over_from, hand_over,"
-                    " assumed, inferred_sure, when_said)"
+                    " assumed, inferred_sure, when_said, upload_kind)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                    " %s, %s, %s, %s)"
+                    " %s, %s, %s, %s, %s)"
                     " ON CONFLICT DO NOTHING",  # (a pair already waiting keeps its first check)
                     (guild_id, campaign_id, link.subject_id, link.predicate, link.object_id,
                      link.quote[:QUOTE_MAX], link.secret, link.detail, link.truth, now,
                      link.upload[:UPLOAD_MAX], link.decided[:DECIDED_MAX], link.known_by[:ID_MAX],
                      int(link.world), link.inferred[:INFERRED_MAX],
                      Jsonb(_guesses(link.npc_guesses)), *_hand_over(link), link.assumed,
-                     bool(link.inferred and link.inferred_sure), link.when_said[:WHEN_WORDS_MAX]),
+                     bool(link.inferred and link.inferred_sure), link.when_said[:WHEN_WORDS_MAX],
+                     link.upload_kind),
                 )  # fmt: skip
                 added += cur.rowcount
                 if cur.rowcount == 0 and link.truth and not link.inferred:
@@ -302,13 +308,14 @@ class BackstoryLinks:
                     await conn.execute(
                         "UPDATE backstory_links SET assumed = false, quote = %s, secret = %s,"
                         " detail = %s, truth = %s, upload = %s, decided = %s, known_by = %s,"
-                        " world = %s, created_at = %s WHERE guild_id = %s AND campaign_id = %s"
+                        " world = %s, created_at = %s, upload_kind = %s"
+                        " WHERE guild_id = %s AND campaign_id = %s"
                         " AND subject_id = %s AND predicate = %s AND object_id = %s AND means = %s"
                         " AND assumed",
                         (link.quote[:QUOTE_MAX], link.secret, link.detail, link.truth,
                          link.upload[:UPLOAD_MAX], link.decided[:DECIDED_MAX],
-                         link.known_by[:ID_MAX], int(link.world), now, guild_id, campaign_id,
-                         link.subject_id, link.predicate, link.object_id,
+                         link.known_by[:ID_MAX], int(link.world), now, link.upload_kind,
+                         guild_id, campaign_id, link.subject_id, link.predicate, link.object_id,
                          _means(link.predicate, link.detail)),
                     )  # fmt: skip
                 if cur.rowcount == 0 and not link.inferred:
@@ -382,14 +389,15 @@ class BackstoryLinks:
                 cur = await conn.execute(
                     "INSERT INTO backstory_which (guild_id, campaign_id, other_id,"
                     " other_is_subject, predicate, word, candidates, quote, secret, detail, truth,"
-                    " upload, created_at, decided, known_by, world, when_said) VALUES (%s, %s, %s,"
-                    " %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " upload, created_at, decided, known_by, world, when_said, upload_kind)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+                    " %s)"
                     " ON CONFLICT DO NOTHING",
                     (guild_id, campaign_id, w.other_id, w.other_is_subject, w.predicate,
                      w.word[:80], candidates,
                      w.quote[:QUOTE_MAX], w.secret, w.detail, w.truth, w.upload[:UPLOAD_MAX], now,
                      w.decided[:DECIDED_MAX], w.known_by[:ID_MAX], int(w.world),
-                     w.when_said[:WHEN_WORDS_MAX]),
+                     w.when_said[:WHEN_WORDS_MAX], w.upload_kind),
                 )  # fmt: skip
                 added += cur.rowcount
         return added
@@ -466,7 +474,7 @@ class BackstoryLinks:
             await self._lock(conn, campaign_id)
             cur = await conn.execute(
                 "SELECT other_id, other_is_subject, predicate, candidates, quote, secret, detail,"
-                " truth, upload, created_at, decided, known_by, world, when_said"
+                " truth, upload, created_at, decided, known_by, world, when_said, upload_kind"
                 " FROM backstory_which"
                 " WHERE guild_id = %s AND campaign_id = %s AND id = %s",
                 (guild_id, campaign_id, which_id),
@@ -526,12 +534,12 @@ class BackstoryLinks:
                     await conn.execute(
                         "INSERT INTO backstory_links (guild_id, campaign_id, subject_id, predicate,"
                         " object_id, quote, secret, detail, truth, created_at, upload, decided,"
-                        " known_by, world, when_said) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                        " %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                        " known_by, world, when_said, upload_kind) VALUES (%s, %s, %s, %s, %s, %s,"
+                        " %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
                         (guild_id, campaign_id, a, row["predicate"], b, row["quote"],
                          row["secret"], row["detail"], row["truth"], row["created_at"],
                          row["upload"], decided, row["known_by"], int(row["world"]),
-                         row["when_said"]),  # (its time words go on with the pick, #5402)
+                         row["when_said"], row["upload_kind"]),  # (and its time words, #5402)
                     )  # fmt: skip
             await conn.execute(
                 "DELETE FROM backstory_which WHERE guild_id = %s AND campaign_id = %s AND id = %s",
@@ -557,7 +565,7 @@ class BackstoryLinks:
             cur = await conn.execute(
                 "SELECT id, subject_id, predicate, object_id, quote, secret, detail, truth,"
                 " created_at, upload, told, decided, known_by, world, inferred_reason, npc_guesses,"
-                " hand_over_from, hand_over, assumed, inferred_sure, when_said"
+                " hand_over_from, hand_over, assumed, inferred_sure, when_said, upload_kind"
                 " FROM backstory_links"
                 " WHERE guild_id = %s AND campaign_id = %s AND assumed = %s"
                 " ORDER BY created_at, subject_id, predicate, object_id",
@@ -629,7 +637,7 @@ class BackstoryLinks:
                         str(entities[prev]["name"]) if prev else "",
                         str(r["hand_over"]) if prev else "", bool(r["assumed"]),
                         bool(r["inferred_sure"]), hidden and not r["secret"],
-                        str(r["when_said"] or ""),
+                        str(r["when_said"] or ""), str(r["upload_kind"]),
                     )
                 )  # fmt: skip
             # Deletes first, then inserts: a moved row may land on a key a dropped row had.
@@ -640,20 +648,21 @@ class BackstoryLinks:
                     "INSERT INTO backstory_links (guild_id, campaign_id, subject_id,"
                     " predicate, object_id, quote, secret, detail, truth, created_at, id, upload,"
                     " told, decided, known_by, world, inferred_reason, npc_guesses,"
-                    " hand_over_from, hand_over, assumed, inferred_sure, when_said)"
+                    " hand_over_from, hand_over, assumed, inferred_sure, when_said, upload_kind)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                    " %s, %s, %s, %s, %s, %s)"
+                    " %s, %s, %s, %s, %s, %s, %s)"
                     # (a stated one moved by a merge onto a key DMbot's assumption holds takes it
                     # over: the DM's question is never lost to a guess, #4173 slice 3)
                     " ON CONFLICT (guild_id, campaign_id, subject_id, predicate, object_id, means)"
                     " DO UPDATE SET assumed = false, quote = EXCLUDED.quote,"
-                    " secret = EXCLUDED.secret, detail = EXCLUDED.detail, upload = EXCLUDED.upload"
+                    " secret = EXCLUDED.secret, detail = EXCLUDED.detail, upload = EXCLUDED.upload,"
+                    " upload_kind = EXCLUDED.upload_kind"
                     " WHERE backstory_links.assumed AND NOT EXCLUDED.assumed",
                     (guild_id, campaign_id, a, predicate, b, r["quote"], r["secret"],
                      r["detail"], r["truth"], r["created_at"], r["id"], r["upload"], r["told"],
                      r["decided"], r["known_by"], int(r["world"]), r["inferred_reason"],
                      Jsonb(_guesses(r["npc_guesses"])), r["hand_over_from"], r["hand_over"],
-                     r["assumed"], r["inferred_sure"], r["when_said"]),
+                     r["assumed"], r["inferred_sure"], r["when_said"], r["upload_kind"]),
                 )  # fmt: skip
         return out
 

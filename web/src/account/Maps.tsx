@@ -155,7 +155,7 @@ export default function Maps({ api, refId }: { api: AccountApi; refId: string })
               </p>
             )}
             {MAP_PINS_LIVE && read.canManage && pinsOpen === m.id && (
-              <LazyPanel load={() => import("./MapPins")} what="the pins and scale of this map" props={{ api, campaignRef: refId, map: m }} />
+              <LazyPanel load={() => import("./MapPins")} what="the pins and scale of this map" props={{ api, campaignRef: refId, map: m }} key={m.id} />
             )}
             {read.canManage && m.state === "waiting" && (
               <div class="stack">
