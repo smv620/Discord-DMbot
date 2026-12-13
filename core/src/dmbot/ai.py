@@ -30,7 +30,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -438,6 +438,132 @@ class Reply:
         False  # the service declined (stop reason "refusal"): the text is not the answer
     )
     stop: str = ""  # the service's own word for why it stopped (end_turn, max_tokens ...)
+    # Tool use (#5469): what the model asked to run, and its whole reply as the service sent it,
+    # which goes back unchanged beside the results. Both empty for every ordinary call.
+    tool_calls: tuple[ToolCall, ...] = ()
+    assistant_content: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Tool:
+    """One tool the model may call (#5469). `schema` is the JSON Schema of its input: fixed fields,
+    nothing extra (`additionalProperties` false, added here), so a call can't carry more than the
+    caller meant to take. The list a caller offers is the same bytes on every call, so the
+    service's remembered system text stays remembered."""
+
+    name: str
+    description: str
+    schema: dict[str, Any]
+
+    def accepts(self, value: object) -> bool:
+        """Whether a call's input fits `schema`, checked here whatever the service enforced (a
+        model's JSON is never trusted): objects with exactly the declared fields, strings,
+        whole numbers and the listed values only."""
+        return _fits(self.schema, value)
+
+    def definition(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "input_schema": _closed(self.schema),
+            "strict": True,
+        }
+
+
+def _closed(schema: dict[str, Any]) -> dict[str, Any]:
+    """The schema with `additionalProperties` false on every object in it (strict tools need it
+    on nested ones too) and every property required."""
+    out = dict(schema)
+    if out.get("type") == "object":
+        props = {k: _closed(v) for k, v in out.get("properties", {}).items()}
+        out.update(properties=props, required=list(props), additionalProperties=False)
+    return out
+
+
+def _fits(schema: dict[str, Any], value: object) -> bool:
+    kind = schema.get("type")
+    if "enum" in schema and value not in schema["enum"]:
+        return False
+    if kind == "object":
+        props = schema.get("properties", {})
+        if not isinstance(value, dict) or set(value) != set(props):  # (strict: every field)
+            return False
+        return all(_fits(props[k], v) for k, v in value.items())
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "integer":
+        return type(value) is int
+    return False  # (a type this check doesn't know is refused, never waved through)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """One call the model made: the service's id for it, the tool's name and the input."""
+
+    id: str
+    name: str
+    input: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    """What a tool gave back, as text for the model. `error` marks a call that failed: it still
+    gets a result, never dropped (the service refuses a reply that leaves one out)."""
+
+    text: str
+    error: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ToolTrace:
+    """One call and its result, kept with the answer's lineage (#933)."""
+
+    call: ToolCall
+    result: ToolResult
+
+
+@dataclass(frozen=True, slots=True)
+class ToolReply:
+    """The answer after any tool rounds: the last reply and every call made on the way."""
+
+    reply: Reply
+    trace: tuple[ToolTrace, ...] = ()
+    rounds: int = 0
+
+
+ToolRunner = Callable[[ToolCall], Awaitable[ToolResult]]
+MAX_TOOL_ROUNDS = 2  # (the Expert's note: at most two rounds of tools, then the answer)
+TOOLS_TIMEOUT_S = 1.0  # all the tools of one round together
+NO_RESULT = "That didn't work."  # (what the model is told when a tool raised or ran out of time)
+
+
+async def _run_tools(
+    calls: Sequence[ToolCall], tools: Sequence[Tool], run: ToolRunner, timeout_s: float
+) -> list[ToolResult]:
+    """Run every call of one reply, together, and give one result for each, in order. A tool that
+    raises, is not one of the offered, has an input that doesn't fit its schema, or is still going
+    at `timeout_s` gives an error result. Logs: names, counts and timings only, never an input or a
+    result (they hold the story's names)."""
+    by_name = {t.name: t for t in tools}
+
+    async def one(call: ToolCall) -> ToolResult:
+        tool = by_name.get(call.name)
+        if tool is None or not tool.accepts(call.input):
+            return ToolResult(NO_RESULT, error=True)
+        try:
+            return await run(call)
+        except Exception:  # (a tool's own failure: counts-only log, the model gets a plain error)
+            log.warning("A tool call failed: tool=%s", call.name)
+            return ToolResult(NO_RESULT, error=True)
+
+    tasks = [asyncio.ensure_future(one(c)) for c in calls]
+    _, pending = await asyncio.wait(tasks, timeout=timeout_s)
+    for task in pending:  # (only the stragglers fail: a finished tool keeps its result)
+        task.cancel()
+    if pending:
+        log.warning("%d of %d tool calls took over %s seconds", len(pending), len(calls), timeout_s)
+        await asyncio.gather(*pending, return_exceptions=True)
+    return [ToolResult(NO_RESULT, error=True) if t in pending else t.result() for t in tasks]
 
 
 def _model_unavailable(status: int, body_text: str) -> bool:
@@ -522,6 +648,31 @@ class TierClient:
             schema=schema,
             images=images,
             **extra,  # (only when used, so a stand-in client without it is unaffected)
+        )
+
+    async def complete_with_tools(
+        self,
+        system: str,
+        text: str,
+        *,
+        tools: Sequence[Tool],
+        run: ToolRunner,
+        max_tokens: int = 8000,
+        max_rounds: int = MAX_TOOL_ROUNDS,
+        tools_timeout_s: float = TOOLS_TIMEOUT_S,
+    ) -> ToolReply:
+        """`complete`, with `tools` offered: see `AnthropicClient.complete_with_tools`."""
+        return await self._client.complete_with_tools(
+            system,
+            text,
+            tier=self.tier,
+            tools=tools,
+            run=run,
+            max_tokens=max_tokens,
+            max_rounds=max_rounds,
+            tools_timeout_s=tools_timeout_s,
+            feature=self.feature,
+            cache_system=self.cache_system,
         )
 
 
@@ -769,6 +920,9 @@ class AnthropicClient:
         schema: dict[str, Any] | None = None,
         images: Sequence[Image] = (),
         cache_prefix: str = "",
+        tools: Sequence[Tool] = (),
+        follow_up: Sequence[dict[str, Any]] = (),
+        tools_off: bool = False,
     ) -> Reply:
         """One request on `tier`: `system` instructions, `text` as the user's message (after any
         `images`, #2450). `cache_prefix`: the front of that message, marked to be remembered
@@ -791,6 +945,9 @@ class AnthropicClient:
                 schema=schema,
                 images=images,
                 cache_prefix=cache_prefix,
+                tools=tools,
+                follow_up=follow_up,
+                tools_off=tools_off,
             )
         except BaseException as exc:
             ai_feed.failed(
@@ -811,6 +968,80 @@ class AnthropicClient:
         service_spend.record_ai(reply, feature)  # (business totals for the Costs page, #3672)
         return reply
 
+    async def complete_with_tools(
+        self,
+        system: str,
+        text: str,
+        *,
+        tier: AIModelTier,
+        tools: Sequence[Tool],
+        run: ToolRunner,
+        max_tokens: int = 8000,
+        max_rounds: int = MAX_TOOL_ROUNDS,
+        tools_timeout_s: float = TOOLS_TIMEOUT_S,
+        feature: str | None = None,
+        cache_system: bool = False,
+    ) -> ToolReply:
+        """`complete` with `tools` offered (#5469). A reply with no tool call is the answer, and
+        costs nothing extra. Otherwise every call of the reply is run together (`run`, all within
+        `tools_timeout_s`), each gets a result, and the results go back in ONE message with the
+        model's reply unchanged; at most `max_rounds` times, the last with tools allowed no more
+        so the model must answer. Each request is an ordinary `complete` (spend, feed, fallback).
+        Gemini cannot take tools here: the creative tier's request leaves them out.
+
+        `run` is given every call of one reply together and must return a result for each, in
+        order: a call without a result makes the service refuse the next request. `max_tokens`
+        must leave room for a reply that holds a call (a sidebar's short answer cap is too small).
+        A reply that stopped at the limit or was refused is never run: it is an error."""
+        follow_up: list[dict[str, Any]] = []
+        trace: list[ToolTrace] = []
+        rounds = 0
+        reply = await self.complete(
+            system,
+            text,
+            tier=tier,
+            max_tokens=max_tokens,
+            feature=feature,
+            cache_system=cache_system,
+            tools=tools,
+        )
+        while reply.tool_calls and rounds < max_rounds:
+            if reply.cut or reply.refused:  # (a half-written call is never run)
+                log.warning("A reply with a tool call was cut off or refused")
+                raise AIError(FAILED)
+            rounds += 1
+            results = await _run_tools(reply.tool_calls, tools, run, tools_timeout_s)
+            trace += [ToolTrace(c, r) for c, r in zip(reply.tool_calls, results, strict=True)]
+            follow_up += [
+                {"role": "assistant", "content": list(reply.assistant_content)},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": c.id,
+                            "content": r.text,
+                            **({"is_error": True} if r.error else {}),
+                        }
+                        for c, r in zip(reply.tool_calls, results, strict=True)
+                    ],
+                },
+            ]
+            reply = await self.complete(
+                system,
+                text,
+                tier=tier,
+                max_tokens=max_tokens,
+                feature=feature,
+                cache_system=cache_system,
+                tools=tools,
+                follow_up=follow_up,
+                tools_off=rounds >= max_rounds,
+            )
+        if reply.tool_calls:  # (asked again after the last round: there is no answer to give)
+            raise AIError(FAILED)
+        return ToolReply(reply, tuple(trace), rounds)
+
     async def _complete(
         self,
         system: str,
@@ -823,6 +1054,9 @@ class AnthropicClient:
         schema: dict[str, Any] | None = None,
         images: Sequence[Image] = (),
         cache_prefix: str = "",
+        tools: Sequence[Tool] = (),
+        follow_up: Sequence[dict[str, Any]] = (),
+        tools_off: bool = False,
     ) -> Reply:
         chain = self._chain(tier)
         unavailable: list[tuple[AIModelTier, str]] = []  # refused on this call (tier, model)
@@ -831,6 +1065,16 @@ class AnthropicClient:
             lower = chain[position + 1] if position + 1 < len(chain) else None
             room = answer_room(max_tokens, model, live=live)
             try:
+                if (
+                    (tools or follow_up)
+                    and self._gemini is not None
+                    and step is AIModelTier.CREATIVE
+                ):
+                    # Gemini's request has no tool use here: a tool conversation on it would answer
+                    # blind (the results never sent). That step is skipped, never half-served.
+                    if lower is None:
+                        raise AIError(FAILED)
+                    continue
                 if self._gemini is not None and step is AIModelTier.CREATIVE:
                     # The room for Gemini's own model (`model` is the creative step's, a Gemini
                     # name here): never below the generous floor (#2596, its thinking counts
@@ -862,6 +1106,9 @@ class AnthropicClient:
                         images=images,
                         live=live,
                         cache_prefix=cache_prefix,
+                        tools=tools,
+                        follow_up=follow_up,
+                        tools_off=tools_off,
                     )
             except _ModelRefused as refused:
                 if lower is None:
@@ -915,7 +1162,13 @@ class AnthropicClient:
         images: Sequence[Image] = (),
         live: bool = False,
         cache_prefix: str = "",
+        tools: Sequence[Tool] = (),
+        follow_up: Sequence[dict[str, Any]] = (),
+        tools_off: bool = False,
     ) -> Reply:
+        # `tools` (#5469): offered with the model free to choose them (`auto`); `follow_up` is the
+        # messages after the question (the model's own reply and the results, sent back unchanged);
+        # `tools_off` keeps the tools listed (the reply still holds tool blocks) but allows none.
         # `live`: a table answer keeps the short wait (`LIVE_TIMEOUT_S`).
         # `images`: each goes in as an image block before the text, base64 (#2450).
         # `schema`: structured outputs (#2039). The Messages API takes `output_config.format`
@@ -958,8 +1211,11 @@ class AnthropicClient:
                 if cache_system
                 else system
             ),
-            "messages": [{"role": "user", "content": content}],
+            "messages": [{"role": "user", "content": content}, *follow_up],
         }
+        if tools:
+            body["tools"] = [t.definition() for t in tools]
+            body["tool_choice"] = {"type": "none" if tools_off else "auto"}
         if schema is not None:
             body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
         headers = {
@@ -1026,6 +1282,19 @@ class AnthropicClient:
         )
         blocks = [b for b in data.get("content", []) if isinstance(b, dict)]
         answer = "".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
+        used = [b for b in blocks if b.get("type") == "tool_use"]
+        calls = tuple(
+            ToolCall(b["id"], b["name"], b["input"])
+            for b in used
+            if isinstance(b.get("id"), str)
+            and isinstance(b.get("name"), str)
+            and isinstance(b.get("input"), dict)
+        )
+        if len(calls) != len(used) or (data.get("stop_reason") == "tool_use" and not calls):
+            # A call that can't be read can't be answered with a result, and the service refuses
+            # a reply left with a call and no result: the whole reply is unusable.
+            log.error("AI answer held a tool call in an unexpected shape")
+            raise AIError(FAILED)
         reply = Reply(
             answer,
             cut=data.get("stop_reason") == "max_tokens",
@@ -1036,6 +1305,8 @@ class AnthropicClient:
             cache_write_tokens=count("cache_creation_input_tokens"),
             refused=data.get("stop_reason") == "refusal",
             stop=data["stop_reason"] if isinstance(data.get("stop_reason"), str) else "",
+            tool_calls=calls,
+            assistant_content=tuple(blocks) if calls else (),
         )
         if self._watch is not None:
             # `input_tokens` leaves out what the cache wrote or read. A write is charged 1.25
