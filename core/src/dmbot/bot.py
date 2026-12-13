@@ -565,6 +565,7 @@ from dmbot.rules.web_updates import RuleTools, TakeStore
 from dmbot.rules.wins import RuleRef, Win, WinsSection, WinsStore
 from dmbot.said_as.recogniser import WorkerRecogniser
 from dmbot.sessions import SavedSession, SessionStore
+from dmbot.sidebar import dates as sidebar_dates
 from dmbot.sidebar import knowledge
 from dmbot.sidebar import rule_clash as sidebar_rule_clash
 from dmbot.sidebar.answer import PROMPT_VERSION as SIDEBAR_PROMPT_VERSION
@@ -4674,6 +4675,25 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 return None
             return stored.calendar, None if stored.split else stored.clock.minute
 
+        async def group_dates(
+            campaign: Campaign, asker_id: int
+        ) -> tuple[Calendar, int, str] | None:
+            # A split party's table question (#5469 5b): the asker's own group's day and name, only
+            # where the players are shown that group's line (the table's chat exists), and only
+            # when exactly one group is known for the asker. Day only: never the time of day.
+            if self.clocks is None or campaign.table_chat_id is None:
+                return None
+            stored = await self.clocks.get(campaign.guild_id, campaign.id)
+            if stored is None or not stored.split:
+                return None
+            position = await self.clocks.group_of_user(campaign.guild_id, campaign.id, asker_id)
+            return sidebar_dates.own_group_day(
+                stored.calendar,
+                stored.groups,
+                position,
+                players_see=campaign.table_chat_id is not None,
+            )
+
         async def events(campaign: Campaign) -> Sequence[Event]:
             # The DM's date tools (#5469): see `sidebar.dm_events`. Never for a table question.
             async def rest() -> int | None:
@@ -4737,6 +4757,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             settled=settled,
             dates=dates,
             events=events,
+            group_dates=group_dates,
             time_tools_on=self.settings.sidebar_time_tools,
         )
 

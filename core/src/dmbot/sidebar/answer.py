@@ -50,6 +50,7 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 PROMPT_VERSION = "sidebar-14"  # bump when SYSTEM or the reply form changes (it is recorded)
+GROUP_DAY_WAIT_S = 1.0  # (a split party's group day: one second, then no date)
 TOOL_BUDGET_S = 12  # the whole answer when a tool round may run (Expert note, ruled on #5469)
 TOOL_CALL_S = 5  # one request inside it
 TOOL_MAX_TOKENS = 600  # a reply that holds a call needs room; 4 times a live answer (CLAUDE.md)
@@ -211,6 +212,9 @@ People = Callable[[Campaign], Awaitable[Sequence[str]]]
 # The campaign's calendar and the game minute the asker may be told (None: no clock, or a split
 # party, whose groups' times are the DM's), for date questions (#5465).
 Dates = Callable[[Campaign], Awaitable[tuple[Calendar, int | None] | None]]
+# A split party's table question: (calendar, the asker's own group's day, that group's name), or
+# None ("one for your DM"). Asked only for a table question while the party is split (#5469 5b).
+GroupDates = Callable[[Campaign, int], Awaitable[tuple[Calendar, int, str] | None]]
 # The DM's events with a time (a confirmed visit, a time limit, a rest) for the date tools (#5469).
 Events = Callable[[Campaign], Awaitable[Sequence[Event]]]
 # What the DM has confirmed around these entries (their ids), for the audience "players" (#1370).
@@ -523,6 +527,7 @@ class Sidebar:
         settled: SettledPairs | None = None,
         dates: Dates | None = None,
         events: Events | None = None,
+        group_dates: GroupDates | None = None,
         time_tools_on: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -538,6 +543,7 @@ class Sidebar:
         self._brews = brews
         self._settled = settled
         self._dates = dates
+        self._group_dates = group_dates
         self._events = events
         # The game-time tools (#5469) are off until dev1's live run meets the bar. A table question
         # gets the dates only: no events reader is ever handed to its tool runner (slice 5a).
@@ -635,10 +641,22 @@ class Sidebar:
         about = brief = given = None
         if self._dates is not None:
             given = await self._safely(self._dates(campaign), None, "calendar")
+            group = ""
+            if (
+                table
+                and self._time_tools  # (with the setting off, a table's prompt is as before)
+                and given is not None
+                and given[1] is None
+                and self._group_dates is not None
+            ):
+                # A split party: the table is told only its asker's own group's day, by name.
+                own = await self._safely(self._group_day(campaign, asker_id), None, "group day")
+                if own is not None:
+                    given, group = (own[0], own[1]), own[2]
             if given is not None:
                 # Every prompt carries the two-line summary, in the system text (it changes only
                 # with the day); the full list and the rule come only with a date question.
-                brief = dates.summary(*given)
+                brief = dates.summary(*given, group=group)
                 about = dates.section(question, *given)
         if ctx.homebrew:
             system += HOMEBREW_RULES
@@ -858,6 +876,15 @@ class Sidebar:
         except Exception:
             log.exception("The sidebar couldn't read %s; answering without them", what)
             return fallback
+
+    async def _group_day(
+        self, campaign: Campaign, asker_id: int
+    ) -> tuple[Calendar, int, str] | None:
+        """The asker's own group's day, within a second: a slow read is no date for the table
+        (never a slow answer)."""
+        assert self._group_dates is not None
+        async with asyncio.timeout(GROUP_DAY_WAIT_S):
+            return await self._group_dates(campaign, asker_id)
 
     def _careful(self) -> AIClient | None:
         """The careful client, unless it ends up on the same model as the quick one (the

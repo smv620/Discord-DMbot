@@ -145,11 +145,13 @@ class ToolAI:
     offered: list[Sequence[Any]] = field(default_factory=list)
     prompts: list[str] = field(default_factory=list)
     traces: list[tuple[ToolTrace, ...]] = field(default_factory=list)
+    systems: list[str] = field(default_factory=list)
 
     async def complete_with_tools(
         self, system: str, text: str, *, tools: Sequence[Any], run: Any, max_tokens: int = 8000
     ) -> ToolReply:
         self.offered.append(tools)
+        self.systems.append(system)
         trace = tuple([ToolTrace(c, await run(c)) for c in self.calls])
         self.traces.append(trace)
         return ToolReply(Reply(self.answers.pop(0), cut=False), trace, 1 if trace else 0)
@@ -191,7 +193,9 @@ class FailingTools:
         raise AssertionError("a failed tool call must not fall back to a plain answer")
 
 
-def engine(ai: Any, *, on: bool, events: Any = None, minute: int | None = 0) -> Sidebar:
+def engine(
+    ai: Any, *, on: bool, events: Any = None, minute: int | None = 0, group_dates: Any = None
+) -> Sidebar:
     async def gate(c: Campaign, user: int) -> str | None:
         return None
 
@@ -212,6 +216,7 @@ def engine(ai: Any, *, on: bool, events: Any = None, minute: int | None = 0) -> 
         names=names,
         dates=dates,
         events=events,
+        group_dates=group_dates,
         time_tools_on=on,
         clock=lambda: 0.0,
     )
@@ -225,8 +230,9 @@ def ask(
     q: str = "how long until Midsummer?",
     events: Any = None,
     minute: int | None = 0,
+    group_dates: Any = None,
 ) -> Any:
-    sidebar = engine(ai, on=on, events=events, minute=minute)
+    sidebar = engine(ai, on=on, events=events, minute=minute, group_dates=group_dates)
     return run(sidebar.answer(campaign(), q, asker_id=7, scene="", table=table))
 
 
@@ -294,6 +300,85 @@ class TheTableAudience(unittest.TestCase):
     def test_a_table_question_with_a_tool_call_is_answered_and_names_the_tool(self) -> None:
         _, got = self.table([ToolCall("t1", "when", {"what": TODAY, "plus_days": 0})])
         self.assertEqual(got.tools, ("when",))
+
+
+class TheSplitPartyTable(unittest.TestCase):
+    """Slice 5b (#5469): a split party's table is told its asker's own group's day, by name."""
+
+    DAY_4 = 3 * 1440  # (the minute a day starts: days are 1440 minutes long)
+
+    def ask(self, group_dates: Any, *, table: bool = True, on: bool = True) -> ToolAI:
+        ai = ToolAI(
+            [ToolCall("t1", "when", {"what": TODAY, "plus_days": 0})],
+            [reply("Not known.", "your calendar", "confident")],
+        )
+        ai.plain = [reply("Not known.", "your calendar", "confident")]
+        ask(ai, table=table, on=on, minute=None, group_dates=group_dates, q="what's the date?")
+        return ai
+
+    def test_the_asker_s_group_day_is_told_by_the_group_name(self) -> None:
+        asked: list[tuple[int, int]] = []
+
+        async def own(c: Campaign, user: int) -> tuple[cal.Calendar, int, str]:
+            asked.append((c.guild_id, user))
+            return HARPTOS, self.DAY_4, "Tower"
+
+        ai = self.ask(own)
+        self.assertEqual(asked, [(campaign().guild_id, 7)])
+        self.assertIn("“Tower” is on", ai.systems[0])
+        self.assertNotIn("Today is", ai.systems[0])
+        found = json.loads(ai.traces[0][0].result.text)
+        self.assertTrue(found["found"])
+
+    def test_no_group_is_no_date(self) -> None:
+        async def none(c: Campaign, user: int) -> None:
+            return None
+
+        async def broken(c: Campaign, user: int) -> None:
+            raise RuntimeError("down")
+
+        for group_dates in (none, broken, None):
+            with self.subTest(str(group_dates)):
+                ai = self.ask(group_dates)
+                self.assertNotIn("Tower", ai.systems[0])
+                self.assertNotIn("Today is", ai.systems[0])
+                self.assertFalse(json.loads(ai.traces[0][0].result.text)["found"])
+
+    def test_the_dm_and_a_setting_that_is_off_never_ask_for_a_group(self) -> None:
+        asked: list[int] = []
+
+        async def boom(c: Campaign, user: int) -> tuple[cal.Calendar, int, str]:
+            asked.append(user)
+            return HARPTOS, self.DAY_4, "Tower"
+
+        self.ask(boom, table=False)
+        ai = ToolAI([], [])
+        ai.plain = [reply("Not known.", "your calendar", "confident")]
+        ask(ai, table=True, on=False, minute=None, group_dates=boom, q="what's the date?")
+        self.assertEqual(asked, [])  # (a raise would have been swallowed: count the calls)
+
+    def test_a_slow_group_read_is_no_date_and_no_wait(self) -> None:
+        async def slow(c: Campaign, user: int) -> tuple[cal.Calendar, int, str]:
+            await asyncio.sleep(30)
+            return HARPTOS, self.DAY_4, "Tower"
+
+        from dmbot.sidebar import answer
+
+        original = answer.GROUP_DAY_WAIT_S
+        answer.GROUP_DAY_WAIT_S = 0.05
+        try:
+            ai = self.ask(slow)
+        finally:
+            answer.GROUP_DAY_WAIT_S = original
+        self.assertNotIn("Tower", ai.systems[0])
+
+    def test_the_prompt_names_only_the_one_group(self) -> None:
+        async def own(c: Campaign, user: int) -> tuple[cal.Calendar, int, str]:
+            return HARPTOS, self.DAY_4, "Tower"
+
+        ai = self.ask(own)
+        self.assertNotIn("Camp", ai.systems[0])
+        self.assertNotIn("split", ai.systems[0].lower())
 
 
 class TheEngine(unittest.TestCase):
