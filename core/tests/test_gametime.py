@@ -254,7 +254,7 @@ class PlayersClock(DatabaseTest):
         await self.show()
         self.assertEqual(self.chat_lines(), ["-# 🕰️ Day 4, about noon"])
         view = self.discord.posts[0][2]  # only the 📅 Show calendar button (#5464), nothing else
-        self.assertEqual(self.labels(view), ["Show calendar"])
+        self.assertEqual([str(_button(i).label) for i in view.children], ["Show calendar"])
         self.assertFalse(next(iter(self.discord.messages.values())).pinned)  # and nothing pinned
 
     async def test_a_change_inside_the_same_word_posts_nothing(self) -> None:
