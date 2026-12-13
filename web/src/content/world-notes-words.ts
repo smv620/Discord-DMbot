@@ -44,6 +44,17 @@ export const worldNotesWords = {
   takenOut: (line: string): string => `🚫 Taken out: ${line}`,
   notAgain: "DMbot won't guess this again.",
   undone: "↩ Undone.",
+  /** The Undo of one map's read (#4698), in Discord's words for the same button. */
+  fromMap: (title: string): string => (title ? `from the map "${title}"` : "from an uploaded map"),
+  // (no count: notes of an earlier read of the same map carry the map too, and the Undo takes back only its latest read)
+  mapReadLine: (title: string): string => `DMbot read notes from ${title ? `the map "${title}"` : "an uploaded map"}.`,
+  mapUndo: "↩ Undo this map's notes",
+  mapUndoLabel: (title: string): string => `Undo what DMbot read from ${title ? `the map "${title}"` : "an uploaded map"}`,
+  // (Discord's own sentence, `undone_text`: the Undo takes back the notes only; where places sit on the map stays, #4700)
+  mapUndone: (title: string): string => `↩ Undone. Nothing from ${title ? `"${title}"` : "an uploaded map"} is in World notes now. The map itself is still kept.`,
+  mapAlreadyUndone: "Already undone (by you or another DM). The list is up to date.",
+  mapNotUndone: "Not undone: some of these notes were changed since. Use Keep or Not right on each one.",
+  mapTooLate: "Not undone: that was too long ago. Use Keep or Not right on each note.",
   gone: "Someone already checked or changed that note. Here's the list as it is now.",
   nothingKept: "Nothing to keep. Those notes were already checked.",
   tooLate: "Too late to undo. Open the place or the character to change it.",

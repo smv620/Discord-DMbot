@@ -1277,8 +1277,8 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
   ];
   const worldNotes: { places: WorldPlaceNote[]; languages: WorldLanguageNote[]; roads: WorldRoadNote[]; feelings: WorldFeelingNote[] } = {
     places: [
-      { id: `place:${"a1".repeat(16)}`, entityId: "n24", name: "Saltmarsh", layer: "terrain", value: "swamp", words: "", how: null, rulerId: null, ruler: null, from: "session", fromSession: 1_700_000_000 },
-      { id: `place:${"a2".repeat(16)}`, entityId: "n24", name: "Saltmarsh", layer: "climate", value: "temperate", words: "", how: "wet", rulerId: null, ruler: null, from: "session", fromSession: 1_700_000_000 },
+      { id: `place:${"a1".repeat(16)}`, entityId: "n24", name: "Saltmarsh", layer: "terrain", value: "swamp", words: "", how: null, rulerId: null, ruler: null, from: "session", fromSession: 1_700_000_000, mapId: "m1", mapTitle: "Icewind Dale", layersBatch: "41" },
+      { id: `place:${"a2".repeat(16)}`, entityId: "n24", name: "Saltmarsh", layer: "climate", value: "temperate", words: "", how: "wet", rulerId: null, ruler: null, from: "session", fromSession: 1_700_000_000, mapId: "m1", mapTitle: "Icewind Dale", layersBatch: "41" },
       { id: `place:${"a3".repeat(16)}`, entityId: "n25", name: "Greywatch", layer: "control", value: "", words: "", how: "rules", rulerId: "g1", ruler: "The Greywatch Guard", from: "lore", fromSession: null },
     ],
     languages: [{ id: `language:${"b1".repeat(16)}`, entityId: "n3", name: "Brother Venn", language: "Giant", from: "lore", fromSession: null }],
@@ -4055,6 +4055,12 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
     // ✅, 🚫 and ↩ Undo on World notes (#4285): a line checked meanwhile is "gone", as the real bot says.
     async changeWorldNotes(ref, change) {
       calls.push(`changeWorldNotes:${ref}:${JSON.stringify(change)}`);
+      // One map's read (#4698; the one pretend map's batch is 41): its lines go; a second press finds nothing, which is "already undone".
+      if (change.action === "undo" && change.batch === 41) {
+        if (!worldNotes.places.some((n) => n.layersBatch === "41")) throw new ApiError("gone");
+        worldNotes.places = worldNotes.places.filter((n) => n.layersBatch !== "41");
+        return { kept: null, batch: null };
+      }
       if (change.action === "undo") {
         const back = worldBatches.get(change.batch);
         if (!back) throw new ApiError("gone");

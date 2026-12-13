@@ -37,6 +37,8 @@ ALLOWED = {
     "only given_by 'read'",
     "migrations/0593_web_world_notes_roads.py": "World notes' website door, written out again: "
     "only given_by 'read'",
+    "migrations/0679_web_world_notes_map.py": "World notes' website door, written out again: "
+    "only given_by 'read' (#4698)",
     "migrations/0521_language_questions_web.py": "the website's question doors: a language "
     "question closes on the DM's yes or no (given_by 'dm' or 'not'), or on a sheet",
 }

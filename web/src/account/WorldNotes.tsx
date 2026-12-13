@@ -4,6 +4,7 @@
 // and is one change, so one Undo. Its own file, fetched only for a DM while WORLD_NOTES_LIVE. Words and counts only.
 import { useEffect, useRef, useState } from "preact/hooks";
 
+import { MAP_READ_UNDO_LIVE } from "../content/map-read-undo-switch";
 import { ROADS_LIVE } from "../content/roads-switch";
 import { WORLD_FEELINGS_LIVE } from "../content/world-feelings-switch";
 import { SHOWN_AT_MOST, worldNotesWords as w } from "../content/world-notes-words";
@@ -58,6 +59,26 @@ export default function WorldNotes({ api, refId, onSignedOut }: { api: AccountAp
     press({ action: "keep", ids }, (m) => (m.kept === 0 ? { ok: false, text: w.nothingKept, batch: null } : { ok: true, text: w.keptMany(m.kept ?? ids.length), batch: m.batch }));
   const notRight = (line: string, id: string) =>
     press({ action: "not", id }, (m) => ({ ok: true, text: `${w.takenOut(line)} ${w.notAgain}`, batch: m.batch }));
+  // One map's read taken back (#4698): the same `undo` by change number, with Discord's words for what came of it.
+  async function undoMap(title: string, batch: number): Promise<void> {
+    if (flight.current || !api.changeWorldNotes) return;
+    flight.current = true;
+    setBusy(true);
+    setSaid(null);
+    try {
+      await api.changeWorldNotes(refId, { action: "undo", batch });
+      setSaid({ ok: true, text: w.mapUndone(title), batch: null });
+    } catch (error) {
+      if (error instanceof ApiError && error.kind === "signed-out") return onSignedOut?.();
+      const kind = error instanceof ApiError ? error.kind : "";
+      const text = kind === "gone" ? w.mapAlreadyUndone : kind === "undo-late" ? w.mapTooLate : kind === "changed" ? w.mapNotUndone : w.wrong;
+      setSaid({ ok: false, text, batch: null });
+    } finally {
+      flight.current = false;
+      setBusy(false);
+      await load();
+    }
+  }
   const undo = (batch: number) => press({ action: "undo", batch }, () => ({ ok: true, text: w.undone, batch: null }));
   // A feeling's step is changed in one tap; the line leaves the list and Undo takes it back (#4959).
   const changeFeeling = (f: WorldFeelingNote, step: WorldFeelingNote["step"]) =>
@@ -89,12 +110,24 @@ export default function WorldNotes({ api, refId, onSignedOut }: { api: AccountAp
   // The Feelings group (#4959) is drawn only behind WORLD_FEELINGS_LIVE, and counted only then.
   const feelings: WorldFeelingNote[] = WORLD_FEELINGS_LIVE ? (notes.feelings ?? []) : [];
   const total = notes.places.length + notes.languages.length + roads.length + feelings.length;
+  // One Undo for each map whose read can still be taken back (#4698): a map's lines share its latest batch.
+  const maps: { id: string; title: string; batch: number }[] = [];
+  if (MAP_READ_UNDO_LIVE) {
+    for (const n of notes.places) {
+      if (!n.mapId || !n.layersBatch || !/^[0-9]{1,15}$/.test(n.layersBatch)) continue;
+      if (!maps.some((m) => m.id === n.mapId)) maps.push({ id: n.mapId, title: n.mapTitle ?? "", batch: Number(n.layersBatch) });
+    }
+  }
   const group = (title: string, kind: "place" | "language", lines: (WorldPlaceNote | WorldLanguageNote)[], keepAllWords: (n: number) => string) => {
     if (lines.length === 0) return null;
     const shown = lines.slice(0, SHOWN_AT_MOST);
     const text = (n: WorldPlaceNote | WorldLanguageNote): string => (kind === "place" ? w.place(n as WorldPlaceNote) : w.language(n as WorldLanguageNote));
+    const mapped = (n: WorldPlaceNote | WorldLanguageNote): string => {
+      const m = kind === "place" && MAP_READ_UNDO_LIVE ? (n as WorldPlaceNote) : null;
+      return m?.mapId ? ` · ${w.fromMap(m.mapTitle ?? "")}` : "";
+    };
     const hint = (n: WorldPlaceNote | WorldLanguageNote): string =>
-      `${w.kindHint[kind === "place" ? (n as WorldPlaceNote).layer : "language"] ?? ""} · ${n.from === "lore" ? w.fromLore : w.fromSession}`;
+      `${w.kindHint[kind === "place" ? (n as WorldPlaceNote).layer : "language"] ?? ""} · ${n.from === "lore" ? w.fromLore : w.fromSession}${mapped(n)}`;
     return (
       <div class="stack" key={kind}>
         <h3 class="small">{title}</h3>
@@ -127,6 +160,14 @@ export default function WorldNotes({ api, refId, onSignedOut }: { api: AccountAp
       <p class="small">{w.intro}</p>
       {busy && <p class="small muted" role="status">{w.working}</p>}
       {total === 0 && <p class="muted">{w.none}</p>}
+      {maps.map((m) => (
+        <p key={m.id} class="stack">
+          <span>{w.mapReadLine(m.title)}</span>
+          <button type="button" class="button secondary" disabled={busy} aria-label={w.mapUndoLabel(m.title)} onClick={() => void undoMap(m.title, m.batch)}>
+            {w.mapUndo}
+          </button>
+        </p>
+      ))}
       {group(w.places, "place", notes.places, w.keepAllPlaces)}
       {group(w.languages, "language", notes.languages, w.keepAllLanguages)}
       {roads.length > 0 && <RoadsGroup roads={roads} busy={busy} keepOne={keepOne} keepAll={keepAll} />}

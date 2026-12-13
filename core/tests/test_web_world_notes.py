@@ -7,10 +7,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from dmbot.maps.store import MapStore
+from dmbot.memory import map_fact_store
 from dmbot.memory import map_facts as mf
 from dmbot.memory import web_actions as wa
 from dmbot.memory import world_notes as wn
 from dmbot.memory.map_fact_store import Read
+from dmbot.memory.store import _load_ontology
+from dmbot.pictures.store import MB, PictureStore
 from dmbot.web.recaps import _scoped
 from tests.test_recap_web import BOB
 from tests.test_web_api import ALICE, THURSDAY
@@ -317,3 +321,98 @@ class TheNamedCulture(WorldNotesDoor):
         # (a plain lineage line, or land, has none)
         terrain = [x for x in await self.lines() if x.get("layer") == mf.TERRAIN]
         self.assertEqual([x.get("culture") for x in terrain], [None])
+
+
+class TheMapARead(WorldNotesDoor):
+    """#4698 (migration 0679): a line read from a map says which map, and that map's latest read."""
+
+    async def a_map(self) -> str:
+        pictures = PictureStore(self.db, clock=lambda: 1000.0)
+        added = await pictures.add(
+            self.g, self.one.id, poster_id=ALICE.id, session_id="", line_id=None,
+            message_id=1, description="", consent_version=7, right_granted_at=900,
+            sha256=f"{1:064x}", object_key="k1", preview_key="",
+            size_bytes=MB, preview_bytes=0, storage_mb=50,
+        )  # fmt: skip
+        assert added.picture is not None
+        maps = MapStore(self.db, self.memory, clock=lambda: 2000.0)
+        made = await maps.add_map(
+            self.g, self.one.id, picture_id=added.picture.id, uploader_id=ALICE.id,
+            uploader_is_dm=True, right_to_use=True, kind="region", came_from="website",
+            storage_mb=50, title="The Brynwater map",
+        )  # fmt: skip
+        return made.value.id
+
+    async def test_a_line_not_from_a_map_has_no_map(self) -> None:
+        for line in await self.lines():
+            self.assertIsNone(line.get("mapId"))
+            self.assertIsNone(line.get("layersBatch"))
+
+    async def test_a_line_from_a_map_carries_the_map_and_its_batch(self) -> None:
+        map_id = await self.a_map()
+        async with self.db.guild(self.g) as conn:
+            await conn.execute(
+                "UPDATE memory_map_facts SET map_id = %s WHERE guild_id = %s AND layer = %s",
+                (map_id, self.g, mf.TERRAIN),
+            )
+            await conn.execute(
+                "UPDATE campaign_maps SET layers_batch = 41 WHERE guild_id = %s AND id = %s",
+                (self.g, map_id),
+            )
+        (line,) = [x for x in await self.lines() if x.get("layer") == mf.TERRAIN]
+        self.assertEqual(line["mapId"], map_id)
+        self.assertEqual(line["mapTitle"], "The Brynwater map")
+        self.assertEqual(line["layersBatch"], 41)
+        (language,) = [
+            x for group in (await self.door())["groups"] if group["kind"] == "language"
+            for x in group["lines"]
+        ]  # fmt: skip
+        self.assertNotIn("mapId", language)
+
+    async def test_the_page_gets_the_batch_as_a_string_its_undo_takes(self) -> None:
+        from dmbot.web import world_notes
+
+        shaped = world_notes._line(
+            "place",
+            {
+                "id": "place:" + "a" * 32, "entityId": "e", "name": "Greywatch",
+                "layer": "terrain", "value": "hill", "mapId": "m" * 32,
+                "mapTitle": "The Brynwater map", "layersBatch": 41,
+            },
+        )  # fmt: skip
+        self.assertEqual((shaped["mapId"], shaped["layersBatch"]), ("m" * 32, "41"))
+        self.assertIsNone(
+            world_notes._line("place", {**shaped, "layersBatch": None})["layersBatch"]
+        )
+
+    async def test_a_map_with_no_read_batch_has_a_map_but_no_batch(self) -> None:
+        map_id = await self.a_map()
+        async with self.db.guild(self.g) as conn:
+            await conn.execute(
+                "UPDATE memory_map_facts SET map_id = %s WHERE guild_id = %s AND layer = %s",
+                (map_id, self.g, mf.TERRAIN),
+            )
+        (line,) = [x for x in await self.lines() if x.get("layer") == mf.TERRAIN]
+        self.assertEqual(line["mapId"], map_id)
+        self.assertIsNone(line["layersBatch"])
+
+    async def test_a_maps_latest_read_can_be_taken_back_from_the_page_and_nothing_else_can(
+        self,
+    ) -> None:
+        map_id = await self.a_map()
+        async with self.memory._write(self.g, self.one.id, "background") as w:  # as the read does
+            onto = await _load_ontology(w)
+            await map_fact_store.add_read(
+                w, onto, [Read(self.keep, mf.CLIMATE, "cold")], source=mf.FROM_MAP, map_id=map_id
+            )
+            assert w.batch is not None
+            batch = w.batch
+            await w.conn.execute(
+                "UPDATE campaign_maps SET layers_batch = %s WHERE guild_id = %s AND id = %s",
+                (batch, self.g, map_id),
+            )
+        # (a number that is no map's read, and no action of this DM's, is still refused)
+        self.assertEqual((await self.act("world-undo", str(batch + 1000))).error, wa.GONE)
+        self.assertEqual((await self.act("world-undo", str(batch))).error, "")
+        self.assertEqual([x for x in await self.lines() if x.get("layer") == mf.CLIMATE], [])
+        self.assertEqual((await self.act("world-undo", str(batch))).error, "")  # (a retry)
