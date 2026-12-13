@@ -7,7 +7,7 @@ export const calendarCardWords = {
   hide: "Hide the calendar",
   stage: "Opening the calendar",
   slow: "This is taking longer than usual. Wait a little longer. It will finish or stop by itself.",
-  failed: "DMbot couldn't show the calendar just now. Try again in a minute, or press 📅 Calendar in Discord.",
-  notFound: "DMbot can't show this campaign's calendar. Reload the page. If it still shows this, press 📅 Calendar in Discord.",
+  failed: "DMbot couldn't show the calendar just now. Try again in a minute, or press 📅 Show calendar in Discord.",
+  notFound: "DMbot can't show this campaign's calendar. Reload the page. If it still shows this, press 📅 Show calendar in Discord.",
   today: "◀ today",
 };
