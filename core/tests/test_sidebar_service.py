@@ -1281,7 +1281,7 @@ class TableQuestions(unittest.IsolatedAsyncioTestCase):
         async def by_mode(*args: Any, table: bool = False, **kwargs: Any) -> FakeAnswer:
             answerer.answer_to_give = public if table else private
             if not table:
-                await asyncio.sleep(0.2)  # (the private pass takes a while)
+                await asyncio.sleep(0.4)  # (the private pass takes a while)
             return await original(*args, table=table, **kwargs)
 
         answerer.answer = by_mode  # type: ignore[method-assign]

@@ -1067,7 +1067,8 @@ class SidebarService:
         screen, and the table is told nothing)."""
         try:
             # The same stage and "still working" lines as the DM's own question, in their own chat
-            # (#5486 item 2): this wait is the DM's too, and they should see it is moving.
+            # (#5486 item 2): this wait is the DM's too, and they should see it is moving. (Its
+            # seconds count from this pass; the table's first pass before it shows nothing.)
             async with stage.speaking(lambda text: self.host.sidebar_send_dm(user_id, text)):
                 answer = await asyncio.wait_for(
                     answerer.answer(campaign, question, asker_id=user_id, scene=scene, table=False),

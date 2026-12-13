@@ -87,7 +87,7 @@ def _send(line: _Line, text: str) -> None:
 
 
 async def _still(line: _Line) -> None:
-    """After `STILL_AFTER_S` of the same stage, once: how long it has run (the waiting rule:
+    """After `STILL_AFTER_S` of the wait, once: how long it has run (the waiting rule:
     it shows DMbot is still working, with the time). Stage and seconds only."""
     await asyncio.sleep(STILL_AFTER_S)
     _send(line, f"⏳ Still working on it… ({STILL_AFTER_S:.0f} seconds so far)")

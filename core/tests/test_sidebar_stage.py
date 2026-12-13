@@ -48,6 +48,28 @@ class TheLines(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertEqual(self.said, [])
 
+    async def test_an_answer_that_fails_stops_the_still_line(self) -> None:
+        with mock.patch.object(stage, "STILL_AFTER_S", 0.05):
+            with self.assertRaises(RuntimeError):
+                async with stage.speaking(self.speaker):
+                    raise RuntimeError("the answer failed")
+            await asyncio.sleep(0.2)
+        self.assertEqual(self.said, [])
+
+    async def test_an_answer_that_is_cancelled_stops_the_still_line(self) -> None:
+        async def waiting() -> None:
+            async with stage.speaking(self.speaker):
+                await asyncio.sleep(30)
+
+        with mock.patch.object(stage, "STILL_AFTER_S", 0.2):
+            task = asyncio.get_running_loop().create_task(waiting())
+            await asyncio.sleep(0.01)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0.4)
+        self.assertEqual(self.said, [])
+
     async def test_nothing_is_said_after_the_answer(self) -> None:
         with mock.patch.object(stage, "STILL_AFTER_S", 0.1):
             async with stage.speaking(self.speaker):
