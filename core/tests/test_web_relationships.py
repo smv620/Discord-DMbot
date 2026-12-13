@@ -246,6 +246,22 @@ class TheShape(Web):
         expected = "a-b" if edge["a"] == self.rook else "b-a"
         self.assertEqual(link["direction"], expected)
 
+    async def test_an_old_sighting_a_dm_sees_reads_was_in_from_both_sides(self) -> None:
+        """#4585 (migration 0680): the door says the sighting has ended, so a DM reads where Rook
+        was, and the place reads "is where Rook was once"; a link that goes on is unchanged."""
+        got = await self.graph(center=self.keep, hops=1)
+        edge = next(e for e in got["edges"] if {e["a"], e["b"]} == {self.rook, self.keep})
+        link = edge["links"][0]
+        self.assertEqual(link["words"], "was last seen in")  # (it goes on)
+        await self.sql(
+            "UPDATE memory_relations SET to_session_at = 5 WHERE id = %s", link["id"]
+        )  # a later sighting took its place
+        got = await self.graph(center=self.keep, hops=1)
+        edge = next(e for e in got["edges"] if {e["a"], e["b"]} == {self.rook, self.keep})
+        (ended,) = [x for x in edge["links"] if x["id"] == link["id"]]
+        self.assertEqual(ended["words"], "was in")
+        self.assertNotIn("last seen", ended["words"] + ended["backAfter"])
+
     async def test_only_confirmed_connections_between_confirmed_names_are_drawn(self) -> None:
         stranger = await self.add("Stranger", "npc")
         await self.link("knows", self.mira, stranger, "kept")
@@ -295,6 +311,23 @@ class Shaping(unittest.TestCase):
     def row(self, tag: str, a: str, b: str, predicate: str, at: int, **kw: Any) -> dict[str, Any]:
         return {"id": tag, "a": a, "b": b, "predicate": predicate, "detail": "", "secret": False,
                 "at": at, **kw}  # fmt: skip
+
+    def test_an_ended_sighting_reads_was_in_from_both_sides(self) -> None:
+        # (#4585: the door says `ended`; only the words change, on both sides)
+        kinds = {"a": "npc", "c": "place"}
+        live = self.row("1", "a", "c", "located_in", 1)
+        old = self.row("2", "a", "c", "located_in", 2, ended=True)
+        by_id = {
+            x["id"]: x
+            for e in relationships.edges_from([live, old], can_edit=True, is_dm=True, kinds=kinds)
+            for x in e["links"]
+        }
+        self.assertEqual(
+            (by_id["1"]["words"], by_id["1"]["backAfter"]), ("was last seen in", "was last seen")
+        )
+        self.assertEqual(by_id["2"]["words"], "was in")
+        self.assertNotIn("last seen", by_id["2"]["backAfter"] + str(by_id["2"]["back"]))
+        self.assertEqual(by_id["2"]["kind"], by_id["1"]["kind"])  # (nothing else changes)
 
     def test_a_knows_line_leads_with_whether_they_met(self) -> None:
         # (#3882: the door sends knows_how; the words lead with it, the DM's feeling kept)
