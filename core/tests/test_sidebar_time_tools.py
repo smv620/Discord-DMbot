@@ -264,20 +264,34 @@ class TheTableAudience(unittest.TestCase):
         self.assertEqual(got.tools, ("when", "between"))
 
     def test_a_hidden_event_is_the_same_miss_as_one_that_does_not_exist(self) -> None:
-        hidden, _ = self.table([ToolCall("t1", "when", {"what": SECRET_EVENT, "plus_days": 0})])
-        missing, _ = self.table([ToolCall("t1", "when", {"what": NO_SUCH_EVENT, "plus_days": 0})])
+        async def would_leak(c: Campaign) -> list[Event]:
+            return [Event("Garret time limit", "limit", 30, "a time limit you set")]
+
+        for named in (SECRET_EVENT, NO_SUCH_EVENT):
+            ai, _ = self.table(
+                [ToolCall("t1", "when", {"what": named, "plus_days": 0})], events=would_leak
+            )
+            result = ai.traces[0][0].result.text
+            self.assertNotIn("Garret", result)
+            self.assertEqual(json.loads(result)["found"], False)
+        hidden, _ = self.table(
+            [ToolCall("t1", "when", {"what": SECRET_EVENT, "plus_days": 0})], events=would_leak
+        )
+        missing, _ = self.table(
+            [ToolCall("t1", "when", {"what": NO_SUCH_EVENT, "plus_days": 0})], events=would_leak
+        )
         self.assertEqual(hidden.traces[0][0].result.text, missing.traces[0][0].result.text)
-        self.assertNotIn("Garret", hidden.traces[0][0].result.text)
 
     def test_a_split_party_has_no_today_and_no_date_for_the_table(self) -> None:
         ai, _ = self.table([ToolCall("t1", "when", {"what": TODAY, "plus_days": 0})], minute=None)
         self.assertEqual(json.loads(ai.traces[0][0].result.text)["found"], False)
 
-    def test_a_mark_the_table_summary_hides_is_missing_from_the_tools_too(self) -> None:
+    def test_the_calendar_tool_for_the_table_has_no_marks_key(self) -> None:
+        # (the sidebar's view carries no marks at all, so none can reach the table)
         ai, _ = self.table([ToolCall("t1", "calendar", {})])
         self.assertNotIn("marks", json.loads(ai.traces[0][0].result.text))
 
-    def test_a_table_answer_cites_the_clock_only_and_keeps_the_short_budget(self) -> None:
+    def test_a_table_question_with_a_tool_call_is_answered_and_names_the_tool(self) -> None:
         _, got = self.table([ToolCall("t1", "when", {"what": TODAY, "plus_days": 0})])
         self.assertEqual(got.tools, ("when",))
 
