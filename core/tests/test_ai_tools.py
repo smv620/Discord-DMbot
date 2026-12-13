@@ -91,14 +91,19 @@ def client(*bodies: dict[str, Any]) -> tuple[AnthropicClient, Session]:
 
 
 class Runner:
-    def __init__(self, fail: bool = False, slow: bool = False) -> None:
+    def __init__(self, fail: bool = False, slow: bool = False, slow_only: str = "") -> None:
         self.calls: list[ToolCall] = []
-        self.fail, self.slow = fail, slow
+        self.fail, self.slow, self.slow_only = fail, slow, slow_only
+        self.cancelled = False
 
     async def __call__(self, call: ToolCall) -> ToolResult:
         self.calls.append(call)
-        if self.slow:
-            await asyncio.sleep(5)
+        try:
+            if self.slow or call.name == self.slow_only:
+                await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
         if self.fail:
             raise RuntimeError("secret detail")
         return ToolResult(f"result of {call.name}")
@@ -183,9 +188,107 @@ class TheRoundTrip(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(AIError):
             await self.ask(ai, Runner())
 
+    async def test_an_input_that_does_not_fit_the_schema_is_never_run(self) -> None:
+        for bad in ({}, {"what": 5}, {"what": "x", "extra": 1}):
+            ai, session = client(uses(("a", "when", bad)), text("No."))
+            run = Runner()
+            await self.ask(ai, run)
+            self.assertEqual(run.calls, [], bad)
+            self.assertTrue(session.sent[1]["messages"][2]["content"][0]["is_error"])
+
+    async def test_a_cut_or_refused_reply_with_a_call_is_never_run(self) -> None:
+        for stop in ("max_tokens", "refusal"):
+            body = uses(("a", "calendar", {}))
+            body["stop_reason"] = stop
+            ai, session = client(body)
+            run = Runner()
+            with self.assertRaises(AIError):
+                await self.ask(ai, run)
+            self.assertEqual((run.calls, len(session.sent)), ([], 1))
+
+    def test_the_schema_check(self) -> None:
+        moment = Tool(
+            "between",
+            "d",
+            {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["today", "date"]},
+                    "plus": {"type": "integer"},
+                },
+            },
+        )
+        self.assertTrue(moment.accepts({"kind": "today", "plus": 0}))
+        self.assertFalse(moment.accepts({"kind": "event", "plus": 0}))  # (not a listed value)
+        self.assertFalse(moment.accepts({"kind": "today", "plus": True}))  # (a bool is no number)
+        self.assertFalse(moment.accepts({"kind": "today"}))  # (strict: every field)
+        self.assertFalse(moment.accepts("today"))
+
+    async def test_only_the_slow_tool_fails_and_it_is_cancelled(self) -> None:
+        ai, session = client(
+            uses(("a", "calendar", {}), ("b", "when", {"what": "x"})), text("Partly.")
+        )
+        run = Runner(slow_only="when")
+        got = await self.ask(ai, run, tools_timeout_s=0.05)
+        flags = [r.get("is_error", False) for r in session.sent[1]["messages"][2]["content"]]
+        self.assertEqual(flags, [False, True])  # (in order; the finished one keeps its result)
+        self.assertEqual([t.result.error for t in got.trace], [False, True])
+        self.assertTrue(run.cancelled)
+
+    async def test_a_tool_failure_never_reaches_the_log(self) -> None:
+        ai, _ = client(uses(("a", "calendar", {})), text("No."))
+        with self.assertLogs("dmbot.ai", level="DEBUG") as logs:
+            await self.ask(ai, Runner(fail=True))
+        self.assertNotIn("secret detail", "\n".join(logs.output))
+
+    async def test_a_call_that_cannot_be_read_makes_the_reply_unusable(self) -> None:
+        body = uses(("a", "calendar", {}))
+        body["content"].append({"type": "tool_use", "id": 5, "name": "when", "input": {}})
+        ai, session = client(body)
+        with self.assertRaises(AIError):
+            await self.ask(ai, Runner())
+        self.assertEqual(len(session.sent), 1)
+        empty = text("")
+        empty["stop_reason"] = "tool_use"
+        ai, _ = client(empty)
+        with self.assertRaises(AIError):
+            await self.ask(ai, Runner())
+
+    async def test_the_tier_client_passes_everything_on(self) -> None:
+        from dmbot.ai import TierClient
+
+        ai, session = client(uses(("a", "calendar", {})), text("Done."))
+        tier = TierClient(ai, AIModelTier.FAST, "sidebar", cache_system=True)
+        got = await tier.complete_with_tools("system", "q", tools=TOOLS, run=Runner())
+        self.assertEqual((got.reply.text, got.rounds), ("Done.", 1))
+        self.assertEqual(session.sent[0]["system"][0]["cache_control"], {"type": "ephemeral"})
+
     async def test_an_ordinary_call_sends_no_tools(self) -> None:
         ai, session = client(text("Hi."))
         await ai.complete("system", "question", tier=AIModelTier.FAST)
         self.assertNotIn("tools", session.sent[0])
         self.assertNotIn("tool_choice", session.sent[0])
         self.assertEqual(len(session.sent[0]["messages"]), 1)
+
+
+class TheGeminiTier(unittest.IsolatedAsyncioTestCase):
+    async def test_a_tool_conversation_never_goes_to_gemini(self) -> None:
+        from dmbot.ai import GeminiClient
+        from tests.test_ai_gemini import MODELS
+        from tests.test_ai_gemini import Session as GeminiSession
+
+        gem = GeminiSession()  # (no answer: any request to it fails the test)
+        claude = Session(text("Fine."))
+        ai = AnthropicClient(
+            "a-secret-key",
+            MODELS,
+            session=claude,  # type: ignore[arg-type]
+            gemini=GeminiClient("g", session=gem),  # type: ignore[arg-type]
+        )
+        got = await ai.complete_with_tools(
+            "system", "q", tier=AIModelTier.CREATIVE, tools=TOOLS, run=Runner()
+        )
+        self.assertEqual(got.reply.text, "Fine.")
+        self.assertEqual(gem.sent, [])
+        self.assertEqual(len(claude.sent), 1)
+        self.assertIn("tools", claude.sent[0])

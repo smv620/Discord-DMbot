@@ -455,13 +455,45 @@ class Tool:
     description: str
     schema: dict[str, Any]
 
+    def accepts(self, value: object) -> bool:
+        """Whether a call's input fits `schema`, checked here whatever the service enforced (a
+        model's JSON is never trusted): objects with exactly the declared fields, strings,
+        whole numbers and the listed values only."""
+        return _fits(self.schema, value)
+
     def definition(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "description": self.description,
-            "input_schema": {**self.schema, "additionalProperties": False},
+            "input_schema": _closed(self.schema),
             "strict": True,
         }
+
+
+def _closed(schema: dict[str, Any]) -> dict[str, Any]:
+    """The schema with `additionalProperties` false on every object in it (strict tools need it
+    on nested ones too) and every property required."""
+    out = dict(schema)
+    if out.get("type") == "object":
+        props = {k: _closed(v) for k, v in out.get("properties", {}).items()}
+        out.update(properties=props, required=list(props), additionalProperties=False)
+    return out
+
+
+def _fits(schema: dict[str, Any], value: object) -> bool:
+    kind = schema.get("type")
+    if "enum" in schema and value not in schema["enum"]:
+        return False
+    if kind == "object":
+        props = schema.get("properties", {})
+        if not isinstance(value, dict) or set(value) != set(props):  # (strict: every field)
+            return False
+        return all(_fits(props[k], v) for k, v in value.items())
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "integer":
+        return type(value) is int
+    return False  # (a type this check doesn't know is refused, never waved through)
 
 
 @dataclass(frozen=True, slots=True)
@@ -509,25 +541,29 @@ async def _run_tools(
     calls: Sequence[ToolCall], tools: Sequence[Tool], run: ToolRunner, timeout_s: float
 ) -> list[ToolResult]:
     """Run every call of one reply, together, and give one result for each, in order. A tool that
-    raises, is not one of the offered, or is still going at `timeout_s` gives an error result."""
-    offered = {t.name for t in tools}
+    raises, is not one of the offered, has an input that doesn't fit its schema, or is still going
+    at `timeout_s` gives an error result. Logs: names, counts and timings only, never an input or a
+    result (they hold the story's names)."""
+    by_name = {t.name: t for t in tools}
 
     async def one(call: ToolCall) -> ToolResult:
-        if call.name not in offered:
+        tool = by_name.get(call.name)
+        if tool is None or not tool.accepts(call.input):
             return ToolResult(NO_RESULT, error=True)
         try:
-            result = await run(call)
-            return result
+            return await run(call)
         except Exception:  # (a tool's own failure: counts-only log, the model gets a plain error)
             log.warning("A tool call failed: tool=%s", call.name)
             return ToolResult(NO_RESULT, error=True)
 
-    try:
-        async with asyncio.timeout(timeout_s):
-            return list(await asyncio.gather(*(one(c) for c in calls)))
-    except TimeoutError:
-        log.warning("The tools took over %s seconds", timeout_s)
-        return [ToolResult(NO_RESULT, error=True) for _ in calls]
+    tasks = [asyncio.ensure_future(one(c)) for c in calls]
+    _, pending = await asyncio.wait(tasks, timeout=timeout_s)
+    for task in pending:  # (only the stragglers fail: a finished tool keeps its result)
+        task.cancel()
+    if pending:
+        log.warning("%d of %d tool calls took over %s seconds", len(pending), len(calls), timeout_s)
+        await asyncio.gather(*pending, return_exceptions=True)
+    return [ToolResult(NO_RESULT, error=True) if t in pending else t.result() for t in tasks]
 
 
 def _model_unavailable(status: int, body_text: str) -> bool:
@@ -951,7 +987,12 @@ class AnthropicClient:
         `tools_timeout_s`), each gets a result, and the results go back in ONE message with the
         model's reply unchanged; at most `max_rounds` times, the last with tools allowed no more
         so the model must answer. Each request is an ordinary `complete` (spend, feed, fallback).
-        Gemini cannot take tools here: the creative tier's request leaves them out."""
+        Gemini cannot take tools here: the creative tier's request leaves them out.
+
+        `run` is given every call of one reply together and must return a result for each, in
+        order: a call without a result makes the service refuse the next request. `max_tokens`
+        must leave room for a reply that holds a call (a sidebar's short answer cap is too small).
+        A reply that stopped at the limit or was refused is never run: it is an error."""
         follow_up: list[dict[str, Any]] = []
         trace: list[ToolTrace] = []
         rounds = 0
@@ -965,6 +1006,9 @@ class AnthropicClient:
             tools=tools,
         )
         while reply.tool_calls and rounds < max_rounds:
+            if reply.cut or reply.refused:  # (a half-written call is never run)
+                log.warning("A reply with a tool call was cut off or refused")
+                raise AIError(FAILED)
             rounds += 1
             results = await _run_tools(reply.tool_calls, tools, run, tools_timeout_s)
             trace += [ToolTrace(c, r) for c, r in zip(reply.tool_calls, results, strict=True)]
@@ -1021,6 +1065,16 @@ class AnthropicClient:
             lower = chain[position + 1] if position + 1 < len(chain) else None
             room = answer_room(max_tokens, model, live=live)
             try:
+                if (
+                    (tools or follow_up)
+                    and self._gemini is not None
+                    and step is AIModelTier.CREATIVE
+                ):
+                    # Gemini's request has no tool use here: a tool conversation on it would answer
+                    # blind (the results never sent). That step is skipped, never half-served.
+                    if lower is None:
+                        raise AIError(FAILED)
+                    continue
                 if self._gemini is not None and step is AIModelTier.CREATIVE:
                     # The room for Gemini's own model (`model` is the creative step's, a Gemini
                     # name here): never below the generous floor (#2596, its thinking counts
@@ -1228,14 +1282,19 @@ class AnthropicClient:
         )
         blocks = [b for b in data.get("content", []) if isinstance(b, dict)]
         answer = "".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
+        used = [b for b in blocks if b.get("type") == "tool_use"]
         calls = tuple(
-            ToolCall(str(b["id"]), str(b["name"]), b["input"])
-            for b in blocks
-            if b.get("type") == "tool_use"
-            and isinstance(b.get("id"), str)
+            ToolCall(b["id"], b["name"], b["input"])
+            for b in used
+            if isinstance(b.get("id"), str)
             and isinstance(b.get("name"), str)
             and isinstance(b.get("input"), dict)
         )
+        if len(calls) != len(used) or (data.get("stop_reason") == "tool_use" and not calls):
+            # A call that can't be read can't be answered with a result, and the service refuses
+            # a reply left with a call and no result: the whole reply is unusable.
+            log.error("AI answer held a tool call in an unexpected shape")
+            raise AIError(FAILED)
         reply = Reply(
             answer,
             cut=data.get("stop_reason") == "max_tokens",
