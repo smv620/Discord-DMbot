@@ -16,7 +16,7 @@ whatever was missing, so a hidden thing can never be told apart from one that is
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -132,6 +132,9 @@ class Event:
     # Other names the event may be asked by (a character's other name, a place's spelling),
     # lowercased, so "the missing brother" can find the thread named for Garret (#5469 4b).
     names: frozenset[str] = frozenset()
+    # What the caller's `later` needs to order this event against another with no day (a visit's
+    # own record); opaque here and never shown to the model.
+    order: Any = field(default=None, compare=False, repr=False)
 
 
 # The full value lists, declared now so the tool definitions never change later and the remembered
@@ -175,6 +178,9 @@ class GameTime:
 
     view: View
     refs: dict[str, tuple[int, str]] = field(default_factory=dict)
+    # Which of two events with no day came later: 1 the first, -1 the second, 0 or None nothing
+    # says (`visit_times.later`). Only used by `between`, for "after, how long isn't known".
+    later: Callable[[Any, Any], int | None] | None = None
 
     # -- the three calls ---------------------------------------------------------------------
 
@@ -224,6 +230,9 @@ class GameTime:
             return which
         first, second = self._resolve(a), self._resolve(b)
         if first is None or second is None:
+            ordered = self._order_only(a, b)
+            if ordered is not None:
+                return ordered
             # The reason never depends on which side or how many sides missed: only a clock that
             # is plainly absent on every missing side says "not known"; anything else is the one
             # reason a hidden thing and a missing one share.
@@ -399,6 +408,36 @@ class GameTime:
                     "more": len(dated) > MAX_MATCHES,
                 }
         return None
+
+    def _undated(self, what: Mapping[str, Any]) -> Event | None:
+        """The one event a side names when it has no day (and has what `later` needs), else None."""
+        if not isinstance(what, Mapping) or what.get("kind") != "event":
+            return None
+        text = what.get("text")
+        found = self._events(text) if isinstance(text, str) and text else []
+        if len(found) == 1 and found[0].day is None and found[0].order is not None:
+            return found[0]
+        return None
+
+    def _order_only(self, a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Two events with no day, put in order by the story's own visit order: which came first,
+        and that how long between isn't known. None when nothing orders them (the caller then
+        says not known), so a guess is never made."""
+        if self.later is None:
+            return None
+        x, y = self._undated(a), self._undated(b)
+        if x is None or y is None:
+            return None
+        later = self.later(x.order, y.order)
+        if later not in (1, -1):
+            return None
+        return {
+            "known": True,
+            "sure": "order_only",
+            "first": "b" if later == 1 else "a",
+            "apart": "how long between them isn't known",
+            "source": sorted({x.source, y.source}),
+        }
 
     def _words(self, number: int) -> str:
         return self.view.calendar.words((number - 1) * MINUTES_PER_DAY)
