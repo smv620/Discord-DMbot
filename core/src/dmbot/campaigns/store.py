@@ -332,12 +332,9 @@ _SETTABLE = frozenset(
         "dm_screen_level",
         "channel_number",
         "transcript_channel_id",
-        "gametime_channel_id",
         "dmbchat_channel_id",
         "dm_bot_channel_id",
         "dm_bot_message_id",
-        "rules_channel_id",
-        "npcs_channel_id",
         "dndbeyond_invite",
         "rules_cards",
         "side_initiative",
@@ -499,9 +496,8 @@ class CampaignStore:
         DM-screen content never goes into a transcript."""
         async with self._db.guild(guild_id, snapshot=True) as conn:
             cur = await conn.execute(
-                "SELECT dm_screen_channel_id, transcript_channel_id, gametime_channel_id,"
-                " dmbchat_channel_id, dm_bot_channel_id, rules_channel_id,"
-                " npcs_channel_id"
+                "SELECT dm_screen_channel_id, transcript_channel_id,"
+                " dmbchat_channel_id, dm_bot_channel_id"
                 " FROM campaigns WHERE guild_id = %s",
                 (guild_id,),
             )
@@ -788,29 +784,11 @@ class CampaignStore:
         """Store the campaign's live transcript channel (#124)."""
         return await self._set(guild_id, campaign_id, "transcript_channel_id", channel_id)
 
-    async def set_gametime_channel(
-        self, guild_id: int, campaign_id: str, channel_id: int | None
-    ) -> Campaign:
-        """Store the campaign's game-time channel (#1116): not part of a backup."""
-        return await self._set(guild_id, campaign_id, "gametime_channel_id", channel_id)
-
     async def set_dmbchat_channel(
         self, guild_id: int, campaign_id: str, channel_id: int | None
     ) -> Campaign:
         """Store the campaign's DMbot chat channel (#1187): not part of a backup."""
         return await self._set(guild_id, campaign_id, "dmbchat_channel_id", channel_id)
-
-    async def set_rules_channel(
-        self, guild_id: int, campaign_id: str, channel_id: int | None
-    ) -> Campaign:
-        """Store the campaign's rules archive channel (#1752): not part of a backup."""
-        return await self._set(guild_id, campaign_id, "rules_channel_id", channel_id)
-
-    async def set_npcs_channel(
-        self, guild_id: int, campaign_id: str, channel_id: int | None
-    ) -> Campaign:
-        """Store the campaign's NPC roster channel (#1761): not part of a backup."""
-        return await self._set(guild_id, campaign_id, "npcs_channel_id", channel_id)
 
     async def set_dm_bot_channel(
         self, guild_id: int, campaign_id: str, channel_id: int | None
@@ -1191,14 +1169,9 @@ class CampaignStore:
         await _scope(conn, target)
         name = await self._free_name(conn, target, str(row["name"]), "moved")  # a clash is renamed
         await _scope(conn, guild_id)
-        # What is only about the old server's Discord messages is dropped before the move.
+        # What is only about the old server's Discord messages is cleared before the move.
         await conn.execute(
-            "DELETE FROM npcs_channel_messages WHERE guild_id = %s AND campaign_id = %s",
-            (guild_id, campaign_id),
-        )
-        await conn.execute(
-            "UPDATE game_clocks SET channel_id = NULL, message_id = NULL,"
-            " players_channel_id = NULL, players_message_id = NULL"
+            "UPDATE game_clocks SET channel_id = NULL, message_id = NULL"
             " WHERE guild_id = %s AND campaign_id = %s",
             (guild_id, campaign_id),
         )
@@ -1227,8 +1200,7 @@ class CampaignStore:
         cur = await conn.execute(
             "UPDATE campaigns SET guild_id = %s, name = %s, name_key = %s, owner_user_id = %s,"
             " channel_number = NULL, dm_screen_channel_id = NULL, transcript_channel_id = NULL,"
-            " gametime_channel_id = NULL, dmbchat_channel_id = NULL, dm_bot_channel_id = NULL,"
-            " dm_bot_message_id = NULL, rules_channel_id = NULL, npcs_channel_id = NULL,"
+            " dmbchat_channel_id = NULL, dm_bot_channel_id = NULL, dm_bot_message_id = NULL,"
             " last_voice_channel_id = NULL, table_chat_channel_id = NULL,"
             " dndbeyond_invite = NULL, owner_left_at = NULL, owner_missing_since = NULL,"
             " retention_warned_stage = 0, retention_warned_for = NULL,"
@@ -2441,21 +2413,13 @@ def _to_campaign(row: dict[str, Any], roster: _Roster) -> Campaign:
         dm_screen_visibility=row["dm_screen_visibility"],
         channel_number=row_int(row, "channel_number"),
         transcript_channel_id=row_int(row, "transcript_channel_id"),
-        # Absent in a schema older than #1116 (a migration test opens one).
-        gametime_channel_id=row_int(row, "gametime_channel_id")
-        if "gametime_channel_id" in row
-        else None,
-        # Absent in a schema older than #1187, for the same reason.
+        # Absent in a schema older than #1187 (a migration test opens one).
         dmbchat_channel_id=row_int(row, "dmbchat_channel_id")
         if "dmbchat_channel_id" in row
         else None,
         # Absent in a schema older than #1666, for the same reason.
         dm_bot_channel_id=row_int(row, "dm_bot_channel_id") if "dm_bot_channel_id" in row else None,
         dm_bot_message_id=row_int(row, "dm_bot_message_id") if "dm_bot_message_id" in row else None,
-        # Absent in a schema older than #1752, for the same reason.
-        rules_channel_id=row_int(row, "rules_channel_id") if "rules_channel_id" in row else None,
-        # Absent in a schema older than #1761, for the same reason.
-        npcs_channel_id=row_int(row, "npcs_channel_id") if "npcs_channel_id" in row else None,
         # Absent in a schema older than #1119, for the same reason.
         dndbeyond_invite=row.get("dndbeyond_invite"),
         # Absent before #1118: the default is on, with no extra channel.

@@ -169,12 +169,6 @@ class Moving(HandoverTest):
         )  # fmt: skip
         await self.sql(
             g,
-            "INSERT INTO npcs_channel_messages (guild_id, campaign_id, entry_id, message_id)"
-            " VALUES (%s, %s, %s, 77)",
-            g, c, a,
-        )  # fmt: skip
-        await self.sql(
-            g,
             "INSERT INTO rule_set_follows (guild_id, campaign_id, set_id, kind, set_name,"
             " publisher, version, content, updating, followed_by, followed_at, code)"
             " VALUES (%s, %s, %s, 'homebrew', 'Their rules', 'Pat', 2, '{}'::jsonb, TRUE, %s, 5,"
@@ -306,13 +300,12 @@ class Moving(HandoverTest):
         self.assertEqual({t: r for t, r in left.items() if r}, {}, "left in the old server")
         after = await self.snapshot(OTHER_GUILD, tables)
         # What is meant to differ: the campaign row (owner, name, channels), its DMs (the new
-        # owner joins), the offer (done), the posted-message list and the clock's message ids
+        # owner joins), the offer (done) and the clock's message ids
         # (the old server's), and the counts of names said by a speaker not recorded there.
         different = {
             "campaigns",
             "campaign_dms",
             "campaign_handover_offers",
-            "npcs_channel_messages",
             "game_clocks",
             "memory_heard",
             "rule_sets",  # (the new owner becomes the publisher: only created_by differs, below)
@@ -321,7 +314,6 @@ class Moving(HandoverTest):
             self.assertEqual(after[table], before[table], table)
         published = [{**json.loads(r), "created_by": BUYER} for r in before["rule_sets"]]
         self.assertEqual([json.loads(r) for r in after["rule_sets"]], published)
-        self.assertEqual(after["npcs_channel_messages"], [])
         self.assertEqual(after["campaign_handover_offers"], [])
 
     async def test_the_campaign_has_a_new_owner_and_the_old_one_stays_a_dm(self) -> None:

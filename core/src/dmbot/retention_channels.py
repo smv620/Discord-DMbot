@@ -30,7 +30,6 @@ import discord
 
 from dmbot.dm_screen.dm_bot_channel import is_dm_bot_name
 from dmbot.dm_screen.names import is_screen_name
-from dmbot.dm_screen.retired_channels import is_gametime_name, is_npcs_name, is_rules_name
 from dmbot.mentions import NO_PINGS
 
 log = logging.getLogger(__name__)
@@ -75,13 +74,7 @@ class HasChannels(Protocol):
     @property
     def dm_screen_channel_id(self) -> int | None: ...
     @property
-    def gametime_channel_id(self) -> int | None: ...
-    @property
     def dm_bot_channel_id(self) -> int | None: ...
-    @property
-    def rules_channel_id(self) -> int | None: ...
-    @property
-    def npcs_channel_id(self) -> int | None: ...
     @property
     def transcript_channel_id(self) -> int | None: ...
     @property
@@ -104,10 +97,7 @@ async def retire_channels(
     # everywhere else, so a channel an admin renamed and reused is never deleted.
     plan: tuple[tuple[int | None, bool, Callable[[str], bool]], ...] = (
         (campaign.dm_screen_channel_id, True, is_screen_name),
-        (campaign.gametime_channel_id, True, is_gametime_name),
         (campaign.dm_bot_channel_id, True, is_dm_bot_name),
-        (campaign.rules_channel_id, True, is_rules_name),  # DMbot's own: house rules (#1752)
-        (campaign.npcs_channel_id, True, is_npcs_name),  # DMbot's own: the NPC roster (#1761)
         (campaign.transcript_channel_id, False, _any_name),
         (campaign.dmbchat_channel_id, False, _any_name),
     )
