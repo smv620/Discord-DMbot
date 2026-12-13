@@ -460,7 +460,7 @@ function Line({
           )}
           {/* 📅 Change when on a kept visit (#5408): behind VISIT_WHEN_LIVE; the DM's own view only (the API sends `when` to no one else). */}
           {VISIT_WHEN_LIVE && canEdit && link.when && (
-            <VisitWhen api={api} refId={refId} id={link.id} offer={link.when} canEdit={canEdit} onChanged={() => reload?.()} />
+            <VisitWhen key={link.id} api={api} refId={refId} id={link.id} offer={link.when} canEdit={canEdit} onChanged={() => reload?.()} />
           )}
           {/* A road's condition (#4451): behind ROAD_CONDITION_LIVE. The road is named by its two ends, as the panel names them. */}
           {ROAD_CONDITION_LIVE && (link.road || link.condition) && (

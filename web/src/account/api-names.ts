@@ -956,7 +956,8 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
       const body = change.choice === "day" ? { id: change.id, choice: "day", day: change.day } : { id: change.id, choice: change.choice };
       const queued = (await call("POST", `${base}/visit-when`, body)) as { answer: string };
       if (!queued?.answer) throw new ApiError("server");
-      await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
+      const got = await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
+      return { batch: typeof got.batch === "number" ? got.batch : null };
     },
     // The DM's marks of the day (#5420): read as core words them; set and clear are queued for the bot and waited for. A refusal is an ApiError of kind "clock-mark" with core's sentence.
     calendarCard: async (ref) =>
