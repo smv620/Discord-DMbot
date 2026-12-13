@@ -115,6 +115,26 @@ class TheWrite(PinsBase):  # (Postgres: Targos is a kept place; the map is the D
             ("arctic", mf.READ, mf.FROM_MAP, False, self.map_id),
         )
 
+    async def layers_batch(self) -> int | None:
+        async with self.db.guild(GUILD_A) as conn:
+            cur = await conn.execute(
+                "SELECT layers_batch FROM campaign_maps WHERE id = %s", (self.map_id,)
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        return None if row["layers_batch"] is None else int(row["layers_batch"])
+
+    async def test_the_latest_reads_batch_is_kept_on_the_map(self) -> None:
+        """#4698: the website's Undo of a map read takes this batch, as Discord's note does."""
+        first = await self.record(shows=[
+            {"place": "Targos", "layer": "terrain", "value": "arctic", "from": "symbol"}
+        ])  # fmt: skip
+        self.assertIsNotNone(first.batch)
+        self.assertEqual(await self.layers_batch(), first.batch)
+        again = await self.record(shows=[])  # (a later read that wrote no rows: nothing to undo)
+        self.assertEqual(again.written, {})
+        self.assertIsNone(await self.layers_batch())
+
     async def test_switched_off_writes_nothing(self) -> None:
         read = images.parse_close_map(close_answer(shows=[
             {"place": "Targos", "layer": "terrain", "value": "arctic", "from": "symbol"}
@@ -122,6 +142,7 @@ class TheWrite(PinsBase):  # (Postgres: Targos is a kept place; the map is the D
         assert read is not None
         await self.maps.record_positions(GUILD_A, self.one.id, self.map_id, read)
         self.assertEqual(await self.rows(), [])
+        self.assertIsNone(await self.layers_batch())  # (switched off: the map's column untouched)
 
     async def test_the_same_word_the_text_read_becomes_the_maps(self) -> None:
         from dmbot.memory.map_fact_store import Read

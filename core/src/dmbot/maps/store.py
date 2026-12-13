@@ -956,6 +956,14 @@ class MapStore:
                 " AND campaign_id = %s AND id = %s",
                 (int(self._clock()), guild_id, campaign_id, map_id),
             )
+            if layers:
+                # (the website's Undo of this read, #4698: the latest read's own batch, or none
+                # when it wrote no rows, so an older read's rows are never offered for Undo)
+                await w.conn.execute(
+                    "UPDATE campaign_maps SET layers_batch = %s WHERE guild_id = %s"
+                    " AND campaign_id = %s AND id = %s",
+                    (done.batch if done.written else None, guild_id, campaign_id, map_id),
+                )
         return done
 
     async def measure(
