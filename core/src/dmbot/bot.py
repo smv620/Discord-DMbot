@@ -564,7 +564,7 @@ from dmbot.rules.web_updates import RuleTools, TakeStore
 from dmbot.rules.wins import RuleRef, Win, WinsSection, WinsStore
 from dmbot.said_as.recogniser import WorkerRecogniser
 from dmbot.sessions import SavedSession, SessionStore
-from dmbot.sidebar import knowledge
+from dmbot.sidebar import knowledge, time_tools
 from dmbot.sidebar import rule_clash as sidebar_rule_clash
 from dmbot.sidebar.answer import PROMPT_VERSION as SIDEBAR_PROMPT_VERSION
 from dmbot.sidebar.answer import Sidebar
@@ -4670,7 +4670,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         async def events(campaign: Campaign) -> Sequence[Event]:
             # The DM's date tools (#5469, slice 4): the last long rest and each dated time limit
             # of a live thread, named by confirmed names only (never a limit's own words). Never
-            # asked for a table question. A visit comes in the next part.
+            # asked for a table question.
             found: list[Event] = []
             if self.clocks is not None:
                 stored = await self.clocks.get(campaign.guild_id, campaign.id)
@@ -4693,6 +4693,16 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                     Event(f"{name} time limit", "limit", day_of(due), "a time limit you set")
                     for name, due in limits
                 ]
+            if self.memory is not None and self.lookup is not None:
+                try:
+                    async with asyncio.timeout(1.0):  # (optional: what is found so far is kept)
+                        lookup = await self.lookup.get(campaign.guild_id, campaign.id)
+                        seen = await self.memory.dm_visit_times(
+                            campaign.guild_id, campaign.id, lookup
+                        )
+                except TimeoutError:
+                    seen = []
+                found += [time_tools.visit_event(v) for v in seen]
             return found
 
         recall_service = RecallService(self.memory) if self.memory is not None else None

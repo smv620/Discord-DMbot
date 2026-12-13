@@ -55,7 +55,20 @@ _KIND_WORDS = {
     "limit": ("deadline", "limit", "due", "expires", "expire"),
     "rest": ("rest",),
     "session": ("session",),
-    "visit": ("visit", "visited", "seen", "arrived", "left", "was", "met"),
+    "visit": (
+        "visit",
+        "visited",
+        "seen",
+        "arrived",
+        "arrive",
+        "left",
+        "leave",
+        "leaving",
+        "was",
+        "met",
+        "travelled",
+        "traveled",
+    ),
 }
 _SKIP = frozenset(
     [
@@ -116,6 +129,9 @@ class Event:
     source: str
     words: str = ""
     about: bool = False
+    # Other names the event may be asked by (a character's other name, a place's spelling),
+    # lowercased, so "the missing brother" can find the thread named for Garret (#5469 4b).
+    names: frozenset[str] = frozenset()
 
 
 # The full value lists, declared now so the tool definitions never change later and the remembered
@@ -329,6 +345,8 @@ class GameTime:
             if kinds and event.kind not in kinds:
                 continue
             label = set(re.findall(r"[a-z0-9']+", event.label.lower()))
+            for other in event.names:
+                label.update(re.findall(r"[a-z0-9']+", other))
             if all(w in label for w in named):
                 out.append(event)
         return out

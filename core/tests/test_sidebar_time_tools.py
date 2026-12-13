@@ -74,6 +74,26 @@ class TheRunner(unittest.TestCase):
         self.assertTrue(self.call("nope", {}).error)
 
 
+class TheVisitEvent(unittest.TestCase):
+    def test_a_visit_becomes_an_event_with_one_short_line_of_words(self) -> None:
+        from types import SimpleNamespace
+
+        v = SimpleNamespace(
+            label="Mara was in Targos",
+            day=None,
+            words="last\nwinter " + "x" * 200,
+            about=False,
+            names=frozenset({"mara"}),
+        )
+        event = time_tools.visit_event(v)  # type: ignore[arg-type]
+        self.assertEqual(
+            (event.kind, event.day, event.source), ("visit", None, "a fact you confirmed")
+        )
+        self.assertTrue(event.words.startswith("last winter xxx"))
+        self.assertLessEqual(len(event.words), 80)
+        self.assertNotIn("\n", event.words)
+
+
 class TheNumberCheck(unittest.TestCase):
     def test_numbers_from_a_tool_the_question_or_the_summary_pass(self) -> None:
         trace = [trace_of("between", '{"days": 212}')]
