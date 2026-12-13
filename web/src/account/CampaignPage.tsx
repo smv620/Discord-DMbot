@@ -144,6 +144,10 @@ export default function CampaignPageView({ api, path }: { api: AccountApi; path:
       {!isDm && page.role === "player" && CHANNEL_SCOPE_LIVE && ref && api.channelScope && (
         <LazyPanel key={`scope-${ref}`} load={() => import("./ChannelScopePanel")} what="who can see the channels" props={{ api, campaignRef: ref }} />
       )}
+      {/* The calendar is table information a player already sees as a date, so a game master and a player both have the card (#5464). */}
+      {ref && api.calendarCard && (
+        <LazyPanel key={`calendar-${ref}`} load={() => import("./CalendarCard")} what="the calendar" props={{ api, campaignRef: ref }} />
+      )}
       {isDm && RULE_LOOKUP_LIVE && ref && api.ruleLookup && (
         <LazyPanel key={ref} load={() => import("./RuleLookup")} what="look up a rule" props={{ api, campaignRef: ref }} />
       )}
