@@ -289,15 +289,11 @@ class TheEngine(unittest.TestCase):
             lines.append(text)
 
         async def go(calls: list[ToolCall]) -> None:
-            token = stage.speak_to(speaker)
-            try:
+            async with stage.speaking(speaker):
                 ai = ToolAI(calls, [reply("212 days.", "the game clock", "confident")])
                 await engine(ai, on=True).answer(
                     campaign(), "how long until Midsummer?", asker_id=7, scene="", table=False
                 )
-            finally:
-                stage.done(token)
-            await stage.settle()
 
         run(go([BETWEEN, BETWEEN]))
         self.assertEqual(lines, [stage.CALENDAR])

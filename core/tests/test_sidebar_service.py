@@ -245,16 +245,12 @@ class PrivateMessages(unittest.IsolatedAsyncioTestCase):
 
         async def staged(campaign: Any, question: str, **_: Any) -> FakeAnswer:
             stage.say(stage.CALENDAR)
-            stage.say(
-                stage.CALENDAR
-            )  # (the engine says it once; here a second proves nothing breaks)
             return FakeAnswer()
 
         answerer.answer = staged  # type: ignore[method-assign]
         message = dm_message(content="how long until Midsummer?")
         await self.sidebar.on_dm_message(message)
-        self.assertEqual(sent(message)[0], stage.CALENDAR)
-        self.assertEqual(sent(message)[-1], FakeAnswer().text)
+        self.assertEqual(sent(message), [stage.CALENDAR, FakeAnswer().text])
 
     async def test_a_stage_line_that_fails_never_stops_the_answer(self) -> None:
         async def staged(campaign: Any, question: str, **_: Any) -> FakeAnswer:
@@ -265,6 +261,19 @@ class PrivateMessages(unittest.IsolatedAsyncioTestCase):
         message = dm_message(content="how long until Midsummer?")
         message.channel.send = AsyncMock(side_effect=[RuntimeError("down"), None])
         await self.sidebar.on_dm_message(message)  # (no error reaches the caller)
+        self.assertEqual(message.channel.send.await_count, 2)  # (the line failed, the answer came)
+
+    async def test_a_table_question_never_gets_a_stage_line(self) -> None:
+        said: list[str] = []
+
+        async def speaker(text: str) -> None:
+            said.append(text)
+
+        async with stage.speaking(None):  # (what the service sets for a public question)
+            stage.say(stage.CALENDAR)
+        async with stage.speaking(speaker):
+            pass
+        self.assertEqual(said, [])
 
     async def test_a_paused_dms_typed_question_is_answered_but_nothing_is_stored(self) -> None:
         """Off the record (#2466): a question to DMbot is a deliberate act and is answered, but no

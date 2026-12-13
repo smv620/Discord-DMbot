@@ -754,19 +754,16 @@ class SidebarService:
             now,
             lambda u: self.host.sidebar_has_consent(guild_id, u),
         )
-        # The DM's own wait shows its stage (#5478); a table question's never does.
-        spoken = stage.speak_to(None if public else reply)
+        # The DM's own wait shows its stage (#5478); a table question's never does. (The private
+        # second pass for a table question the DM must answer shows none yet: a follow-up.)
         try:
-            try:
+            async with stage.speaking(None if public else reply):
                 answer = await asyncio.wait_for(
                     answerer.answer(
                         campaign, question, asker_id=user_id, scene=scene, table=public
                     ),
                     ANSWER_TIMEOUT_S,
                 )
-            finally:
-                stage.done(spoken)
-                await stage.settle()  # (the stage line goes out before the answer, never after)
         except AIError as exc:  # plain words from the engine: show them, keep nothing
             await reply(self._framed(table, user_id, question, str(exc), public))
             return

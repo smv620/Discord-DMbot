@@ -78,9 +78,7 @@ def runner_for(
     `load` reads the events, once, on the first call that names one: a question that calls no
     tool, or none about an event, costs no store read (the Expert's note, #5469)."""
     lock = asyncio.Lock()  # (calls of one round run together: the second waits for the read)
-    loaded = False
-
-    said = False
+    loaded = said = False
 
     async def run(call: ToolCall) -> ToolResult:
         nonlocal loaded, said
