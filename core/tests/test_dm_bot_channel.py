@@ -131,7 +131,6 @@ class Setup(DatabaseTest):
         saved = await self.store.get(GUILD, self.campaign.id)
         assert saved is not None and saved.dm_bot_channel_id == NEW
         self.assertIsNone(saved.dm_bot_message_id)
-        self.assertIsNone(saved.gametime_channel_id)  # each channel keeps its own id
 
     async def test_the_name_is_a_dm_bot_one_and_not_the_dm_screens(self) -> None:
         self.assertEqual(dm_bot_channel_name(self.campaign), "dmb-dm-bot-rmfthfrstmdn")

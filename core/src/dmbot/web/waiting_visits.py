@@ -102,8 +102,12 @@ def backstory_question(row: dict[str, Any]) -> str:
         return ""
     upload = str(row.get("upload") or "")
     # (the page shows plain words, so the names go in as they are and the marks come off)
-    asked = place_words.visit_question(subject, place, "", f"in {upload}" if upload else "")
-    return _plain(asked)
+    when = f"in {upload}" if upload else ""
+    # (the text's own words for when, checked against its quote when the row was queued, #5517)
+    said = str(row.get("whenSaid") or "")
+    if said:
+        return _plain(place_words.said_visit_question(subject, place, said, when))
+    return _plain(place_words.visit_question(subject, place, "", when))
 
 
 def attach(page: dict[str, Any], found: dict[str, Any]) -> None:

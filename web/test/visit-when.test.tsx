@@ -5,6 +5,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/preact";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "../src/account/api";
 import { mockApi } from "../src/account/mock";
 import VisitWhen from "../src/account/VisitWhen";
 import { visitWhenWords as w } from "../src/content/visit-when-words";
@@ -98,5 +99,47 @@ describe("a DM's 📅 Change when", () => {
     live.on = false;
     const off = render(<VisitWhen api={mockApi("table")} refId={REF} id="v1" offer={{ learned: true, different: "" }} canEdit={true} onChanged={noop} />);
     expect(off.container.textContent).toBe("");
+  });
+});
+
+describe("↩ Undo after 📅 Change when (#5515)", () => {
+  it("offers one Undo after a change; pressing it puts the change back through the connection Undo and says so", async () => {
+    const api = panel();
+    open();
+    fireEvent.click(screen.getByRole("button", { name: w.choiceUnknown }));
+    await screen.findByText(w.saved);
+    fireEvent.click(screen.getByRole("button", { name: w.undo }));
+    expect(await screen.findByText(w.undone)).toBeTruthy();
+    expect(api.calls.some((c) => c.startsWith('changeWebLink:100.cmp1:{"action":"undo"'))).toBe(true);
+    expect(screen.queryByRole("button", { name: w.undo })).toBeNull();
+  });
+
+  it("says why when the change cannot be put back, in plain words, and offers no second try", async () => {
+    const api = panel();
+    api.changeWebLink = vi.fn().mockRejectedValue(new ApiError("undo-late"));
+    open();
+    fireEvent.click(screen.getByRole("button", { name: w.choiceUnknown }));
+    await screen.findByText(w.saved);
+    fireEvent.click(screen.getByRole("button", { name: w.undo }));
+    expect(await screen.findByText(w.undoLate)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: w.undo })).toBeNull();
+  });
+
+  it("offers no Undo when nothing changed or the change is refused", async () => {
+    panel();
+    open();
+    fireEvent.click(screen.getByRole("button", { name: w.choiceDay }));
+    fireEvent.input(screen.getByLabelText(w.dayLabel), { target: { value: "Day 40" } });
+    fireEvent.click(screen.getByRole("button", { name: w.save }));
+    await screen.findByText(/Couldn't change it/);
+    expect(screen.queryByRole("button", { name: w.undo })).toBeNull();
+  });
+});
+
+describe("the Undo's words", () => {
+  it("are plain and exact", () => {
+    expect(w.undo).toBe("↩ Undo");
+    expect(w.undone).toBe("↩ Undone. The visit is as it was.");
+    expect(w.undoLate).toBe("That was too long ago to put back.");
   });
 });

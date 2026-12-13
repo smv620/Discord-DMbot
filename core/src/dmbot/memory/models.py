@@ -30,9 +30,9 @@ FIX, KEEP = "fix", "keep"  # correction actions
 # Where a fact came from. "dm" is the DM's own word; everything else needs confirming.
 BACKGROUND_SOURCE = "background"  # a suggestion read from the DM's own story (#2167)
 # What kind of upload a kept connection came from (#3742, `memory_link_sources.upload_kind`): the
-# DM's own lore or backstory (the 📜 read, confirmed as own writing), or unknown (a row from before,
-# or a reader that never said). The graph-improvement poster posts a lore quote only from the DM's
-# own writing, so anything else stays generic.
+# DM's own writing (an upload by one of the campaign's DMs at the moment it was read, #5519), or
+# unknown (anyone else's, a row from before, or a reader that never said). The graph-improvement
+# poster posts a lore quote only from the DM's own writing, so anything else stays generic.
 UPLOAD_OWN_WRITING = "own_writing"
 UPLOAD_UNKNOWN = "unknown"
 UPLOAD_KINDS = frozenset({UPLOAD_OWN_WRITING, UPLOAD_UNKNOWN})

@@ -370,7 +370,7 @@ class TheDeleteNotice(Deleting):
         await self.sql(
             THURSDAY.id,
             "UPDATE campaigns SET dm_screen_channel_id = 11, transcript_channel_id = 22,"
-            " npcs_channel_id = 33 WHERE id = %s",
+            " dm_bot_channel_id = 33 WHERE id = %s",
             self.one.id,
         )
         await self.delete(self.session, self.one, THURSDAY.id, "one")
@@ -383,10 +383,9 @@ class TheDeleteNotice(Deleting):
             (self.one.id, "One", ALICE.id, (BOB.id,)),
         )
         self.assertEqual(
-            (note.dm_screen_channel_id, note.transcript_channel_id, note.npcs_channel_id),
+            (note.dm_screen_channel_id, note.transcript_channel_id, note.dm_bot_channel_id),
             (11, 22, 33),
         )
-        self.assertIsNone(note.gametime_channel_id)
         self.assertEqual(await notes.take(THURSDAY.id), [])  # taken once
 
     async def test_a_refused_delete_leaves_no_note(self) -> None:
@@ -421,7 +420,7 @@ class TheDeleteNotice(Deleting):
             tidied.append(note)
 
         note = Notice(THURSDAY.id, "c1", "Frost*maiden `@everyone`", 1001, (2, 3, 4), 11, None,
-                      None, None, None, None, None)  # fmt: skip
+                      None, None)  # fmt: skip
         me = SimpleNamespace(
             _retire_campaign_channels=retire, _dm_user=dm_user, name_of=lambda g, u: "Ali_ce"
         )
@@ -445,7 +444,7 @@ class TheDeleteNotice(Deleting):
             raise RuntimeError("discord is down")
 
         me = SimpleNamespace(_retire_campaign_channels=retire, name_of=broken)
-        note = Notice(THURSDAY.id, "c1", "Gone", 1, (2,), None, None, None, None, None, None, None)
+        note = Notice(THURSDAY.id, "c1", "Gone", 1, (2,), None, None, None, None)
         await DMBot._finish_web_delete(me, note)  # type: ignore[arg-type]  # (does not raise)
 
     async def test_an_unreachable_server_names_the_deleter_by_mention_and_still_tells(self) -> None:
@@ -466,7 +465,7 @@ class TheDeleteNotice(Deleting):
         me = SimpleNamespace(
             _retire_campaign_channels=retire, _dm_user=dm_user, name_of=lambda g, u: f"<@{u}>"
         )
-        note = Notice(555, "c1", "Gone", 1001, (2,), None, None, None, None, None, None, None)
+        note = Notice(555, "c1", "Gone", 1001, (2,), None, None, None, None)
         await DMBot._finish_web_delete(me, note)  # type: ignore[arg-type]
         self.assertEqual(told, ["🗑 <@1001> deleted **Gone**."])
 
@@ -485,7 +484,7 @@ class TheDeleteNotice(Deleting):
         taken: list[int] = []
         finished: list[Notice] = []
         forgotten: list[int] = []
-        note = Notice(555, "c1", "Gone", 1, (2,), 11, None, None, None, None, None, None)
+        note = Notice(555, "c1", "Gone", 1, (2,), 11, None, None, None)
 
         class Notes:
             async def take(self, guild_id: int) -> list[Notice]:
@@ -514,6 +513,6 @@ class TheDeleteNotice(Deleting):
     async def test_channels_of_a_server_the_bot_is_not_in_are_skipped_not_an_error(self) -> None:
         from dmbot.retention_channels import retire_channels
 
-        note = Notice(555, "c1", "Gone", 1, (), 11, 22, 33, None, None, None, None)
+        note = Notice(555, "c1", "Gone", 1, (), 11, 22, 33, None)
         counts = await retire_channels(None, note, 0, 100, by_hand=True)
         self.assertEqual(counts.skipped, 3)
