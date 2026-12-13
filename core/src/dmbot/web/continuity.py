@@ -114,10 +114,9 @@ def _earlier_words(onto: Ontology, before: dict[str, Any]) -> str:
 def _now_words(now: dict[str, Any]) -> str:
     """What was said now as one plain line: "Kesh carries Heartseeker (in the cellar)". An empty
     part is left out (no object: "Kesh is dead"), so there are no doubled or trailing spaces."""
-    line = " ".join(
-        part for part in (str(now["subject"]), str(now["relationship"]), str(now["object"])) if part
-    )
-    details = str(now["details"])
+    parts = (str(now["subject"]).strip(), str(now["relationship"]).strip(), str(now["object"]))
+    line = " ".join(part.strip() for part in parts if part.strip())
+    details = str(now["details"]).strip()
     extra = f" ({details})" if details else ""
     return f"{line}{extra}".strip()
 

@@ -389,3 +389,7 @@ class NowWordsLeaveOutEmptyParts(unittest.TestCase):
             continuity._now_words(now("Kesh", "carries", "", "in the cellar")),
             "Kesh carries (in the cellar)",
         )
+        self.assertEqual(
+            continuity._now_words(now("Kesh", "carries", "Heartseeker", "  ")),
+            "Kesh carries Heartseeker",
+        )
