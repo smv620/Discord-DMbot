@@ -29,7 +29,6 @@ from dmbot.memory.models import (
     DM,
     PLAYER_CHARACTER,
     REJECTED,
-    UPLOAD_OWN_WRITING,
     MemoryRuleError,
     Relation,
     knows_rank,
@@ -553,10 +552,10 @@ async def keep_all(
             # connection.
             if c.upload and made.created_at >= now:
                 try:
-                    # (queued only by the 📜 read or the website's lore upload: own writing, #3742)
+                    # (the kind its upload was read as: own writing only for a DM's, #5519)
                     await memory.record_link_source(
                         guild_id, campaign_id, made.id, c.upload, c.quote, inferred=c.inferred,
-                        kind=UPLOAD_OWN_WRITING,
+                        kind=c.upload_kind,
                     )  # fmt: skip
                 except Exception as exc:
                     log.warning(
@@ -691,6 +690,7 @@ async def _undo_all(
                     hand_over_from=c.hand_over_from,
                     hand_over=c.hand_over,
                     when_said=c.when_said,  # (its time words wait with it again, #5398)
+                    upload_kind=c.upload_kind,  # (and its upload's kind, #5519)
                 )
             ],
         )

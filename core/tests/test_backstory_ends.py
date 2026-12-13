@@ -457,6 +457,44 @@ class WhenKept(NamesTest):
             labels = {str(r["label"]) for r in await cur.fetchall()}
         self.assertEqual(labels, {label})
 
+    async def kept_kinds(self) -> set[str]:
+        done = await keep.keep_all(
+            self.memory, self.store, GUILD, self.campaign.id, await self.waiting()
+        )
+        self.assertGreaterEqual(len(done.kept), 1)
+        async with self.db.guild(GUILD) as conn:
+            cur = await conn.execute(
+                "SELECT upload_kind FROM memory_link_sources WHERE campaign_id = %s",
+                (self.campaign.id,),
+            )
+            return {str(r["upload_kind"]) for r in await cur.fetchall()}
+
+    async def test_a_dms_read_is_kept_as_own_writing(self) -> None:
+        # #5519: decided at the read (the DM pressed it), carried by the waiting row
+        await self.read()
+        self.assertEqual({w.upload_kind for w in await self.waiting()}, {"own_writing"})
+        self.assertEqual(await self.kept_kinds(), {"own_writing"})
+
+    async def test_a_read_of_unknown_kind_is_kept_as_unknown(self) -> None:
+        # #5519: the keep copies the waiting row's kind, never assumes own writing
+        await self.read()
+        for w in await self.waiting():
+            await self.store.remove(GUILD, self.campaign.id, w)
+        from dmbot.memory.models import NewName
+
+        await self.memory.add_names(
+            GUILD, self.campaign.id,
+            [NewName("Wren", "npc", CONFIRMED), NewName("Oskar", "npc", CONFIRMED)], source="dm",
+        )  # fmt: skip
+        await ui_bg.queue_links(
+            self.bot, self.memory, self.campaign,
+            [bg.Found("Wren", "npc", (), (), ""), bg.Found("Oskar", "npc", (), (), "")],
+            [[bg.Connection("Wren", "knows", "Oskar", "q")]], set(), upload="Notes, 1 Dec",
+            upload_kind="unknown",
+        )  # fmt: skip
+        self.assertEqual({w.upload_kind for w in await self.waiting()}, {"unknown"})
+        self.assertEqual(await self.kept_kinds(), {"unknown"})
+
     async def test_ready_connections_are_said_once(self) -> None:
         await self.read()
         first = await self.store.take_ready_notices(GUILD, self.campaign.id)

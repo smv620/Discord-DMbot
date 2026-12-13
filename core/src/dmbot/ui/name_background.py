@@ -94,6 +94,7 @@ from dmbot.memory.models import (
     REJECTED,
     SPECIES,
     UPLOAD_OWN_WRITING,
+    UPLOAD_UNKNOWN,
     Alias,
     Entity,
     MemoryRuleError,
@@ -731,6 +732,7 @@ class BackgroundOffer(_Menu):
                     started=clicked,
                     progress=on_step,
                     choice=knows,
+                    uploader_id=interaction.user.id,
                 )
             stored, queued, cut = done.stored, done.queued, done.cut
             if done.notice is not None:  # it added what it was sure of (#3878)
@@ -863,6 +865,16 @@ class BackgroundRead:
     revealed_lines: tuple[str, ...] = field(default=(), repr=False)  # (never in a log line)
 
 
+def upload_kind(campaign: Campaign, uploader_id: int | None) -> str:
+    """The kind an upload's reads record (#5519, #3742 point 2): the DM's own writing only when
+    whoever uploaded it is one of the campaign's DMs at the moment of the read, else unknown. Both
+    ways to upload are a DM's today; this keeps the label right if that ever changes, and for an
+    uploader who has since stopped being a DM."""
+    if uploader_id is not None and campaign.is_dm(uploader_id):
+        return UPLOAD_OWN_WRITING
+    return UPLOAD_UNKNOWN
+
+
 async def read_background(
     bot: Any,
     campaign: Campaign,
@@ -874,6 +886,7 @@ async def read_background(
     started: float,
     progress: Callable[[str, int, int], None] | None = None,
     choice: str = lore_knowledge.DEFAULT,
+    uploader_id: int | None = None,
 ) -> BackgroundRead:
     """`_read_background`, its AI calls charged to the campaign's owner as AI credits (#4005): a
     lore read is made because the DM added material, so it is the owner's to meter. Every way in
@@ -912,6 +925,7 @@ async def read_background(
                 progress=progress,
                 choice=choice,
                 seeing=seeing,
+                uploader_id=uploader_id,
             )
             ended = True
         finally:
@@ -1055,6 +1069,7 @@ async def _read_background(
     progress: Callable[[str, int, int], None] | None = None,
     choice: str = lore_knowledge.DEFAULT,
     seeing: _Seeing | None = None,
+    uploader_id: int | None = None,
 ) -> BackgroundRead:
     """The read itself, with no Discord interaction: both passes over the text, the names stored
     as proposals and the connections queued for the DM's answers. Discord's 🤖 Find names and the
@@ -1065,9 +1080,11 @@ async def _read_background(
     are the words read and the AI calls made so far, for the website, so a screen that words the
     steps ignores it. `started` is the monotonic time the wait began. `choice`
     (#2959) is what the upload says the player characters know: world general knowledge, spoilers
-    (today's behaviour, the default) or the AI's call, statement by statement."""
+    (today's behaviour, the default) or the AI's call, statement by statement. `uploader_id`: who
+    uploaded it, for the kind its reads record (`upload_kind`, #5519)."""
     memory = bot.memory
     ai = bot.background_ai
+    kind = upload_kind(campaign, uploader_id)  # (decided once, now: the read's own moment)
     guild = campaign.guild_id
     label = upload_label(upload.label, time.time())  # (the same words on the connections queued)
     # A waiting suggestion that is an SRD language ("Elvish") is turned down first (#4227). (A
@@ -1247,6 +1264,7 @@ async def _read_background(
         source=upload.label,
         traits=traits,
         made=made_ids,
+        upload_kind=kind,
     )
     # The names the upload calls world knowledge (a World read, or a smart guess's "world" ones)
     # are common knowledge (#4537): known to every character, now or later. Written as the names
@@ -1262,7 +1280,7 @@ async def _read_background(
     # A name read from a picture that the text didn't plainly resolve (#4003): stored on its own,
     # after the text's names, with its note; never added by itself, and never in an "Add all".
     held_ids = await _store_held(
-        memory, campaign, pictures, known, found, stored, upload.label, read.stats.dropped
+        memory, campaign, pictures, known, found, stored, upload.label, read.stats.dropped, kind
     )
     if owner_of is not None:
         await _owners_learn(memory, campaign, found, made_ids, world_names, owner_of)
@@ -1346,6 +1364,7 @@ async def _read_background(
         npc_guesses=link_guesses,
         owner_of=owner_of,
         revealable=revealable,
+        upload_kind=kind,
     )
     # (the people the read could not name, made while queueing: the same upload, #3675)
     await _record_sources(memory, campaign, {"unnamed": made_unnamed}, upload, label)
@@ -1593,6 +1612,7 @@ async def _store_held(
     stored: dict[str, list[str]],
     label: str,
     dropped: Counter[str] | None = None,
+    upload_kind: str = UPLOAD_UNKNOWN,
 ) -> set[str]:
     """Store the held picture names (#4003) as names to check, each with its own note, and add their
     ids to `stored` (the summary counts them). One the campaign or this reading already has is left
@@ -1623,7 +1643,9 @@ async def _store_held(
     if not held:
         return set()
     made: dict[str, str] = {}
-    more = await store(memory, campaign, held, source=label, notes=notes, made=made)
+    more = await store(
+        memory, campaign, held, source=label, notes=notes, made=made, upload_kind=upload_kind
+    )
     for kind, ids in more.items():
         stored.setdefault(kind, []).extend(ids)
     return set(made.values())
@@ -2840,6 +2862,7 @@ async def store(
     made: dict[str, str] | None = None,
     notes: Mapping[str, str] | None = None,
     refused: Counter[str] | None = None,
+    upload_kind: str = UPLOAD_UNKNOWN,
 ) -> dict[str, list[str]]:
     """Each name as a suggestion with its quote (never confirmed), its other spellings with it and
     a disguise kept as a secret name. One change for the whole list: one reload of the live names,
@@ -2870,9 +2893,9 @@ async def store(
             trace_note.note(item.name, trace_note.STORE_REFUSED)
             continue
         note = f'{BACKGROUND}: "{item.quote}"' if item.quote else BACKGROUND
-        # (where the note's words came from, #5333: the quote is the DM's own lore, as its kept
-        # connections say (`record_link_source`); the bare word is DMbot's, of unknown source)
-        note_from = dfrom.uploaded(UPLOAD_OWN_WRITING) if item.quote else None
+        # (where the note's words came from, #5333: the upload, of the kind its read decided
+        # (`upload_kind`, #5519), as its kept connections say; the bare word is DMbot's, unknown)
+        note_from = dfrom.uploaded(upload_kind) if item.quote else None
         if notes and name_key(item.name) in notes:  # (its own note: read from a picture, #4003)
             note, note_from = notes[name_key(item.name)], dfrom.PICTURED
         if len(note) > DESCRIPTION_MAX:
@@ -3525,6 +3548,7 @@ async def queue_links(
     npc_guesses: Mapping[tuple[str, str, str], Mapping[str, float]] | None = None,
     text: str = "",
     revealable: list[Relation] | None = None,
+    upload_kind: str = UPLOAD_UNKNOWN,
 ) -> int:
     """Keep the reading's connections for later (`BackstoryLinks`), as entry IDs. An end is a
     name of this reading or a confirmed public name of the campaign; a pair the campaign has
@@ -3723,6 +3747,7 @@ async def queue_links(
         known_by,
         world_links,
         world_level if world_all else 0,
+        upload_kind,
     )
     onto = await memory.ontology(campaign.guild_id, campaign.id)
 
@@ -3884,6 +3909,8 @@ async def queue_links(
         keys.update((r.subject_id, r.predicate, r.object_id) for r in fresh if not r.assumed)
     # (DMbot's assumed places are queued too, but never counted as connections to ask about:
     # nobody is asked about them, #4173 slice 3)
+    # (each waits with its upload's kind, decided at the read, so a later keep never assumes, #5519)
+    fresh = [replace(r, upload_kind=upload_kind) for r in fresh]
     asked = [r for r in fresh if not r.assumed]
     guessed = [r for r in fresh if r.assumed]
     added = int(await store.add(campaign.guild_id, campaign.id, asked)) if asked else 0
@@ -4053,6 +4080,7 @@ async def _queue_picks(
     known_by: str = "",
     world_links: Collection[tuple[str, str, str]] = (),
     world_all: int = 0,
+    upload_kind: str = UPLOAD_UNKNOWN,
 ) -> int:
     """Queue the "Which Mara?" questions (#2650). `world_all`: how every one is known when the
     upload says all of it is (0: by `world_links`, one by one). One whose names are not entries
@@ -4098,6 +4126,7 @@ async def _queue_picks(
                 else "",
             )
         )
+    rows = [replace(r, upload_kind=upload_kind) for r in rows]  # (as `queue_links`, #5519)
     added = int(await store.add_which(campaign.guild_id, campaign.id, rows)) if rows else 0
     if dropped is not None and added < len(rows):  # already waiting, or past the most
         dropped["which_waiting"] -= len(rows) - added
@@ -5003,10 +5032,10 @@ class ConnectionOffer(_Menu):
             # this"): only a connection made just now, and never a reason to lose it.
             if c.upload and made.created_at >= now:
                 try:
-                    # (this read is the DM's own lore or backstory, confirmed as own writing)
+                    # (the kind its upload was read as: own writing only for a DM's, #5519)
                     await memory.record_link_source(
                         campaign.guild_id, campaign.id, made.id, c.upload, c.quote,
-                        inferred=c.inferred, kind=UPLOAD_OWN_WRITING,
+                        inferred=c.inferred, kind=c.upload_kind,
                     )  # fmt: skip
                 except Exception as exc:
                     log.warning(
