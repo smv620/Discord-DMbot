@@ -530,9 +530,7 @@ class Migration0050(DatabaseTest):
         stored = await clocks.get(GUILD, made.id)
         assert campaign is not None and stored is not None
         self.assertEqual(campaign.name, "Frozen Wastes")
-        self.assertIsNone(campaign.gametime_channel_id)
         self.assertEqual((stored.clock.minute, stored.channel_id, stored.message_id), (NOON4, 5, 6))
-        self.assertEqual((stored.players_channel_id, stored.players_message_id), (None, None))
 
 
 class SayingWhereAndTakingBack(SetTimePanel):

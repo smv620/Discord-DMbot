@@ -552,7 +552,6 @@ class Panel(unittest.IsolatedAsyncioTestCase):
             table_chat_channel_id=None,
             dm_screen_channel_id=None,
             transcript_channel_id=None,
-            gametime_channel_id=None,
         )
         return SimpleNamespace(**{**base, **kw})
 

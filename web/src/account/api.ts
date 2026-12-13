@@ -4133,7 +4133,8 @@ export interface AccountApi {
   /** A route's stated length (#4392): the DM sets it, keeps DMbot's read, or undoes a change. `batch` is null for "Nothing changed". */
   changeRouteLength?(ref: string, change: RouteLengthChange): Promise<{ batch: number | null }>;
   /** 📅 Change when on a kept visit (#5408): queued for the bot and waited for. A refusal is an ApiError of kind "visit-when" whose `note` is the store's own sentence. */
-  changeVisitWhen?(ref: string, change: VisitWhenChange): Promise<void>;
+  // Resolves with the change the bot made (one batch, with the mover's visits put in order again), for the page's ↩ Undo (#5515); null when nothing changed.
+  changeVisitWhen?(ref: string, change: VisitWhenChange): Promise<{ batch: number | null }>;
   /** The DM's marks of the day, worded by core (#5420): none for anyone else or with no clock. */
   clockMarks?(ref: string): Promise<ClockMark[]>;
   /** The 📅 Calendar card (#5464): the campaign's calendar as plain lines worded by core, for a game master or a player. */
