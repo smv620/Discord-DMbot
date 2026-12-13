@@ -85,6 +85,22 @@ class AnUploadsVisit(unittest.TestCase):
         got = waiting_visits.backstory_question({**self.ROW, "upload": ""})
         self.assertEqual(got, "Bram was in Veldmoor at some point?")
 
+    def test_the_texts_own_words_for_when_are_in_discords_sentence(self) -> None:
+        from dmbot.memory import place_words
+
+        got = waiting_visits.backstory_question({**self.ROW, "whenSaid": "two days ago"})
+        self.assertEqual(got, "Bram was in Veldmoor two days ago? Said in Bram's backstory.")
+        # (Discord's card and the page word it with one function)
+        self.assertEqual(
+            "🗺️ " + got.replace("Bram", "**Bram**", 1).replace("Veldmoor", "**Veldmoor**")
+            .replace("two days ago", "**two days ago**"),
+            place_words.said_visit_question(
+                "Bram", "Veldmoor", "two days ago", "in Bram's backstory"
+            ),
+        )  # fmt: skip
+        got = waiting_visits.backstory_question({**self.ROW, "upload": "", "whenSaid": "on Day 3"})
+        self.assertEqual(got, "Bram was in Veldmoor on Day 3?")
+
     def test_a_connection_that_is_no_visit_has_no_question(self) -> None:
         for row in (
             {**self.ROW, "predicate": "knows"},
@@ -142,6 +158,26 @@ class TheDoor(Editing):
         self.assertEqual(
             asked, {"Mira Voss": "Mira Voss went to Far Hall: in Mira's backstory?", "Rook": None}
         )
+
+    async def test_a_lore_visits_when_words_reach_the_page_and_nothing_longer(self) -> None:
+        """0685 (#5517): the row's own short words, never its quote."""
+        await self.backstory.add(
+            self.g,
+            self.one.id,
+            [
+                NewLink(
+                    self.mira, "located_in", self.hall, "She came back to Far Hall two days ago.",
+                    detail="went to", upload="Mira's backstory", when_said="two days ago",
+                ),
+            ],
+        )  # fmt: skip
+        page = await self.waiting()
+        (row,) = page["backstory"]
+        self.assertEqual(
+            row["question"], "Mira Voss was in Far Hall two days ago? Said in Mira's backstory."
+        )
+        self.assertEqual(row["whenSaid"], "two days ago")
+        self.assertNotIn("came back", repr(row["question"]))
 
     async def test_the_dm_sees_the_question_with_when(self) -> None:
         found = await self.visit(when_said="Day 3")
