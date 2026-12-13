@@ -1070,6 +1070,14 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
     // A map's pins, scale, grid and north (#4672): DM only; the door answers anyone else with nothing.
     mapFeatures: async (ref, map) =>
       (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/maps/${encodeURIComponent(map)}/features`)) as MapFeatures,
+    // The DM's own scale (#5523): queued, waited for, and gives back the change for Undo; the bot's refusals come as ApiError kinds.
+    setMapScale: async (ref, map, scale) => {
+      const base = `/me/campaigns/${encodeURIComponent(ref)}`;
+      const queued = (await call("POST", `${base}/maps/${encodeURIComponent(map)}/scale`, scale)) as { answer: string };
+      if (!queued?.answer) throw new ApiError("server");
+      const got = await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
+      return { batch: typeof got.batch === "number" ? got.batch : null };
+    },
     changeMaps: async (ref, change) => {
       const base = `/me/campaigns/${encodeURIComponent(ref)}`;
       const queued =

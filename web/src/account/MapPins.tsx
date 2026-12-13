@@ -5,7 +5,26 @@
 import { useEffect, useState } from "preact/hooks";
 
 import { mapPinsWords as w } from "../content/map-pins-words";
-import { ApiError, type AccountApi, type MapFeatures, type MapItem } from "./api";
+import { MAP_WORKBENCH_LIVE } from "../content/map-workbench-switch";
+import { mapWorkbenchWords as bw } from "../content/map-workbench-words";
+import { ApiError, type AccountApi, type ApiErrorKind, type MapFeatures, type MapItem } from "./api";
+
+// What each refusal of the scale says; anything else is the general "nothing changed".
+const scaleRefusals: Partial<Record<ApiErrorKind, string>> = {
+  "map-same-point": bw.sameBy,
+  "map-bad-distance": bw.badDistance,
+  "map-no-size": bw.noSize,
+  "map-not-yet": bw.notYet,
+  gone: bw.gone,
+  "not-allowed": bw.notAllowed,
+  "still-waiting": bw.slow,
+};
+
+// A typed percent as a fraction of the picture, or null when it is not a number from 0 to 100.
+function fraction(percent: string): number | null {
+  const n = Number(percent);
+  return percent.trim() === "" || !Number.isFinite(n) || n < 0 || n > 100 ? null : Math.round(n * 100) / 10000;
+}
 
 function sayTarget(f: MapFeatures["features"][number]): string {
   if (f.targetKind === null || f.target === null) return w.unmatched;
@@ -18,6 +37,13 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
   const [data, setData] = useState<MapFeatures | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [picture, setPicture] = useState(true); // (a picture that cannot load hides; the lists still show)
+  const [setting, setSetting] = useState(false); // the "Set the scale" panel is open
+  const [spots, setSpots] = useState<[string, string, string, string]>(["", "", "", ""]); // two points, as percents
+  const [next, setNext] = useState<0 | 1 | null>(0); // which point a click on the picture sets
+  const [distance, setDistance] = useState("");
+  const [unit, setUnit] = useState<"feet" | "miles">("miles");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<{ ok: boolean; text: string; batch: number | null } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -30,6 +56,61 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
       live = false;
     };
   }, [api, campaignRef, map.id]);
+
+  const workbench = MAP_WORKBENCH_LIVE && api.setMapScale !== undefined;
+
+  function click(event: MouseEvent): void {
+    if (!setting || busy || next === null) return; // both points set: a stray tap moves nothing
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return;
+    const across = Math.min(100, Math.max(0, ((event.clientX - box.left) / box.width) * 100)).toFixed(1);
+    const down = Math.min(100, Math.max(0, ((event.clientY - box.top) / box.height) * 100)).toFixed(1);
+    const at = next * 2;
+    setSpots((was) => {
+      const now: [string, string, string, string] = [...was];
+      now[at] = across;
+      now[at + 1] = down;
+      return now;
+    });
+    setNext(next === 0 ? 1 : null);
+  }
+
+  // Read the scale again after a change, without holding the buttons: a read that fails leaves what is shown.
+  function refresh(): void {
+    void api.mapFeatures?.(campaignRef, map.id).then(setData, () => undefined);
+  }
+
+  async function saveScale(): Promise<void> {
+    const ends = spots.map(fraction);
+    const far = Number(distance);
+    if (ends.some((e) => e === null) || !api.setMapScale) return setSaid({ ok: false, text: bw.needPoints, batch: null });
+    if (!(Math.round(far * 100) > 0 && far < 1e6)) return setSaid({ ok: false, text: bw.badDistance, batch: null });
+    setBusy(true);
+    setSaid(null);
+    try {
+      const made = await api.setMapScale(campaignRef, map.id, { ends: ends as [number, number, number, number], distance: far, unit });
+      setSaid({ ok: true, text: bw.saved(String(far), unit), batch: made.batch });
+      refresh();
+    } catch (error) {
+      setSaid({ ok: false, text: (error instanceof ApiError && scaleRefusals[error.kind]) || bw.couldNot, batch: null });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undoScale(batch: number): Promise<void> {
+    if (!api.changeMaps) return;
+    setBusy(true);
+    try {
+      await api.changeMaps(campaignRef, { action: "undo", batch });
+      setSaid({ ok: true, text: bw.undone, batch: null });
+      refresh();
+    } catch {
+      setSaid({ ok: false, text: bw.undoCouldNot, batch: null });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   if (problem) return <p class="warn" role="alert">{problem}</p>;
   if (!data) return <p class="muted" role="status">{w.loading}</p>;
@@ -45,8 +126,22 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
       <h3 id={`pins-${map.id}`}>{w.heading}</h3>
       <p class="small">{w.privacy}</p>
       {picture && (
-        <div style="position: relative; max-width: 100%">
+        <div style={`position: relative; max-width: 100%${setting ? "; cursor: crosshair" : ""}`} onClick={click}>
           <img src={map.openUrl} alt={map.title} style="max-width: 100%; display: block" onError={() => setPicture(false)} />
+          {setting &&
+            ([0, 2] as const).map((at) => {
+              const x = fraction(spots[at]!);
+              const y = fraction(spots[at + 1]!);
+              return x === null || y === null ? null : (
+                <span
+                  key={`scale-${at}`}
+                  aria-hidden="true"
+                  style={`position: absolute; left: ${x * 100}%; top: ${y * 100}%; transform: translate(-50%, -50%); padding: 0 0.35em; font-weight: bold; background: Canvas; color: CanvasText; border: 2px solid currentColor; border-radius: 0.3em`}
+                >
+                  {at / 2 + 1}
+                </span>
+              );
+            })}
           {pins.map((f) => (
             <span
               key={f.id}
@@ -58,6 +153,59 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
         </div>
       )}
       <p class="small">{scale}</p>
+      {workbench && (
+        <div class="stack">
+          <p class="small">
+            <button type="button" class="button secondary" aria-expanded={setting} onClick={() => setSetting(!setting)}>{bw.button}</button>
+          </p>
+          {setting && (
+            <fieldset class="stack" aria-label={bw.heading} aria-busy={busy}>
+              <p class="small">{bw.how}</p>
+              <p class="small" role="status">{next === null ? bw.ready : next === 0 ? bw.pointOne : bw.pointTwo}</p>
+              {([1, 2] as const).map((n) => (
+                <p class="row" key={n}>
+                  <label>
+                    {bw.across(n)}
+                    <input type="number" min="0" max="100" step="0.1" value={spots[(n - 1) * 2]} onInput={(e) => setSpots((was) => { const now: [string, string, string, string] = [...was]; now[(n - 1) * 2] = (e.currentTarget as HTMLInputElement).value; return now; })} />
+                  </label>
+                  <label>
+                    {bw.down(n)}
+                    <input type="number" min="0" max="100" step="0.1" value={spots[(n - 1) * 2 + 1]} onInput={(e) => setSpots((was) => { const now: [string, string, string, string] = [...was]; now[(n - 1) * 2 + 1] = (e.currentTarget as HTMLInputElement).value; return now; })} />
+                  </label>
+                </p>
+              ))}
+              <p class="row">
+                <label>
+                  {bw.distance}
+                  <input type="number" min="0" step="any" value={distance} onInput={(e) => { setDistance((e.currentTarget as HTMLInputElement).value); setSaid(null); }} />
+                </label>
+                <label>
+                  {bw.unit}
+                  <select value={unit} onChange={(e) => setUnit((e.currentTarget as HTMLSelectElement).value as "feet" | "miles")}>
+                    <option value="miles">{bw.miles}</option>
+                    <option value="feet">{bw.feet}</option>
+                  </select>
+                </label>
+              </p>
+              <p class="row">
+                <button type="button" class="button" disabled={busy} onClick={() => void saveScale()}>{busy ? bw.saving : bw.save}</button>
+                <button type="button" class="button secondary" disabled={busy} onClick={() => { setSpots(["", "", "", ""]); setNext(0); setSaid(null); }}>{bw.again}</button>
+              </p>
+            </fieldset>
+          )}
+          {said && (
+            <p class={said.ok ? "small" : "warn"} role={said.ok ? "status" : "alert"}>
+              {said.text}
+              {said.ok && said.batch !== null && (
+                <>
+                  {" "}{bw.wrong}{" "}
+                  <button type="button" class="button secondary" disabled={busy} onClick={() => void undoScale(said.batch!)}>{busy ? bw.undoing : bw.undo}</button>
+                </>
+              )}
+            </p>
+          )}
+        </div>
+      )}
       {grid && <p class="small">{grid}</p>}
       <p class="small">{north}</p>
       <h4 class="small">{w.marks}</h4>
