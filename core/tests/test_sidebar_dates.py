@@ -1,0 +1,130 @@
+"""Date questions in the sidebar (#5465): the CALENDAR section is sent only for a date question,
+the sum "how long until Midsummer?" is worked out in code, a table question gets the date but never
+a split party's time, and the answer is sourced "your calendar". Invented names only."""
+
+from __future__ import annotations
+
+import asyncio
+import unittest
+from collections.abc import Sequence
+from typing import Any
+
+from dmbot.campaigns import Campaign
+from dmbot.rules.house import HouseRule
+from dmbot.rules.index import srd
+from dmbot.sidebar import dates
+from dmbot.sidebar.answer import Sidebar
+from dmbot.timebot import calendar as cal
+from dmbot.timebot.clock import MINUTES_PER_DAY
+from tests.sidebar_brevity_cases import reply
+from tests.test_sidebar_answer import FakeAI, campaign
+
+HARPTOS = cal.Calendar(cal.HARPTOS, start=cal.DayOne(1493, 0))  # Hammer 1st, a common year
+CUSTOM_DAYS = cal.Calendar()
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+class TheQuestionsAboutDates(unittest.TestCase):
+    def test_cue_words_and_the_calendars_own_names_make_a_date_question(self) -> None:
+        for question in (
+            "what's the date?",
+            "how long until Midsummer?",
+            "when is Greengrass",
+            "explain the calendar",
+            "is it a leap year?",
+        ):
+            self.assertTrue(dates.asks_about_dates(question, HARPTOS), question)
+
+    def test_a_rules_question_is_not_one(self) -> None:
+        for question in ("how does fireball work?", "can I grapple while prone"):
+            self.assertFalse(dates.asks_about_dates(question, HARPTOS), question)
+            self.assertIsNone(dates.section(question, HARPTOS, 0))
+
+
+class TheSum(unittest.TestCase):
+    def test_days_until_a_festival_is_worked_out_in_code(self) -> None:
+        # Day 1 is Hammer 1st; Midsummer is the 213th day of a common year (index 212).
+        found = dates.days_until("how long until Midsummer?", HARPTOS, 0)
+        self.assertIsNotNone(found)
+        assert found is not None
+        self.assertTrue(found.startswith("Midsummer is 212 days away"), found)
+
+    def test_a_month_counts_to_its_first_day_and_a_passed_one_to_next_year(self) -> None:
+        later = 40 * MINUTES_PER_DAY  # (day 41, Alturiak 9th or so)
+        found = dates.days_until("how many days until Hammer", HARPTOS, later)
+        assert found is not None
+        self.assertIn("1494 DR", found)
+
+    def test_today_and_unknown_names(self) -> None:
+        found = dates.days_until("how long until Hammer", HARPTOS, 0)
+        assert found is not None
+        self.assertTrue(found.startswith("Hammer is today"), found)
+        self.assertIsNone(dates.days_until("how long until Tuesday", HARPTOS, 0))
+        self.assertIsNone(dates.days_until("how long until Hammer", HARPTOS, None))
+
+
+class TheSection(unittest.TestCase):
+    def test_days_campaign_says_it_counts_days_and_today(self) -> None:
+        text = dates.section("what's the date?", CUSTOM_DAYS, 2 * MINUTES_PER_DAY)
+        assert text is not None
+        self.assertIn("counts days", text)
+        self.assertIn("Today is Day 3.", text)
+
+    def test_no_minute_leaves_out_today(self) -> None:
+        text = dates.section("what's the date?", HARPTOS, None)
+        assert text is not None
+        self.assertNotIn("Today is", text)
+        self.assertNotIn("WORKED OUT", text)
+
+    def test_the_sum_is_marked_for_the_model_to_use_as_it_is(self) -> None:
+        text = dates.section("how long until Midsummer?", HARPTOS, 0)
+        assert text is not None
+        self.assertIn("WORKED OUT BY DMBOT, use it as it is: Midsummer is 212 days away", text)
+
+
+def engine(ai: Any, given: tuple[cal.Calendar, int | None] | None) -> Sidebar:
+    async def gate(c: Campaign, user: int) -> str | None:
+        return None
+
+    async def houses(c: Campaign) -> Sequence[HouseRule]:
+        return []
+
+    async def names(c: Campaign) -> None:
+        return None
+
+    async def get_dates(c: Campaign) -> tuple[cal.Calendar, int | None] | None:
+        return given
+
+    return Sidebar(ai, srd(), gate=gate, houses=houses, names=names, dates=get_dates)
+
+
+class TheAnswer(unittest.TestCase):
+    def ask(self, question: str, given: Any, *, table: bool = False) -> tuple[FakeAI, Any]:
+        ai = FakeAI([reply("Hammer 1st, 1493 DR.", "your calendar", "confident")])
+        got = run(engine(ai, given).answer(campaign(), question, asker_id=7, scene="", table=table))
+        return ai, got
+
+    def test_a_date_question_gets_the_section_the_rule_and_the_source(self) -> None:
+        ai, got = self.ask("what's the date?", (HARPTOS, 0))
+        self.assertIn("CALENDAR (DMbot's own", ai.prompts[0])
+        self.assertIn("Today is Hammer 1st, 1493 DR", ai.prompts[0])
+        self.assertIn("CALENDAR section", ai.systems[0])
+        self.assertIn("your calendar", got.sources)
+
+    def test_a_rules_question_pays_nothing_extra(self) -> None:
+        ai, _ = self.ask("how does fireball work?", (HARPTOS, 0))
+        self.assertNotIn("CALENDAR", ai.prompts[0])
+        self.assertNotIn("CALENDAR section", ai.systems[0])
+
+    def test_the_table_gets_the_date_and_a_split_party_gets_none(self) -> None:
+        ai, _ = self.ask("what's the date?", (HARPTOS, 0), table=True)
+        self.assertIn("Today is Hammer 1st", ai.prompts[0])
+        ai, _ = self.ask("what's the date?", (HARPTOS, None), table=True)
+        self.assertNotIn("Today is", ai.prompts[0])
+
+    def test_no_clock_or_no_provider_changes_nothing(self) -> None:
+        ai, _ = self.ask("what's the date?", None)
+        self.assertNotIn("CALENDAR", ai.prompts[0])

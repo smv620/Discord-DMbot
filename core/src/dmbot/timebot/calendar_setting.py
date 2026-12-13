@@ -209,7 +209,7 @@ def leap_line(calendar: Calendar) -> str | None:
     return f"{leap.name} comes {when}, after {leap.after}."
 
 
-def _layout_and_start(calendar: Calendar) -> tuple[lay.Layout, lay.Start] | None:
+def layout_and_start(calendar: Calendar) -> tuple[lay.Layout, lay.Start] | None:
     """The layout and Day 1 in it, Harptos included. None for Days."""
     if calendar.kind == cal.HARPTOS and calendar.start is not None:
         return lay.HARPTOS, lay.Start(calendar.start.year, calendar.start.ordinal)
@@ -235,7 +235,7 @@ def reference_lines(calendar: Calendar, minute: int | None, *, hidden: bool = Fa
 
     `minute` None leaves out today (no clock). `hidden` says today is left out on purpose (a split
     party, whose exact time stays private). A clock past the calendar's end leaves it out too."""
-    found = _layout_and_start(calendar)
+    found = layout_and_start(calendar)
     if found is None:
         return [
             "This campaign just counts days (Day 1, Day 2, and so on). "

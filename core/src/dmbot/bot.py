@@ -4654,6 +4654,17 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 return []
             return await self.house_wins.all(campaign.guild_id, campaign.id)
 
+        async def dates(campaign: Campaign) -> tuple[Calendar, int | None] | None:
+            # The date is table information (the players' clock line says it), so the table may
+            # be told it; a split party's groups and the exact time stay the DM's (#5465), so a
+            # split clock gives no date at all here.
+            if self.clocks is None:
+                return None
+            stored = await self.clocks.get(campaign.guild_id, campaign.id)
+            if stored is None:
+                return None
+            return stored.calendar, None if stored.split else stored.clock.minute
+
         recall_service = RecallService(self.memory) if self.memory is not None else None
 
         async def recall(campaign: Campaign, seeds: Sequence[str]) -> Recall | None:
@@ -4694,6 +4705,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             brews=brews,
             second_try=careful,
             settled=settled,
+            dates=dates,
         )
 
     def sidebar_clash_view(
