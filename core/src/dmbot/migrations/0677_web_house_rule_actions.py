@@ -13,6 +13,14 @@ from dmbot.migrations._shared import (
 # it, so the bot checks the same number again and a test keeps this in step.
 RULE_CHARS = 500
 
+# A person's account deletion drops the choices they queued (the table holds their ID and, for up
+# to a day or until the bot ends a row, their own words). `dmbot_forget_house_rule_actions()`,
+# called from `accounts.delete_person`, deletes the person's rows; the policies are for the
+# function's owner only and open only while it runs (its own `dmbot.owner_sync` value, as 0655
+# does).
+DELETED: tuple[tuple[str, str], ...] = (("web_house_rule_actions", "user_id"),)
+_GATE = "dmbot_owner_sync() = ''forget_house_rule_actions''"
+
 WEB_HOUSE_RULE_ACTIONS = (
     r"""
     -- What a DM chose on the website about the campaign's own house rules (#3775), waiting for
@@ -196,6 +204,46 @@ WEB_HOUSE_RULE_ACTIONS = (
     REVOKE ALL ON FUNCTION dmbot_web_house_rule_action_add(
         BIGINT, TEXT, TEXT, INTEGER, INTEGER, TEXT, TEXT) FROM PUBLIC;
     REVOKE ALL ON FUNCTION dmbot_web_house_rule_action(BIGINT, TEXT, TEXT) FROM PUBLIC;
+
+    DO $do$
+    BEGIN
+"""
+    + "".join(
+        f"""        EXECUTE format('CREATE POLICY forget_house_rule_actions_read ON {t}
+            FOR SELECT TO %I
+            USING ({_GATE} AND {column} = dmbot_current_user())', current_user);
+        EXECUTE format('CREATE POLICY forget_house_rule_actions_delete ON {t}
+            FOR DELETE TO %I
+            USING ({_GATE} AND {column} = dmbot_current_user())', current_user);
+"""
+        for t, column in DELETED
+    )
+    + r"""
+    END
+    $do$;
+    CREATE FUNCTION dmbot_forget_house_rule_actions() RETURNS VOID
+        LANGUAGE plpgsql SECURITY DEFINER
+        AS $fn$
+    DECLARE
+        before TEXT := COALESCE(current_setting('dmbot.owner_sync', true), '');
+    BEGIN
+        IF dmbot_current_user() IS NULL THEN
+            RETURN;
+        END IF;
+        PERFORM set_config('dmbot.owner_sync', 'forget_house_rule_actions', true);
+        DELETE FROM web_house_rule_actions WHERE user_id = dmbot_current_user();
+        -- (an error rolls the setting back, so only success restores it)
+        PERFORM set_config('dmbot.owner_sync', before, true);
+    END
+    $fn$;
+    DO $do$
+    BEGIN
+        EXECUTE format(
+            'ALTER FUNCTION dmbot_forget_house_rule_actions()'
+            ' SET search_path = pg_catalog, %I, pg_temp', current_schema());
+    END
+    $do$;
+    REVOKE ALL ON FUNCTION dmbot_forget_house_rule_actions() FROM PUBLIC;
 """
 )
 
@@ -209,4 +257,6 @@ WEB_ROLE_FUNCTIONS: tuple[tuple[str, str], ...] = (
         "dmbot_web_house_rule_action_add(BIGINT, TEXT, TEXT, INTEGER, INTEGER, TEXT, TEXT)",
     ),
     ("dmbot_web_house_rule_action", "dmbot_web_house_rule_action(BIGINT, TEXT, TEXT)"),
+    # Account deletion's call, made on the website like the other forgets.
+    ("dmbot_forget_house_rule_actions", "dmbot_forget_house_rule_actions()"),
 )

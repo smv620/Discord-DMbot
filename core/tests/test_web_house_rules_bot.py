@@ -290,3 +290,57 @@ class Retakes(Applying):
         self.assertEqual((await self.row(quiet))["state"], "waiting")
         gone = await self.row(untaken)
         self.assertEqual((gone["state"], gone["error"], gone["rule"]), ("failed", "not_taken", ""))
+
+
+class Sizes(Applying):
+    async def test_twenty_long_set_names_are_cut_and_fit_the_result(self) -> None:
+        many = tuple(
+            Disagreement(new=1, other=Existing(n, "words", f"{n:02d}" + "S" * 190))
+            for n in range(1, 31)
+        )
+        self.found = Checked(disagreements=many)
+        rid = await self.put(wh.ADD, rule=RULE)
+        await self.work()
+        done = await self.row(rid)
+        self.assertEqual(done["state"], "done")
+        clashes = done["result"]["clashes"]
+        self.assertEqual(len(clashes), wh.MAX_CLASHES)
+        self.assertTrue(all(len(c["set"]) == wh.SET_NAME_CHARS for c in clashes))
+
+    async def test_a_result_the_column_refuses_still_ends_the_row_saved_but_unchecked(self) -> None:
+        real = self.queue.finish
+        calls: list[Any] = []
+
+        async def finish(guild_id: int, claim: Any, error: str = "", result: Any = None) -> bool:
+            calls.append(result)
+            if len(calls) == 1:
+                raise RuntimeError("check violation")
+            return await real(guild_id, claim, error, result)
+
+        self.queue.finish = finish  # type: ignore[method-assign]
+        rid = await self.put(wh.ADD, rule=RULE)
+        await self.work()
+        done = await self.row(rid)
+        self.assertEqual((done["state"], done["result"]["unchecked"]), ("done", True))
+        self.assertEqual(done["result"]["clashes"], [])
+        [kept] = await self.kept()
+        self.assertEqual(done["result"]["number"], kept.number)
+
+    async def test_a_retake_after_the_save_shows_checking_not_saving_and_saves_once(self) -> None:
+        rid = await self.put(wh.ADD, rule=RULE)
+        claim = await self.queue.claim_next(GUILD)
+        assert claim is not None
+        await wh.apply(self.host, self.queue, GUILD, claim)  # saved, checked, never finished
+        async with self.db.guild(GUILD) as conn:  # the door's ten-minute retake
+            await conn.execute(
+                "UPDATE web_house_rule_actions SET state = 'waiting', stage = 'waiting',"
+                " claimed_at = 0, updated_at = updated_at - 700"
+            )
+        again = await self.queue.claim_next(GUILD)
+        assert again is not None
+        self.assertEqual((await self.row(rid))["stage"], "checking_rule")
+        await wh.run_one(self.host, self.queue, GUILD, again)
+        self.assertEqual(len(await self.kept()), 1)
+        self.assertEqual((await self.row(rid))["state"], "done")
+        # the first worker's late write is refused: the claim moved on
+        self.assertFalse(await self.queue.finish(GUILD, claim))

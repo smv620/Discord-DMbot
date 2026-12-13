@@ -22,8 +22,9 @@ word are ever logged, never the words or who asked.
 A retake after a slow try must not save twice: the moment the store call returns, its rule number
 and version are written to the row (`result`), and a retake that finds them goes straight to the
 check. (A worker that dies in the instant between the store call and that write could still add a
-rule twice; edit and remove cannot, because the store refuses a stale version or a rule that is
-gone.)
+rule twice. An edit retaken in that instant is refused as `changed`, because its version is stale,
+although it was saved; the DM's list shows the new words, so the page's "changed meanwhile" line is
+a harmless extra check. A removal retaken then finds the rule gone, which counts as done.)
 """
 
 from __future__ import annotations
@@ -47,6 +48,9 @@ RETAKE_AFTER_S = 600  # a claim quiet this long belongs to a bot that stopped (a
 NOT_TAKEN_AFTER_S = 1800  # nobody took it in half an hour: it ends as `not_taken`
 KEEP_FOR_S = 86400  # nothing stays longer than a day
 MAX_CLASHES = 20  # the result is a small summary; the page asks about the first ones
+SET_NAME_CHARS = (
+    40  # a followed set's name, cut so 20 of them stay far under the column's 4,000 bytes
+)
 
 ADD, EDIT, REMOVE = "add", "edit", "remove"
 SAVING, CHECKING = "saving_rule", "checking_rule"
@@ -133,8 +137,10 @@ class ActionQueue:
         claimed = int(now * 1000)  # milliseconds, so two claims of one row never match
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
-                "UPDATE web_house_rule_actions SET state = 'working', stage = 'saving_rule',"
-                " claimed_at = %s, updated_at = %s WHERE (guild_id, id) = (SELECT guild_id, id"
+                "UPDATE web_house_rule_actions SET state = 'working',"
+                " stage = CASE WHEN result->'number' IS NULL THEN 'saving_rule'"
+                " ELSE 'checking_rule' END, claimed_at = %s, updated_at = %s"
+                " WHERE (guild_id, id) = (SELECT guild_id, id"
                 " FROM web_house_rule_actions WHERE guild_id = %s AND state = 'waiting'"
                 " ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED)"
                 " RETURNING id, campaign_id, user_id, action, number, version, rule, instead,"
@@ -233,7 +239,7 @@ def clashes_of(found: Checked) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[tuple[int, str]] = set()
     for d in found.disagreements:
-        key = (d.other.number, d.other.from_set or "")
+        key = (d.other.number, (d.other.from_set or "")[:SET_NAME_CHARS])
         if key in seen:
             continue
         seen.add(key)
@@ -322,7 +328,19 @@ async def run_one(host: Host, queue: ActionQueue, guild_id: int, claim: Claim) -
         log.warning("A website house rule choice failed: %s", type(exc).__name__)
         error = FAILED
     try:
-        if not await queue.finish(guild_id, claim, error, result):
+        try:
+            marked = await queue.finish(guild_id, claim, error, result)
+        except Exception as exc:
+            if result is None or "clashes" not in result:
+                raise
+            # A result the column refuses must not wedge the row for good: end it as saved but
+            # unchecked, which is true and small.
+            log.warning("A website house rule result was refused: %s", type(exc).__name__)
+            small = {k: v for k, v in result.items() if k in ("number", "version")}
+            marked = await queue.finish(
+                guild_id, claim, error, {**small, "clashes": [], "unchecked": True}
+            )
+        if not marked:
             log.info("A website house rule choice was taken over by another worker")
     except Exception as exc:
         log.warning("A website house rule choice could not be marked: %s", type(exc).__name__)
