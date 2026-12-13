@@ -293,7 +293,10 @@ class UserGroupTests(GroupCase):
 
     async def test_a_user_with_characters_in_two_groups_gets_none(self) -> None:
         await self.split()
-        await self.place(vell=1, mara=2)  # both of Anna's characters, in different groups
+        self.assertEqual(
+            await self.place(vell=1, mara=2),  # both of Anna's characters, in different groups
+            {self.vell: 1, self.mara: 2},
+        )
         self.assertIsNone(await self.group(ANNA))
 
     async def test_a_user_with_no_placed_character_and_the_dm_get_none(self) -> None:
@@ -301,14 +304,13 @@ class UserGroupTests(GroupCase):
         self.assertIsNone(await self.group(ANNA))  # plays two characters, none placed
         self.assertIsNone(await self.group(DM))  # the DM plays no character
         theirs = await self.character("Other", OTHER, self.b)
-        async with self.db.guild(GUILD_B) as conn:
-            cur = await conn.execute(
-                "SELECT played_by FROM memory_entities WHERE id = %s", (theirs,)
-            )
-            row = await cur.fetchone()
-            assert row is not None
-            self.assertEqual(row["played_by"], OTHER)  # (their guild's)
-        self.assertIsNone(await self.group(OTHER))  # another guild's player: not this campaign's
+        await self.clocks.change(GUILD_B, self.b.id, DM, lambda _c: Clock(2000, 0))
+        await self.clocks.split(GUILD_B, self.b.id, DM, ["Tower", "Camp"])
+        await self.clocks.place_members(GUILD_B, self.b.id, DM, {theirs: 1})
+        # Sanity: in their own guild the answer is their group ...
+        self.assertEqual(await self.clocks.group_of_user(GUILD_B, self.b.id, OTHER), 1)
+        # ... and asked of this guild's campaign it is never theirs (another guild's player).
+        self.assertIsNone(await self.group(OTHER))
 
     async def test_after_a_rejoin_nobody_has_a_group(self) -> None:
         await self.split()
