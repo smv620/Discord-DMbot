@@ -41,3 +41,19 @@ describe("a waiting visit", () => {
     expect(screen.queryByText(QUESTION)).toBeNull();
   });
 });
+
+describe("an upload's visit (#4585)", () => {
+  const ASKED = "Bram went to Veldmoor: in Bram's backstory?";
+
+  it("asks whether it happened, naming the file, in the words core sends", async () => {
+    await open("100.cmp1.upvisit");
+    expect(screen.getByText(ASKED, { exact: false })).toBeTruthy();
+    expect(screen.queryByText("was in", { exact: false })).toBeNull();
+  });
+
+  it("leaves a connection that is no visit with its usual line", async () => {
+    await open("100.cmp1");
+    expect(screen.queryByText(ASKED, { exact: false })).toBeNull();
+    expect(screen.getAllByText("knows", { exact: false }).length).toBeGreaterThan(0);
+  });
+});

@@ -7,8 +7,9 @@ the page. Invented names. The wording tests need no database; the door tests nee
 from __future__ import annotations
 
 import unittest
-from typing import Any
+from typing import Any, ClassVar
 
+from dmbot.memory.backstory_links import NewLink
 from dmbot.timebot.calendar import Calendar, minute_of
 from dmbot.web import relationships, waiting_visits
 from dmbot.web.recaps import RecapError
@@ -65,6 +66,34 @@ class TheWords(unittest.TestCase):
         self.assertIn("Far Hall", text)
 
 
+class AnUploadsVisit(unittest.TestCase):
+    """A backstory's visit is asked whether it happened, naming the file (#4585, the web half of
+    #4569): the words of Discord's card, with the marks off, no door of its own."""
+
+    ROW: ClassVar[dict[str, str]] = {
+        "subject": "Bram", "object": "Veldmoor", "predicate": "located_in", "detail": "went to",
+        "upload": "Bram's backstory",
+    }  # fmt: skip
+
+    def test_a_visit_asks_whether_it_happened_naming_its_file(self) -> None:
+        self.assertEqual(
+            waiting_visits.backstory_question(self.ROW),
+            "Bram went to Veldmoor: in Bram's backstory?",
+        )
+
+    def test_with_no_file_it_asks_whether_it_happened_at_some_point(self) -> None:
+        got = waiting_visits.backstory_question({**self.ROW, "upload": ""})
+        self.assertEqual(got, "Bram was in Veldmoor at some point?")
+
+    def test_a_connection_that_is_no_visit_has_no_question(self) -> None:
+        for row in (
+            {**self.ROW, "predicate": "knows"},
+            {**self.ROW, "detail": "lives in"},  # (where someone is now is never asked)
+            {**self.ROW, "object": ""},
+        ):
+            self.assertEqual(waiting_visits.backstory_question(row), "")
+
+
 class TheDoor(Editing):
     async def claim(self, subject: str, obj: str, *, speaker: int = 7) -> str:
         """A claim PlotBot found at the table, waiting for the DM (session of 14 Nov 2023)."""
@@ -94,6 +123,25 @@ class TheDoor(Editing):
                     f"UPDATE memory_claims SET {column} = %s WHERE guild_id = %s AND id = %s",
                     (value, self.g, claim),
                 )
+
+    async def test_an_uploads_visit_is_asked_and_another_connection_is_not(self) -> None:
+        """The wiring of #4585: the waiting list's own backstory rows get the question."""
+        await self.backstory.add(
+            self.g,
+            self.one.id,
+            [
+                NewLink(
+                    self.mira, "located_in", self.hall, "quote", detail="went to",
+                    upload="Mira's backstory",
+                ),
+                NewLink(self.rook, "knows", self.hall, "quote"),
+            ],
+        )  # fmt: skip
+        page = await self.waiting()
+        asked = {b["subject"]: b.get("question") for b in page["backstory"]}
+        self.assertEqual(
+            asked, {"Mira Voss": "Mira Voss went to Far Hall: in Mira's backstory?", "Rook": None}
+        )
 
     async def test_the_dm_sees_the_question_with_when(self) -> None:
         found = await self.visit(when_said="Day 3")

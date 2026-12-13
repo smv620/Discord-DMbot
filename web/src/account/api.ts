@@ -3307,6 +3307,8 @@ export interface WaitingBackstory {
   secret: boolean;
   /** The label of the upload it came from; empty for one queued before labels. */
   upload: string;
+  /** A visit's question, in the words of Discord's card: "Bram went to Veldmoor: in Bram's backstory?" (#4585); missing for a connection that is no visit, which keeps its `how`. */
+  question?: string;
   /** False while a name in it is not confirmed yet; `waitingOn` says which. */
   ready: boolean;
   waitingOn: string[];

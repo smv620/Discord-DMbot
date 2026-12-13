@@ -115,6 +115,28 @@ class TheWrite(PinsBase):  # (Postgres: Targos is a kept place; the map is the D
             ("arctic", mf.READ, mf.FROM_MAP, False, self.map_id),
         )
 
+    async def layers_batch(self) -> int | None:
+        async with self.db.guild(GUILD_A) as conn:
+            cur = await conn.execute(
+                "SELECT layers_batch FROM campaign_maps WHERE id = %s", (self.map_id,)
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        return None if row["layers_batch"] is None else int(row["layers_batch"])
+
+    async def test_the_latest_reads_batch_is_kept_on_the_map(self) -> None:
+        """#4698: the website's Undo of a map read takes this batch, as Discord's note does."""
+        first = await self.record(shows=[
+            {"place": "Targos", "layer": "terrain", "value": "arctic", "from": "symbol"}
+        ])  # fmt: skip
+        self.assertIsNotNone(first.batch)
+        self.assertEqual(await self.layers_batch(), first.batch)
+        again = await self.record(shows=[  # (the same again: logged, but nothing new written)
+            {"place": "Targos", "layer": "terrain", "value": "arctic", "from": "symbol"}
+        ])  # fmt: skip
+        self.assertEqual(again.written, {})  # (so no Undo, as Discord's note offers none)
+        self.assertIsNone(await self.layers_batch())
+
     async def test_switched_off_writes_nothing(self) -> None:
         read = images.parse_close_map(close_answer(shows=[
             {"place": "Targos", "layer": "terrain", "value": "arctic", "from": "symbol"}
@@ -122,6 +144,15 @@ class TheWrite(PinsBase):  # (Postgres: Targos is a kept place; the map is the D
         assert read is not None
         await self.maps.record_positions(GUILD_A, self.one.id, self.map_id, read)
         self.assertEqual(await self.rows(), [])
+
+    async def test_a_switched_off_read_leaves_the_last_batch(self) -> None:
+        first = await self.record(shows=[
+            {"place": "Targos", "layer": "terrain", "value": "arctic", "from": "symbol"}
+        ])  # fmt: skip
+        read = images.parse_close_map(close_answer())
+        assert read is not None
+        await self.maps.record_positions(GUILD_A, self.one.id, self.map_id, read)
+        self.assertEqual(await self.layers_batch(), first.batch)
 
     async def test_the_same_word_the_text_read_becomes_the_maps(self) -> None:
         from dmbot.memory.map_fact_store import Read

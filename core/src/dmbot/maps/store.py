@@ -944,7 +944,8 @@ class MapStore:
                 rows = layers_read.reads(read.shows, names, rulers)
                 written: Counter[str] = Counter()
                 w.new_batch()  # (the rows' own Undo, apart from the pins', #4700; anything logged
-                # after this joins the rows' batch: only the unlogged `pins_read_at` follows)
+                # after this joins the rows' batch: only the unlogged `pins_read_at` and
+                # `layers_batch` follow)
                 counts = await map_fact_store.add_read(
                     w, onto, rows, source=mf.FROM_MAP, map_id=map_id,
                     shown_at=await _shown_at(w, map_id), layers_written=written,
@@ -956,6 +957,14 @@ class MapStore:
                 " AND campaign_id = %s AND id = %s",
                 (int(self._clock()), guild_id, campaign_id, map_id),
             )
+            if layers:
+                # (the website's Undo of this read, #4698: the latest read's own batch, or none
+                # when it wrote no rows, so an older read's rows are never offered for Undo)
+                await w.conn.execute(
+                    "UPDATE campaign_maps SET layers_batch = %s WHERE guild_id = %s"
+                    " AND campaign_id = %s AND id = %s",
+                    (done.batch if done.written else None, guild_id, campaign_id, map_id),
+                )
         return done
 
     async def measure(
