@@ -173,6 +173,7 @@ if TYPE_CHECKING:  # (only for annotations: `bot.py` imports this module)
     from dmbot.recaps.plot_talk_run import TalkRunner
     from dmbot.recaps.store import RecapStore
     from dmbot.recaps.style import NoteStore, StyleStore
+    from dmbot.rules.web_house_rules import ActionQueue as HouseRuleActionQueue
     from dmbot.rules.web_sharing import ActionStore as RuleActionStore
     from dmbot.table import HintPeople, Table
     from dmbot.timebot.store import ClockStore
@@ -326,6 +327,7 @@ class RecapFeatures:
         web_delete_notices: WebDeleteNotices | None
         web_settings: SettingStore | None
         web_rule_actions: RuleActionStore | None
+        web_house_rule_actions: HouseRuleActionQueue | None
         web_sheets: SheetActionStore | None
         web_line_fixes: LineFixStore | None
         web_connection_reads: ConnectionReadStore | None
@@ -433,6 +435,8 @@ class RecapFeatures:
         async def run_peek_notices(self) -> None: ...
         async def run_web_settings(self) -> None: ...
         async def run_web_rule_sharing(self) -> None: ...
+
+        async def run_web_house_rules(self) -> None: ...
         async def read_put_back_lines(self, guild_id: int) -> None: ...
         async def run_web_report_requests(self) -> None: ...
         async def run_web_sheets(self) -> None: ...
@@ -2611,6 +2615,10 @@ class RecapFeatures:
             except Exception as exc:
                 log.warning("The website rule choices failed: %s", type(exc).__name__)
             try:
+                await self.run_web_house_rules()
+            except Exception as exc:
+                log.warning("The website house rule choices failed: %s", type(exc).__name__)
+            try:
                 await self.run_web_sheets()
             except Exception as exc:
                 log.warning("The website sheet choices failed: %s", type(exc).__name__)
@@ -2733,6 +2741,8 @@ class RecapFeatures:
                             await self.web_settings.sweep(guild.id)
                         if self.web_rule_actions is not None:
                             await self.web_rule_actions.sweep(guild.id)
+                        if self.web_house_rule_actions is not None:
+                            await self.web_house_rule_actions.sweep(guild.id)
                         if self.web_line_deletions is not None:
                             await self.web_line_deletions.sweep(guild.id)
                         if self.speaker_removals is not None:

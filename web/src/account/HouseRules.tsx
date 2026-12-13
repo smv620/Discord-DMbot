@@ -15,6 +15,7 @@ import {
 import { sharingCard } from "../content/sharing";
 import { RULE_SHARING_LIVE } from "../content/rule-sharing-switch";
 import { HOUSE_FILE_LIVE } from "../content/house-file-switch";
+import { HOUSE_RULE_EDIT_LIVE } from "../content/house-rule-edit-switch";
 import CampaignNav from "./CampaignNav";
 import LazyPanel from "./LazyPanel";
 import SavingWait from "./SavingWait";
@@ -31,8 +32,21 @@ type Load<T> =
   | { kind: "error"; message: string }
   | { kind: "ready"; value: T };
 
-function useRead<T>(read: (() => Promise<T>) | null, deps: unknown[]): Load<T> {
+function useRead<T>(read: (() => Promise<T>) | null, deps: unknown[], again = 0): Load<T> {
   const [load, setLoad] = useState<Load<T>>({ kind: "loading" });
+  // Read again without the page going back to "Loading…" (the editor stays where it is): a failed second read keeps what was there.
+  useEffect(() => {
+    if (again === 0 || !read) return;
+    let live = true;
+    read().then(
+      (value) => live && setLoad({ kind: "ready", value }),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [again]);
   useEffect(() => {
     let live = true;
     setLoad({ kind: "loading" });
@@ -136,10 +150,12 @@ function Campaigns({ api }: { api: AccountApi }) {
 }
 
 function Rules({ api, campaignRef }: { api: AccountApi; campaignRef: string }) {
-  const load = useRead(api.houseRules ? () => api.houseRules!(campaignRef) : null, [
-    api,
-    campaignRef,
-  ]);
+  const [again, setAgain] = useState(0);
+  const load = useRead(
+    api.houseRules ? () => api.houseRules!(campaignRef) : null,
+    [api, campaignRef],
+    again,
+  );
   return (
     <Shell load={load}>
       {(found: HouseRules) => (
@@ -148,7 +164,7 @@ function Rules({ api, campaignRef }: { api: AccountApi; campaignRef: string }) {
             <a href="/account/house-rules">{text.allCampaigns}</a>
           </p>
           <CampaignNav api={api} campaignRef={campaignRef} page="houseRules" name={found.name} />
-          <p class="small">{text.leadOneCampaign}</p>
+          <p class="small">{HOUSE_RULE_EDIT_LIVE ? text.leadOneCampaignEditable : text.leadOneCampaign}</p>
           {found.rules.length === 0 ? (
             <p class="panel" role="status">
               {found.sets.length > 0 ? text.emptyButSet : text.empty}
@@ -173,6 +189,13 @@ function Rules({ api, campaignRef }: { api: AccountApi; campaignRef: string }) {
               load={() => import("./HouseFilePanel")}
               what="the house-rules file"
               props={{ api, campaignRef }}
+            />
+          )}
+          {HOUSE_RULE_EDIT_LIVE && api.houseRuleEditable && (
+            <LazyPanel
+              load={() => import("./HouseRuleEditor")}
+              what="the rule editor"
+              props={{ api, campaignRef, rules: found.rules, onChanged: () => setAgain((n) => n + 1) }}
             />
           )}
           {RULE_SHARING_LIVE && api.ruleSharing && (

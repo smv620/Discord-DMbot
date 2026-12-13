@@ -112,6 +112,8 @@ async def read_rules(db: Database, session: Session, ref: str) -> dict[str, Any]
                 "rule": r["rule"],
                 "supersedes": r["supersedes"],
                 "fromSet": r["fromSet"],
+                # (the editor sends it back, so a rule another DM changed is refused: #3775)
+                "version": int(r["version"]),
             }
             for r in found["rules"]
         ],

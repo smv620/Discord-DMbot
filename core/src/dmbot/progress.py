@@ -67,6 +67,10 @@ STALL_AFTER_S: Final[Mapping[str, int | None]] = {
     "restore_reading": 5 * 60,
     "restore_writing": 15 * 60,
     "sharing": 5 * 60,  # a sharing choice the bot is applying (#2783)
+    # A house rule added, changed or removed on the website (#3775): the store call, then the
+    # clash check (one AI call at most).
+    "saving_rule": 5 * 60,
+    "checking_rule": 5 * 60,
     # The posting half of a recap (#3355): the checks made again before it goes out, the send, and
     # the narration made before it (a part of the voice, the music, the mix).
     "posting_check": 5 * 60,

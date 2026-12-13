@@ -542,9 +542,10 @@ from dmbot.recaps.store import LEASE_S, RecapRightsSection, RecapSection, RecapS
 from dmbot.recaps.style import NotesSection, NoteStore, StyleSection, StyleStore
 from dmbot.retention import RetentionJob
 from dmbot.retention_channels import ChannelCounts, HasChannels, retire_channels
-from dmbot.rules import house_voice, optional, rule_card, set_sync, web_sharing
+from dmbot.rules import house_voice, optional, rule_card, set_sync, web_house_rules, web_sharing
 from dmbot.rules import index as rules_index
 from dmbot.rules.book_rank import book_is_legacy, book_wins
+from dmbot.rules.conflicts import Checked
 from dmbot.rules.followed import followed_rules, own_first
 from dmbot.rules.homebrew import Homebrew, HomebrewSection, HomebrewStore
 from dmbot.rules.homebrew_import import HomebrewImporter
@@ -674,6 +675,7 @@ from dmbot.ui import (
     contradiction_notes,
     deed_card,
     dm_links,
+    house_conflicts,
     image_fix,
     kept_pictures,
     kind_offer,
@@ -1345,6 +1347,11 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         # What DMs chose on the website's rule sharing section, waiting to be applied (#2793).
         self.web_rule_actions = web_sharing.ActionStore(recaps.db) if recaps is not None else None
         self._rule_tasks: dict[int, asyncio.Task[None]] = {}  # one running choice a server
+        # The website's house rule editor (#3775): one running choice a server, as above.
+        self.web_house_rule_actions = (
+            web_house_rules.ActionQueue(recaps.db) if recaps is not None else None
+        )
+        self._house_rule_tasks: dict[int, asyncio.Task[None]] = {}
         self._report_tasks: dict[int, asyncio.Task[None]] = {}  # one running report a server
         self._put_back_tasks: dict[int, asyncio.Task[None]] = {}  # one read a server (#2587)
         self._sheet_tasks: dict[int, asyncio.Task[None]] = {}  # one running choice a server (#2817)
@@ -17786,6 +17793,48 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                     del running[gid]
 
             task.add_done_callback(forget)
+
+    async def house_rule_look(
+        self, campaign: Campaign, words: str, skip: Collection[int]
+    ) -> Checked:
+        """Discord's clash check on one rule's words, for the website's house rule editor: the
+        same function the Add and Edit forms call (#3775), so there is no second clash path."""
+        return await house_conflicts.look(self, campaign, [words], skip=skip)
+
+    async def run_web_house_rules(self) -> None:
+        """What DMs chose in the website's house rule editor (#3775): add, change, remove. Each
+        runs as a tracked background task, at most one a server, because the clash check after a
+        save is an AI call and the poll loop's other website actions must not wait for it."""
+        store = self.web_house_rule_actions
+        if store is None or self.house_rules is None:
+            return
+        running = self._house_rule_tasks
+        for guild in list(self.guilds):
+            task = running.get(guild.id)
+            if task is not None and not task.done():
+                continue
+            if self._closing:
+                return
+            claim = await store.claim_next(guild.id)
+            if claim is None:
+                continue
+            gid = guild.id
+            task = self._track(self._run_house_rule_choice(store, gid, claim), "web-house-rule")
+            if task is None:
+                continue  # shutting down: the row is retaken after the door's ten minutes
+            running[gid] = task
+
+            def forget(done: asyncio.Task[None], gid: int = gid) -> None:
+                if running.get(gid) is done:
+                    del running[gid]
+
+            task.add_done_callback(forget)
+
+    async def _run_house_rule_choice(
+        self, store: web_house_rules.ActionQueue, guild_id: int, claim: web_house_rules.Claim
+    ) -> None:
+        with log_context(guild_id=guild_id, campaign_id=claim.campaign_id):
+            await web_house_rules.run_one(self, store, guild_id, claim)
 
     async def _run_rule_choice(
         self, store: web_sharing.ActionStore, guild_id: int, item: web_sharing.Action
