@@ -18,7 +18,7 @@ from dmbot.rules.index import srd
 from dmbot.sidebar import time_tools
 from dmbot.sidebar.answer import NO_ANSWER, Sidebar
 from dmbot.timebot import calendar as cal
-from dmbot.timebot.game_time import GameTime, View
+from dmbot.timebot.game_time import Event, GameTime, View
 from tests.sidebar_brevity_cases import reply
 from tests.test_sidebar_answer import campaign
 
@@ -133,7 +133,7 @@ class ToolAI:
         return Reply(self.plain.pop(0), cut=False)
 
 
-def engine(ai: Any, *, on: bool) -> Sidebar:
+def engine(ai: Any, *, on: bool, events: Any = None) -> Sidebar:
     async def gate(c: Campaign, user: int) -> str | None:
         return None
 
@@ -153,15 +153,22 @@ def engine(ai: Any, *, on: bool) -> Sidebar:
         houses=houses,
         names=names,
         dates=dates,
+        events=events,
         time_tools_on=on,
         clock=lambda: 0.0,
     )
 
 
 def ask(
-    ai: Any, *, on: bool = True, table: bool = False, q: str = "how long until Midsummer?"
+    ai: Any,
+    *,
+    on: bool = True,
+    table: bool = False,
+    q: str = "how long until Midsummer?",
+    events: Any = None,
 ) -> Any:
-    return run(engine(ai, on=on).answer(campaign(), q, asker_id=7, scene="", table=table))
+    sidebar = engine(ai, on=on, events=events)
+    return run(sidebar.answer(campaign(), q, asker_id=7, scene="", table=table))
 
 
 BETWEEN = ToolCall("t1", "between", {"a": TODAY, "b": MIDSUMMER})
@@ -208,6 +215,29 @@ class TheEngine(unittest.TestCase):
         got = ask(ai, q="how does fireball work?")
         self.assertIn("8d6", got.text)
         self.assertIn("DC 15", got.text)
+
+    def test_the_dms_events_reach_the_tools_and_a_failed_read_is_no_events(self) -> None:
+        async def events(c: Campaign) -> list[Event]:
+            return [Event("Garret time limit", "limit", 30, "a time limit you set")]
+
+        call = ToolCall(
+            "t1",
+            "when",
+            {
+                "what": {"kind": "event", "text": "Garret deadline", "coming": "none"},
+                "plus_days": 0,
+            },
+        )
+        ai = ToolAI([call], [reply("Day 30.", "a time limit you set", "confident")])
+        got = ask(ai, events=events, q="when is the Garret deadline?")
+        self.assertEqual(got.tools, ("when",))
+        self.assertIn("a time limit you set", got.sources)
+
+        async def broken(c: Campaign) -> list[Event]:
+            raise RuntimeError("down")
+
+        ai = ToolAI([call], [reply("Not known: that deadline.", "your calendar", "confident")])
+        self.assertIn("Not known", ask(ai, events=broken, q="when is the Garret deadline?").text)
 
     def test_the_setting_off_never_offers_tools(self) -> None:
         ai = ToolAI([], [])

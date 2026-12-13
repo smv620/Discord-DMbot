@@ -2,8 +2,9 @@
 
 Three calls the sidebar's AI may be offered later: `calendar`, `when` and `between`. All the
 arithmetic is here, in code, so the model only words what comes back (docs/design/calendars.md,
-section 8: no AI date sums). Slice 1 knows today, dates and the DM's marks; events (visits, time
-limits, sessions) come in slice 4, and until then an event is "nothing by that name".
+section 8: no AI date sums). Slice 1 knows today, dates and the DM's marks; slice 4 adds events
+(a confirmed visit, a time limit, a session, the last long rest), handed in by the caller in the
+view: this module still reads nothing.
 
 Pure and strict: no Discord, no database, no AI. The executor is built for ONE question with a
 fixed view (the calendar, today's day and the marks); no call has an input for who is asking or
@@ -45,6 +46,76 @@ class View:
     calendar: Calendar
     minute: int | None
     marks: Sequence[Mark] = ()
+    events: Sequence[Event] = ()
+
+
+EVENT_KINDS = ("visit", "limit", "session", "rest")
+# Words that say which kind of event a question means; the rest of its words name the thing.
+_KIND_WORDS = {
+    "limit": ("deadline", "limit", "due", "expires", "expire"),
+    "rest": ("rest",),
+    "session": ("session",),
+    "visit": ("visit", "visited", "seen", "arrived", "left", "was", "met"),
+}
+_SKIP = frozenset(
+    [
+        "the",
+        "a",
+        "an",
+        "we",
+        "our",
+        "us",
+        "of",
+        "when",
+        "did",
+        "do",
+        "does",
+        "is",
+        "are",
+        "was",
+        "were",
+        "in",
+        "at",
+        "to",
+        "on",
+        "for",
+        "from",
+        "long",
+        "last",
+        "first",
+        "next",
+        "time",
+        "day",
+        "days",
+        "happen",
+        "happened",
+        "go",
+        "went",
+        "get",
+        "got",
+        "how",
+        "what",
+        "which",
+        "before",
+        "after",
+    ]
+)
+MAX_MATCHES = 3
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """Something in the story with a time, as the caller read it for this one question: `day` is
+    its game day (None when the story only has words for it, which go in `words`). The `label` is
+    a DM-confirmed name or place, never free text from a transcript or a note, so a line in the
+    story cannot steer the model through a tool."""
+
+    label: str
+    kind: str
+    day: int | None
+    source: str
+    words: str = ""
+    about: bool = False
 
 
 # The full value lists, declared now so the tool definitions never change later and the remembered
@@ -104,6 +175,8 @@ class GameTime:
         """When a moment is (or is due), with `plus_days` added (may be negative)."""
         if type(plus_days) is not int:
             return _miss(NOTHING)
+        if isinstance(what, Mapping) and what.get("kind") == "event":
+            return self._when_event(what, plus_days)
         found = self._resolve(what)
         if found is None:
             return _miss(self._why(what))
@@ -130,6 +203,9 @@ class GameTime:
 
     def between(self, a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any]:
         """Which of two moments comes first and how many days apart, already worded."""
+        which = self._which_one(a, b)
+        if which is not None:
+            return which
         first, second = self._resolve(a), self._resolve(b)
         if first is None or second is None:
             # The reason never depends on which side or how many sides missed: only a clock that
@@ -177,7 +253,11 @@ class GameTime:
         if kind == "date" and text:
             coming = what.get("coming", "next")
             return self._date(text, coming if coming in COMING else "next")
-        return None  # ("event": slice 4)
+        if kind == "event" and text:
+            found = [e for e in self._events(text) if e.day is not None]
+            if len(found) == 1 and found[0].day is not None:
+                return found[0].day, found[0].label, found[0].source
+        return None  # (no match, two or more matches: `between` asks which one first)
 
     def _date(self, text: str, coming: str = "next") -> tuple[int, str, str] | None:
         said = _DAY_N.match(text)
@@ -220,10 +300,80 @@ class GameTime:
     def _why(self, what: Mapping[str, Any]) -> str:
         if isinstance(what, Mapping) and what.get("kind") == "today":
             return NOT_KNOWN  # (no clock)
+        if isinstance(what, Mapping) and what.get("kind") == "event":
+            text = what.get("text")
+            if isinstance(text, str) and any(e.day is None for e in self._events(text)):
+                return NOT_KNOWN  # (the thing is there, its time is not)
         text = what.get("text") if isinstance(what, Mapping) else None
         if isinstance(text, str) and _DAY_N.match(text):
             return NOT_KNOWN  # ("Day 0", or past the clock's limit: a time the clock hasn't got)
         return NOTHING
+
+    # -- events (slice 4) ---------------------------------------------------------------------
+
+    def _events(self, text: str) -> list[Event]:
+        """The events the free words name, at most `MAX_MATCHES`: first by the kind the words say
+        (a deadline, a rest, a session, a visit), then every other word of the question must be a
+        word of the label. Words alone, with no kind and nothing to name, match nothing."""
+        words = re.findall(r"[a-z0-9']+", text.lower())
+        kinds = {k for k, cues in _KIND_WORDS.items() if any(w in cues for w in words)}
+        named = [
+            w
+            for w in words
+            if w not in _SKIP and len(w) >= 3 and not any(w in c for c in _KIND_WORDS.values())
+        ]
+        if not kinds and not named:
+            return []
+        out: list[Event] = []
+        for event in self.view.events:
+            if kinds and event.kind not in kinds:
+                continue
+            label = set(re.findall(r"[a-z0-9']+", event.label.lower()))
+            if all(w in label for w in named):
+                out.append(event)
+        return out[:MAX_MATCHES]
+
+    def _when_event(self, what: Mapping[str, Any], plus_days: int) -> dict[str, Any]:
+        text = what.get("text")
+        found = self._events(text) if isinstance(text, str) else []
+        if not found:
+            return _miss(NOTHING)
+        matches: list[dict[str, Any]] = []
+        for event in found:
+            entry: dict[str, Any] = {"label": event.label, "about": event.about}
+            number = None if event.day is None else event.day + plus_days
+            if number is not None and 1 <= number <= lay.MAX_DAY_NUMBER:
+                if len(self.refs) >= MAX_REFS:
+                    continue
+                ref = f"t{len(self.refs) + 1}"
+                self.refs[ref] = (number, event.source)
+                entry.update({"ref": ref, "date": self._words(number)})
+            elif event.words:
+                entry["words"] = event.words  # (the story's own words: no day to count from)
+            else:
+                continue
+            entry["source"] = event.source
+            matches.append(entry)
+        if not matches:
+            return _miss(NOT_KNOWN)
+        return {"found": True, "matches": matches}
+
+    def _which_one(self, a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Two or more events fit one side: tell the model so it asks which, with a ref for each
+        so the next call names one. None when neither side has that problem."""
+        for what in (a, b):
+            if not isinstance(what, Mapping) or what.get("kind") != "event":
+                continue
+            text = what.get("text")
+            dated = [e for e in self._events(text) if e.day is not None] if text else []
+            if len(dated) > 1:
+                return {
+                    "known": False,
+                    "sure": "not_known",
+                    "reason": "which_one",
+                    "matches": self._when_event(what, 0).get("matches", []),
+                }
+        return None
 
     def _words(self, number: int) -> str:
         return self.view.calendar.words((number - 1) * MINUTES_PER_DAY)

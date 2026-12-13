@@ -281,3 +281,86 @@ class TheEdges(unittest.TestCase):
     def test_the_calendar_without_a_clock_has_no_today(self) -> None:
         lines = tool(None).calendar()["lines"]
         self.assertFalse(any(x.startswith("Today") for x in lines))
+
+
+class TheEvents(unittest.TestCase):
+    """Slice 4: events the caller read for this question (a visit, a limit, a session, a rest)."""
+
+    def make(self, day: int | None = 20) -> gt.GameTime:
+        events = (
+            gt.Event("Mara was in Bryn Shander", "visit", 5, "a fact you confirmed"),
+            gt.Event("Mara was in Targos", "visit", 9, "a fact you confirmed"),
+            gt.Event("Garret deadline", "limit", 30, "a time limit you set"),
+            gt.Event("The party's last long rest", "rest", 18, "the game clock"),
+            gt.Event(
+                "The ice road crossing", "visit", None, "a fact you confirmed", words="in winter"
+            ),
+        )
+        return gt.GameTime(
+            gt.View(HARPTOS, None if day is None else (day - 1) * MINUTES_PER_DAY, events=events)
+        )
+
+    def test_a_deadline_is_found_by_its_kind_and_name(self) -> None:
+        got = self.make().when({"kind": "event", "text": "the Garret deadline", "coming": "none"})
+        self.assertTrue(got["found"])
+        self.assertEqual(got["matches"][0]["ref"], "t1")
+        self.assertEqual(got["matches"][0]["source"], "a time limit you set")
+
+    def test_two_matches_come_back_labelled_and_each_has_a_ref(self) -> None:
+        got = self.make().when({"kind": "event", "text": "when Mara was in", "coming": "none"})
+        self.assertEqual(
+            [m["label"] for m in got["matches"]], ["Mara was in Bryn Shander", "Mara was in Targos"]
+        )
+        self.assertEqual([m["ref"] for m in got["matches"]], ["t1", "t2"])
+
+    def test_between_with_two_matches_asks_which_one(self) -> None:
+        game = self.make()
+        got = game.between(
+            {"kind": "event", "text": "Mara was in", "coming": "none"},
+            {"kind": "today", "text": "", "coming": "none"},
+        )
+        self.assertFalse(got["known"])
+        self.assertEqual(got["reason"], "which_one")
+        self.assertEqual(len(got["matches"]), 2)
+
+    def test_between_an_event_and_today_counts_in_code(self) -> None:
+        got = self.make().between(
+            {"kind": "event", "text": "Bryn Shander", "coming": "none"},
+            {"kind": "today", "text": "", "coming": "none"},
+        )
+        self.assertTrue(got["known"])
+        self.assertEqual(got["days"], 15)
+        self.assertEqual(got["first"], "a")
+
+    def test_a_ref_from_when_names_the_event_again(self) -> None:
+        game = self.make()
+        game.when({"kind": "event", "text": "Mara was in", "coming": "none"})
+        got = game.between(
+            {"kind": "ref", "text": "t2", "coming": "none"},
+            {"kind": "ref", "text": "t1", "coming": "none"},
+        )
+        self.assertEqual(got["days"], 4)
+
+    def test_the_last_long_rest_needs_no_name(self) -> None:
+        got = self.make().when({"kind": "event", "text": "the last long rest", "coming": "none"})
+        self.assertEqual(got["matches"][0]["label"], "The party's last long rest")
+
+    def test_an_event_with_no_day_gives_its_words_not_a_date(self) -> None:
+        got = self.make().when({"kind": "event", "text": "ice road crossing", "coming": "none"})
+        self.assertEqual(got["matches"][0]["words"], "in winter")
+        self.assertNotIn("date", got["matches"][0])
+        gap = self.make().between(
+            {"kind": "event", "text": "ice road crossing", "coming": "none"},
+            {"kind": "today", "text": "", "coming": "none"},
+        )
+        self.assertEqual(gap["reason"], gt.NOT_KNOWN)
+
+    def test_nothing_by_that_name_is_one_plain_miss(self) -> None:
+        got = self.make().when({"kind": "event", "text": "the dragon's birth", "coming": "none"})
+        self.assertEqual(got, {"found": False, "reason": gt.NOTHING})
+        empty = self.make().when({"kind": "event", "text": "the", "coming": "none"})
+        self.assertEqual(empty["reason"], gt.NOTHING)
+
+    def test_no_events_given_is_what_slice_1_did(self) -> None:
+        got = tool().when({"kind": "event", "text": "Garret deadline", "coming": "none"})
+        self.assertEqual(got["reason"], gt.NOTHING)
