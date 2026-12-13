@@ -90,14 +90,13 @@ class AnUploadsVisit(unittest.TestCase):
 
         got = waiting_visits.backstory_question({**self.ROW, "whenSaid": "two days ago"})
         self.assertEqual(got, "Bram was in Veldmoor two days ago? Said in Bram's backstory.")
-        # (Discord's card and the page word it with one function)
+        # (Discord's card and the page word it with one function, so the page's is that minus marks)
+        card = place_words.said_visit_question("Bram", "Veldmoor", "two days ago", "in X")
+        self.assertEqual(card, "🗺️ **Bram** was in **Veldmoor** **two days ago**? Said in X.")
         self.assertEqual(
-            "🗺️ " + got.replace("Bram", "**Bram**", 1).replace("Veldmoor", "**Veldmoor**")
-            .replace("two days ago", "**two days ago**"),
-            place_words.said_visit_question(
-                "Bram", "Veldmoor", "two days ago", "in Bram's backstory"
-            ),
-        )  # fmt: skip
+            place_words.said_visit_question("Bram", "Veldmoor", "on Day 3", ""),
+            "🗺️ **Bram** was in **Veldmoor** **on Day 3**?",
+        )
         got = waiting_visits.backstory_question({**self.ROW, "upload": "", "whenSaid": "on Day 3"})
         self.assertEqual(got, "Bram was in Veldmoor on Day 3?")
 
