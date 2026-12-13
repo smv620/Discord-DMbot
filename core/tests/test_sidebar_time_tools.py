@@ -144,12 +144,14 @@ class ToolAI:
     plain: list[str] = field(default_factory=list)
     offered: list[Sequence[Any]] = field(default_factory=list)
     prompts: list[str] = field(default_factory=list)
+    traces: list[tuple[ToolTrace, ...]] = field(default_factory=list)
 
     async def complete_with_tools(
         self, system: str, text: str, *, tools: Sequence[Any], run: Any, max_tokens: int = 8000
     ) -> ToolReply:
         self.offered.append(tools)
         trace = tuple([ToolTrace(c, await run(c)) for c in self.calls])
+        self.traces.append(trace)
         return ToolReply(Reply(self.answers.pop(0), cut=False), trace, 1 if trace else 0)
 
     async def complete(self, system: str, text: str, *, max_tokens: int = 8000) -> Reply:
@@ -189,7 +191,7 @@ class FailingTools:
         raise AssertionError("a failed tool call must not fall back to a plain answer")
 
 
-def engine(ai: Any, *, on: bool, events: Any = None) -> Sidebar:
+def engine(ai: Any, *, on: bool, events: Any = None, minute: int | None = 0) -> Sidebar:
     async def gate(c: Campaign, user: int) -> str | None:
         return None
 
@@ -200,7 +202,7 @@ def engine(ai: Any, *, on: bool, events: Any = None) -> Sidebar:
         return None
 
     async def dates(c: Campaign) -> tuple[cal.Calendar, int | None]:
-        return (HARPTOS, 0)
+        return (HARPTOS, minute)
 
     return Sidebar(
         ai,
@@ -222,12 +224,76 @@ def ask(
     table: bool = False,
     q: str = "how long until Midsummer?",
     events: Any = None,
+    minute: int | None = 0,
 ) -> Any:
-    sidebar = engine(ai, on=on, events=events)
+    sidebar = engine(ai, on=on, events=events, minute=minute)
     return run(sidebar.answer(campaign(), q, asker_id=7, scene="", table=table))
 
 
 BETWEEN = ToolCall("t1", "between", {"a": TODAY, "b": MIDSUMMER})
+
+
+SECRET_EVENT = {"kind": "event", "text": "when is the Garret deadline?", "coming": "none"}
+NO_SUCH_EVENT = {"kind": "event", "text": "when is the Zzyzx deadline?", "coming": "none"}
+
+
+class TheTableAudience(unittest.TestCase):
+    """Slice 5a (#5469): the table's tools are the dates only; the leak tests."""
+
+    def table(self, calls: list[ToolCall], **kw: Any) -> tuple[ToolAI, Any]:
+        ai = ToolAI(calls, [reply("Not known.", "your calendar", "confident")])
+        return ai, ask(ai, table=True, q="when is the Garret deadline?", **kw)
+
+    def test_the_table_gets_the_three_tools_and_no_dm_only_call(self) -> None:
+        ai, _ = self.table([])
+        self.assertEqual([t.name for t in ai.offered[0]], ["calendar", "when", "between"])
+
+    def test_no_dm_reader_is_ever_called_for_the_table(self) -> None:
+        asked: list[str] = []
+
+        async def events(c: Campaign) -> list[Event]:
+            asked.append("events")
+            raise AssertionError("the table must never read the events")
+
+        calls = [
+            ToolCall("t1", "when", {"what": SECRET_EVENT, "plus_days": 0}),
+            ToolCall("t2", "between", {"a": SECRET_EVENT, "b": TODAY}),
+        ]
+        _, got = self.table(calls, events=events)
+        self.assertEqual(asked, [])
+        self.assertEqual(got.tools, ("when", "between"))
+
+    def test_a_hidden_event_is_the_same_miss_as_one_that_does_not_exist(self) -> None:
+        async def would_leak(c: Campaign) -> list[Event]:
+            return [Event("Garret time limit", "limit", 30, "a time limit you set")]
+
+        for named in (SECRET_EVENT, NO_SUCH_EVENT):
+            ai, _ = self.table(
+                [ToolCall("t1", "when", {"what": named, "plus_days": 0})], events=would_leak
+            )
+            result = ai.traces[0][0].result.text
+            self.assertNotIn("Garret", result)
+            self.assertEqual(json.loads(result)["found"], False)
+        hidden, _ = self.table(
+            [ToolCall("t1", "when", {"what": SECRET_EVENT, "plus_days": 0})], events=would_leak
+        )
+        missing, _ = self.table(
+            [ToolCall("t1", "when", {"what": NO_SUCH_EVENT, "plus_days": 0})], events=would_leak
+        )
+        self.assertEqual(hidden.traces[0][0].result.text, missing.traces[0][0].result.text)
+
+    def test_a_split_party_has_no_today_and_no_date_for_the_table(self) -> None:
+        ai, _ = self.table([ToolCall("t1", "when", {"what": TODAY, "plus_days": 0})], minute=None)
+        self.assertEqual(json.loads(ai.traces[0][0].result.text)["found"], False)
+
+    def test_the_calendar_tool_for_the_table_has_no_marks_key(self) -> None:
+        # (the sidebar's view carries no marks at all, so none can reach the table)
+        ai, _ = self.table([ToolCall("t1", "calendar", {})])
+        self.assertNotIn("marks", json.loads(ai.traces[0][0].result.text))
+
+    def test_a_table_question_with_a_tool_call_is_answered_and_names_the_tool(self) -> None:
+        _, got = self.table([ToolCall("t1", "when", {"what": TODAY, "plus_days": 0})])
+        self.assertEqual(got.tools, ("when",))
 
 
 class TheEngine(unittest.TestCase):
@@ -295,21 +361,6 @@ class TheEngine(unittest.TestCase):
         ai = ToolAI([call], [reply("Not known: that deadline.", "your calendar", "confident")])
         self.assertIn("Not known", ask(ai, events=broken, q="when is the Garret deadline?").text)
 
-    def test_a_table_question_never_reads_the_events(self) -> None:
-        asked: list[int] = []
-
-        async def events(c: Campaign) -> list[Event]:
-            asked.append(1)
-            return []
-
-        ai = ToolAI([], [])
-        ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
-        ask(ai, table=True, events=events, q="what's the date?")
-        ai = ToolAI([], [])
-        ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
-        ask(ai, on=False, events=events, q="what's the date?")
-        self.assertEqual(asked, [])
-
     def test_events_are_read_only_when_a_call_names_one_and_only_once(self) -> None:
         asked: list[int] = []
 
@@ -367,28 +418,12 @@ class TheEngine(unittest.TestCase):
         self.assertEqual(ai.offered, [])
         self.assertEqual(got.tools, ())
 
-    def test_the_table_never_gets_tools(self) -> None:
-        ai = ToolAI([], [])
-        ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
-        ask(ai, table=True, q="what's the date?")
-        self.assertEqual(ai.offered, [])
-
     def test_a_client_without_tool_use_answers_plainly(self) -> None:
         ai = PlainOnly(["Hammer, the first day of the year."])
         got = ask(ai, q="what's the date?")
         self.assertEqual(got.tools, ())
         self.assertIn("Hammer", got.text)
         self.assertEqual(len(ai.prompts), 1)
-
-    def test_a_table_question_leaves_a_scripted_call_unused(self) -> None:
-        ai = ToolAI([BETWEEN], ["212 days."])
-        ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
-        got = ask(ai, table=True, q="what's the date?")
-        self.assertEqual(ai.offered, [])
-        self.assertEqual(got.tools, ())
-        self.assertEqual(ai.answers, ["212 days."])
-        self.assertIn("Hammer", got.text)
-        self.assertEqual(ai.plain, [])
 
     def test_a_failed_tool_call_is_the_ai_error(self) -> None:
         ai = FailingTools()

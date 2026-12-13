@@ -539,8 +539,8 @@ class Sidebar:
         self._settled = settled
         self._dates = dates
         self._events = events
-        # The game-time tools (#5469) are the DM's only so far, and off until dev1's live run
-        # meets the bar.
+        # The game-time tools (#5469) are off until dev1's live run meets the bar. A table question
+        # gets the dates only: no events reader is ever handed to its tool runner (slice 5a).
         self._time_tools = time_tools_on and dates is not None
         self._clock = clock
 
@@ -563,7 +563,8 @@ class Sidebar:
         refusal = await self._gate(campaign, asker_id)
         if refusal is not None:
             return Answer(refusal, in_game=False, refused=True, parts=(refusal,))
-        # The longer budget is for a question that may use the tools: never a table question.
+        # The longer budget is for the DM's question that may use the tools; a table question
+        # keeps the short one (Expert's note, ruled on #5469).
         budget = TOOL_BUDGET_S if self._time_tools and not table else TOTAL_BUDGET_S
         try:
             async with asyncio.timeout(budget):
@@ -648,7 +649,7 @@ class Sidebar:
                 ctx, prompt=f"{ctx.prompt}\n{about}", sources=(*ctx.sources, CALENDAR_SOURCE)
             )
             system += dates.CALENDAR_RULES
-        tooled = self._time_tools and not table and given is not None
+        tooled = self._time_tools and given is not None
         if tooled:
             system += time_tools.TOOL_RULES
         if brief is not None:  # (after the numbered rules, so it never shifts one)
@@ -675,7 +676,7 @@ class Sidebar:
         first_started = self._clock()
         trace: tuple[ToolTrace, ...] = ()
         if tooled and given is not None:
-            reply, trace = await self._call_tools(ctx.prompt, system, given, campaign)
+            reply, trace = await self._call_tools(ctx.prompt, system, given, campaign, table=table)
             if trace:  # (a tool's sources are the answer's, so they may be cited)
                 seen = {x for t in trace for x in _sources_of(t)}
                 ctx = replace(ctx, sources=(*ctx.sources, *sorted(seen - set(ctx.sources))))
@@ -789,6 +790,7 @@ class Sidebar:
                     known,
                     wrong,
                     started,
+                    table=table,
                 )
         if ctx.recall is not None:
             if [p for p in self._uncited(fields, ctx) if p.startswith("CITED")]:
@@ -959,24 +961,29 @@ class Sidebar:
         system: str,
         given: tuple[Calendar, int | None],
         campaign: Campaign,
+        *,
+        table: bool = False,
     ) -> tuple[Reply, tuple[ToolTrace, ...]]:
         """The first call with the game-time tools offered (#5469). A question that needs none is
-        answered by this one request, as before; a client without tool use answers plainly."""
+        answered by this one request, as before; a client without tool use answers plainly.
+        For the table the runner has no events reader at all, so an event is a plain miss there,
+        the same as a thing that doesn't exist (nothing hidden is filtered; nothing is read)."""
         offered = getattr(self._ai, "complete_with_tools", None)
         if offered is None:
             return await self._call(prompt, system=system), ()
+        budget = TOTAL_BUDGET_S if table else TOOL_BUDGET_S
         try:
-            async with asyncio.timeout(TOOL_BUDGET_S - 3):  # (room left for one more try)
+            async with asyncio.timeout(budget - 3):  # (room left for one more try)
                 game = GameTime(View(*given), later=visit_times.later)
                 got = await offered(
                     system,
                     prompt,
                     tools=time_tools.TOOLS,
-                    run=time_tools.runner_for(game, self._load_events(campaign)),
+                    run=time_tools.runner_for(game, None if table else self._load_events(campaign)),
                     max_tokens=TOOL_MAX_TOKENS,
                 )
         except TimeoutError as exc:
-            log.warning("The sidebar's tool answer took over %d seconds", TOOL_BUDGET_S - 3)
+            log.warning("The sidebar's tool answer took over %d seconds", budget - 3)
             raise AIError(TOO_SLOW) from exc
         reply = got.reply
         return (reply if reply.model else replace(reply, model=self._ai.model)), got.trace
@@ -1002,10 +1009,12 @@ class Sidebar:
         brief: str,
         wrong: list[str],
         started: float,
+        *,
+        table: bool = False,
     ) -> tuple[str, Reply]:
         """One more try for an answer with numbers no tool gave. Still wrong, or no time left:
         no answer (NO_ANSWER), never an unchecked date or count."""
-        left = TOOL_BUDGET_S - (self._clock() - started)
+        left = (TOTAL_BUDGET_S if table else TOOL_BUDGET_S) - (self._clock() - started)
         if left < 1:
             raise AIError(NO_ANSWER)
         asked = (
