@@ -200,6 +200,14 @@ directory every ten minutes and warns at 85% and tells the owner at 95% (`DMBOT_
 `DMBOT_DISK_ALERT_PCT`), but it sees only the filesystem its own data volume and temp directory are on (usually the same Docker disk as the database's volume, but not another mount, the host's root disk or inodes): run
 `df -h` after a deploy, and remove test images after each one.
 
+**Watch the memory** (#5461). The bot reads the server's memory every ten minutes: a warning in its log at
+85% used and an email to the owner at 95% (`DMBOT_MEMORY_WARN_PCT`, `DMBOT_MEMORY_ALERT_PCT`). What the bot
+can't see, a disk outside its data or another container killed and restarted, the server's own timer
+checks (#5462) and reports with `docker compose exec -T core python -m dmbot.owner_alert NAME`, where NAME
+is `SERVICE_RESTARTED` or `HOST_DISK_FULL` (never `MEMORY_LOW`: the bot raises that itself, and both raising
+it could email twice in an hour). The command accepts only those names, takes no other text, exits 0 when
+sent or held back by the hourly limit, 1 when it couldn't send, and 2 for a word it doesn't accept.
+
 Updates never change your `.env`. When one brings a new `.env.example`, run
 `scripts/update-env`. It rebuilds `.env` in the new layout, keeps every value you had, and
 puts settings it doesn't know at the end. Your old file is saved next to it as
