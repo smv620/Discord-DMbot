@@ -4055,7 +4055,7 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
     // ✅, 🚫 and ↩ Undo on World notes (#4285): a line checked meanwhile is "gone", as the real bot says.
     async changeWorldNotes(ref, change) {
       calls.push(`changeWorldNotes:${ref}:${JSON.stringify(change)}`);
-      // One map's read (#4698): its lines go; a second press finds nothing, which is "already undone".
+      // One map's read (#4698; the one pretend map's batch is 41): its lines go; a second press finds nothing, which is "already undone".
       if (change.action === "undo" && change.batch === 41) {
         if (!worldNotes.places.some((n) => n.layersBatch === "41")) throw new ApiError("gone");
         worldNotes.places = worldNotes.places.filter((n) => n.layersBatch !== "41");

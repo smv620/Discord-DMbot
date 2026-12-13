@@ -30,11 +30,11 @@ async function open() {
 }
 
 describe("the Undo of a map's read", () => {
-  it("offers one button for the map, with how many notes it wrote", async () => {
+  it("offers one button for the map, named by its title", async () => {
     await open();
-    expect(await screen.findByText(w.mapReadLine("Icewind Dale", 2))).toBeTruthy();
+    expect(await screen.findByText(w.mapReadLine("Icewind Dale"))).toBeTruthy();
     expect(screen.getAllByRole("button", { name: w.mapUndoLabel("Icewind Dale") })).toHaveLength(1);
-    expect(screen.getAllByText(/from the Icewind Dale map/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/from the map "Icewind Dale"/).length).toBeGreaterThan(0);
   });
 
   it("takes the read back with the map's change number and says what that did", async () => {
@@ -42,7 +42,7 @@ describe("the Undo of a map's read", () => {
     fireEvent.click(await screen.findByRole("button", { name: w.mapUndoLabel("Icewind Dale") }));
     expect(await screen.findByText(w.mapUndone("Icewind Dale"))).toBeTruthy();
     expect(api.calls.some((c) => c.includes('"action":"undo","batch":41'))).toBe(true);
-    await waitFor(() => expect(screen.queryByText(w.mapReadLine("Icewind Dale", 2))).toBeNull());
+    await waitFor(() => expect(screen.queryByText(w.mapReadLine("Icewind Dale"))).toBeNull());
   });
 
   it("says it was already undone when another DM did it first", async () => {
@@ -74,7 +74,7 @@ describe("the Undo of a map's read", () => {
     live.maps = false;
     await open();
     await screen.findByText("Greywatch: Ruled by The Greywatch Guard");
-    expect(screen.queryByText(w.mapReadLine("Icewind Dale", 2))).toBeNull();
-    expect(screen.queryByText(/from the Icewind Dale map/)).toBeNull();
+    expect(screen.queryByText(w.mapReadLine("Icewind Dale"))).toBeNull();
+    expect(screen.queryByText(/from the map "Icewind Dale"/)).toBeNull();
   });
 });

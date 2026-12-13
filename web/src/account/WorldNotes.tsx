@@ -111,13 +111,11 @@ export default function WorldNotes({ api, refId, onSignedOut }: { api: AccountAp
   const feelings: WorldFeelingNote[] = WORLD_FEELINGS_LIVE ? (notes.feelings ?? []) : [];
   const total = notes.places.length + notes.languages.length + roads.length + feelings.length;
   // One Undo for each map whose read can still be taken back (#4698): a map's lines share its latest batch.
-  const maps: { id: string; title: string; batch: number; count: number }[] = [];
+  const maps: { id: string; title: string; batch: number }[] = [];
   if (MAP_READ_UNDO_LIVE) {
     for (const n of notes.places) {
       if (!n.mapId || !n.layersBatch || !/^[0-9]{1,15}$/.test(n.layersBatch)) continue;
-      const seen = maps.find((m) => m.id === n.mapId);
-      if (seen) seen.count += 1;
-      else maps.push({ id: n.mapId, title: n.mapTitle ?? "", batch: Number(n.layersBatch), count: 1 });
+      if (!maps.some((m) => m.id === n.mapId)) maps.push({ id: n.mapId, title: n.mapTitle ?? "", batch: Number(n.layersBatch) });
     }
   }
   const group = (title: string, kind: "place" | "language", lines: (WorldPlaceNote | WorldLanguageNote)[], keepAllWords: (n: number) => string) => {
@@ -164,7 +162,7 @@ export default function WorldNotes({ api, refId, onSignedOut }: { api: AccountAp
       {total === 0 && <p class="muted">{w.none}</p>}
       {maps.map((m) => (
         <p key={m.id} class="stack">
-          <span>{w.mapReadLine(m.title, m.count)}</span>
+          <span>{w.mapReadLine(m.title)}</span>
           <button type="button" class="button secondary" disabled={busy} aria-label={w.mapUndoLabel(m.title)} onClick={() => void undoMap(m.title, m.batch)}>
             {w.mapUndo}
           </button>

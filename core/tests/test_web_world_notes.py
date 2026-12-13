@@ -382,3 +382,14 @@ class TheMapARead(WorldNotesDoor):
         self.assertIsNone(
             world_notes._line("place", {**shaped, "layersBatch": None})["layersBatch"]
         )
+
+    async def test_a_map_with_no_read_batch_has_a_map_but_no_batch(self) -> None:
+        map_id = await self.a_map()
+        async with self.db.guild(self.g) as conn:
+            await conn.execute(
+                "UPDATE memory_map_facts SET map_id = %s WHERE guild_id = %s AND layer = %s",
+                (map_id, self.g, mf.TERRAIN),
+            )
+        (line,) = [x for x in await self.lines() if x.get("layer") == mf.TERRAIN]
+        self.assertEqual(line["mapId"], map_id)
+        self.assertIsNone(line["layersBatch"])

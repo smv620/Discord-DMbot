@@ -9,8 +9,10 @@ from __future__ import annotations
 # `dmbot_web_world_notes` (0598 wrote it out whole) gives each place line `mapId` and `mapTitle`
 # (the map the row was read from, `memory_map_facts.map_id`) and `layersBatch` (that map's latest
 # layer read, `campaign_maps.layers_batch`, 0676). Each is null for a line that did not come from a
-# map, for a map since removed and, for the batch, when a later read replaced it, so the page
-# offers an Undo only for a read that can still be taken back. Nothing else changes (only the DM,
+# map and for a map since removed; the batch is null when the map's latest read wrote no rows. An
+# earlier read of the same map leaves rows that carry the map too, so the page names the map but
+# never counts them: its one Undo takes back only the latest read.
+# Nothing else changes (only the DM,
 # DMbot's reads only, open rows only; the road and language lines are untouched); no row changes.
 SQL = r"""
     CREATE OR REPLACE FUNCTION dmbot_web_world_notes(g BIGINT, c TEXT) RETURNS JSONB
