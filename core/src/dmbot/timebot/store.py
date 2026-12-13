@@ -58,10 +58,6 @@ class Stored:
     clock: Clock
     channel_id: int | None
     message_id: int | None
-    # The players' pinned clock in the old game-time channel (#1116). Nothing writes them since
-    # #2877 (the clock is a small line in the chat channel); a later migration drops the columns.
-    players_channel_id: int | None = None
-    players_message_id: int | None = None
     # Split party (#1607): the groups (empty when not split), the position of the one the
     # buttons act on (its clock is `clock`), and whether the two once-per-split lines were said.
     groups: tuple[Group, ...] = ()
@@ -171,8 +167,6 @@ def _stored(row: dict[str, Any]) -> Stored:
         ),
         None if row["channel_id"] is None else int(row["channel_id"]),
         None if row["message_id"] is None else int(row["message_id"]),
-        None if row["players_channel_id"] is None else int(row["players_channel_id"]),
-        None if row["players_message_id"] is None else int(row["players_message_id"]),
     )
 
 
@@ -955,7 +949,7 @@ class ClockStore:
     async def _read(conn: Conn, guild_id: int, campaign_id: str, *, lock: bool) -> Stored | None:
         cur = await conn.execute(
             "SELECT minute, last_long_rest, tired_told_for, combat_round, combat_secs,"
-            " channel_id, message_id, players_channel_id, players_message_id,"
+            " channel_id, message_id,"
             " picked_group, split_phrase_told, split_drift_told"
             " FROM game_clocks WHERE guild_id = %s AND campaign_id = %s"
             + (" FOR UPDATE" if lock else ""),
@@ -1176,8 +1170,8 @@ class ClockSection:
             " ON CONFLICT (guild_id, campaign_id) DO UPDATE SET minute = EXCLUDED.minute,"
             " last_long_rest = EXCLUDED.last_long_rest, tired_told_for = NULL,"
             " combat_round = NULL, combat_secs = 0,"  # a restored campaign starts out of combat
-            " channel_id = NULL, message_id = NULL, players_channel_id = NULL,"
-            " players_message_id = NULL, picked_group = NULL, split_phrase_told = FALSE,"
+            " channel_id = NULL, message_id = NULL, picked_group = NULL,"
+            " split_phrase_told = FALSE,"
             " split_drift_told = FALSE, split_undo = NULL, updated_at = EXCLUDED.updated_at",
             (guild_id, campaign_id, clock.minute, clock.last_long_rest, int(time.time())),
         )

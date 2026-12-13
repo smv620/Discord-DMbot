@@ -578,13 +578,15 @@ class ActionStore:
     async def link_batches_with(
         self, guild_id: int, campaign_id: str, user_id: int, batch: int
     ) -> list[int]:
-        """Every change of the one connection edit, by this DM, done, that made `batch` (#4156;
-        one edit can make two, #4159), so an Undo can only take back what they did themselves from
-        the website, and all of it. Empty: no such edit."""
+        """Every change of the one connection edit (or 📅 Change when, #5515), by this DM, done,
+        that made `batch` (#4156; one edit can make two, #4159), so an Undo can only take back what
+        they did themselves from the website, and all of it. Empty: no such edit. The same rule as
+        the queue door's `link-undo` check (migration 0683): change both together."""
         async with self._db.guild(guild_id) as conn:
             cur = await conn.execute(
                 "SELECT result_batches FROM name_actions WHERE guild_id = %s AND campaign_id = %s"
-                " AND user_id = %s AND action LIKE 'link-%%' AND action <> 'link-undo'"
+                " AND user_id = %s AND ((action LIKE 'link-%%' AND action <> 'link-undo')"
+                " OR action = 'visit-when')"  # the same rule as the queue door's (0683)
                 " AND state = 'done' AND %s = ANY (result_batches) LIMIT 1",
                 (guild_id, campaign_id, user_id, batch),
             )

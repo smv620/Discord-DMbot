@@ -42,9 +42,11 @@ class TheBuiltList(unittest.TestCase):
         self.assertEqual(len(numbers), len(set(numbers)))
 
     def test_the_old_registrations_are_all_still_registered(self) -> None:
-        self.assertLessEqual(set(BEFORE["isolated"]), set(schema.ISOLATED_TABLES))
-        self.assertLessEqual(set(BEFORE["user_isolated"]), set(schema.USER_ISOLATED_TABLES))
-        self.assertLessEqual(set(BEFORE["routing"]), set(schema.ROUTING_TABLES))
+        # A table a later migration drops (`DROPPED_TABLES`, #2892) is no longer registered.
+        gone = set(migrations.DROPPED_TABLES)
+        self.assertLessEqual(set(BEFORE["isolated"]) - gone, set(schema.ISOLATED_TABLES))
+        self.assertLessEqual(set(BEFORE["user_isolated"]) - gone, set(schema.USER_ISOLATED_TABLES))
+        self.assertLessEqual(set(BEFORE["routing"]) - gone, set(schema.ROUTING_TABLES))
         built = {tuple(f) for f in schema.WEB_ROLE_FUNCTIONS}
         self.assertLessEqual({tuple(f) for f in BEFORE["web_role_functions"]}, built)
 
@@ -68,6 +70,21 @@ class TheFiles(unittest.TestCase):
             for fn, _signature in getattr(module, "WEB_ROLE_FUNCTIONS", ()):
                 pattern = rf"CREATE\s+(OR\s+REPLACE\s+)?FUNCTION\s+{re.escape(fn)}\s*\("
                 self.assertRegex(sql, re.compile(pattern, re.I), f"{name}: {fn}")
+
+    def test_a_dropped_table_leaves_every_registration(self) -> None:
+        self.assertIn("npcs_channel_messages", migrations.DROPPED_TABLES)
+        for attr in ("ISOLATED_TABLES", "USER_ISOLATED_TABLES", "ROUTING_TABLES"):
+            self.assertNotIn("npcs_channel_messages", getattr(schema, attr), attr)
+
+    def test_a_dropped_table_was_created_by_an_earlier_file(self) -> None:
+        for name, module in migrations._BY_NAME.items():
+            for table in getattr(module, "DROPPED_TABLES", ()):
+                self.assertRegex(module.SQL, rf"DROP\s+TABLE\s+{re.escape(table)}\b", name)
+                earlier = [m.SQL for n, m in migrations._BY_NAME.items() if n < name]
+                self.assertTrue(
+                    any(re.search(rf"CREATE\s+TABLE\s+{re.escape(table)}\b", q) for q in earlier),
+                    f"{name}: {table} was never created",
+                )
 
     def test_two_files_with_one_number_fail_to_load(self) -> None:
         with self.assertRaises(ImportError):

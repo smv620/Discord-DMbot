@@ -250,7 +250,6 @@ from dmbot.dm_screen.quiet_stop import (
 )
 from dmbot.dm_screen.recap_panel import RecapsButton
 from dmbot.dm_screen.recap_style import RecapStyleButton
-from dmbot.dm_screen.retired_channels import remove_old_channels
 from dmbot.dm_screen.setting_field import KeepSettingButton, PickButton, WorldMenu
 from dmbot.dm_screen.settings import (
     AskBeforeAddingButton,
@@ -842,7 +841,6 @@ SAID_AS_MIN_FIXES = 3  # the cleaner fixed a name from the same spelling this of
 SAID_AS_HEARD_MAX = 80  # the longest other spelling kept for it
 HEARD_FORMS_MAX = 1000  # (name, spelling, person) counts kept in a session
 HINTS_FAIL_LOG_S = 60.0
-SWEEP_PACE_S = 2.0  # campaigns are looked at this far apart when the bot starts (rate limits)
 LINKS_READY_SETTLE_S = 5.0  # a burst of name answers is one look at the waiting connections
 NPCS_PASSES = 60  # (a pass a minute at most: an hour of a busy campaign)
 
@@ -4996,7 +4994,6 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             return False, join_blocked_message(problems)
         transcript_id, transcript_problem = await self._transcript_channel(guild, campaign, screen)
         dm_bot_problem = await self._dm_bot_channel(guild, campaign, screen)
-        await self._retire_old_channels(guild, campaign)
         await map_question.remind(
             self, guild.id, campaign
         )  # the one reminder (#4344, never raises)
@@ -19188,20 +19185,9 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         except Exception as exc:
             log.warning("Couldn't show the clock at the start: %s", type(exc).__name__)
 
-    async def _retire_old_channels(self, guild: discord.Guild, campaign: Campaign) -> None:
-        """Delete the rules and NPC channels DMbot made before #2874 (only its own, by id and
-        name) and forget their ids. A failure never stops a start; counts only are logged."""
-        if campaign.rules_channel_id is None and campaign.npcs_channel_id is None:
-            return
-        try:
-            await remove_old_channels(guild, campaign, self.campaigns)
-        except Exception as exc:  # the type only
-            log.warning("Couldn't remove the old rules and NPC channels: %s", type(exc).__name__)
-
     async def _start_up_campaign_sweep(self) -> None:
-        """At bot start, once for every campaign, a few at a time (Discord's rate limits): delete
-        the old rules and NPC channels that are left, and bring the NPC pages' view up to date, so
-        a restart or a missed change never leaves it stale (people's notes depend on it)."""
+        """At bot start, once for every campaign: bring the NPC pages' view up to date, so a
+        restart or a missed change never leaves it stale (people's notes depend on it)."""
         alive: set[str] = set()
         for guild in list(self.guilds):
             try:
@@ -19218,10 +19204,6 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 self._forget_campaign(gone)
             for campaign in found:
                 self._npcs_guilds[campaign.id] = guild.id
-                had_channels = (
-                    campaign.rules_channel_id is not None or campaign.npcs_channel_id is not None
-                )
-                await self._retire_old_channels(guild, campaign)
                 try:
                     if time.monotonic() - self._npcs_last.get(campaign.id, -1e9) >= 60:
                         await self._refresh_npc_pages(
@@ -19230,8 +19212,6 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 except Exception as exc:
                     log.warning("Couldn't update the NPC pages' view: %s", type(exc).__name__)
                     self._npcs_changed(campaign.id)  # try again soon
-                if had_channels:
-                    await asyncio.sleep(SWEEP_PACE_S)  # (deleting a channel is rate limited)
 
     def _npcs_service(self) -> RecallService:
         if self._npcs_recall is None:
