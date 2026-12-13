@@ -9,6 +9,7 @@ from __future__ import annotations
 import unittest
 from typing import Any, ClassVar
 
+from dmbot.memory.backstory_links import NewLink
 from dmbot.timebot.calendar import Calendar, minute_of
 from dmbot.web import relationships, waiting_visits
 from dmbot.web.recaps import RecapError
@@ -122,6 +123,25 @@ class TheDoor(Editing):
                     f"UPDATE memory_claims SET {column} = %s WHERE guild_id = %s AND id = %s",
                     (value, self.g, claim),
                 )
+
+    async def test_an_uploads_visit_is_asked_and_another_connection_is_not(self) -> None:
+        """The wiring of #4585: the waiting list's own backstory rows get the question."""
+        await self.backstory.add(
+            self.g,
+            self.one.id,
+            [
+                NewLink(
+                    self.mira, "located_in", self.hall, "quote", detail="went to",
+                    upload="Mira's backstory",
+                ),
+                NewLink(self.rook, "knows", self.hall, "quote"),
+            ],
+        )  # fmt: skip
+        page = await self.waiting()
+        asked = {b["subject"]: b.get("question") for b in page["backstory"]}
+        self.assertEqual(
+            asked, {"Mira Voss": "Mira Voss went to Far Hall: in Mira's backstory?", "Rook": None}
+        )
 
     async def test_the_dm_sees_the_question_with_when(self) -> None:
         found = await self.visit(when_said="Day 3")
