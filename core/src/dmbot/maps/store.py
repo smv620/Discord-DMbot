@@ -944,7 +944,8 @@ class MapStore:
                 rows = layers_read.reads(read.shows, names, rulers)
                 written: Counter[str] = Counter()
                 w.new_batch()  # (the rows' own Undo, apart from the pins', #4700; anything logged
-                # after this joins the rows' batch: only the unlogged `pins_read_at` follows)
+                # after this joins the rows' batch: only the unlogged `pins_read_at` and
+                # `layers_batch` follow)
                 counts = await map_fact_store.add_read(
                     w, onto, rows, source=mf.FROM_MAP, map_id=map_id,
                     shown_at=await _shown_at(w, map_id), layers_written=written,

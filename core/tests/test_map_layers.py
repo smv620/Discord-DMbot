@@ -131,8 +131,10 @@ class TheWrite(PinsBase):  # (Postgres: Targos is a kept place; the map is the D
         ])  # fmt: skip
         self.assertIsNotNone(first.batch)
         self.assertEqual(await self.layers_batch(), first.batch)
-        again = await self.record(shows=[])  # (a later read that wrote no rows: nothing to undo)
-        self.assertEqual(again.written, {})
+        again = await self.record(shows=[  # (the same again: logged, but nothing new written)
+            {"place": "Targos", "layer": "terrain", "value": "arctic", "from": "symbol"}
+        ])  # fmt: skip
+        self.assertEqual(again.written, {})  # (so no Undo, as Discord's note offers none)
         self.assertIsNone(await self.layers_batch())
 
     async def test_switched_off_writes_nothing(self) -> None:
@@ -142,7 +144,15 @@ class TheWrite(PinsBase):  # (Postgres: Targos is a kept place; the map is the D
         assert read is not None
         await self.maps.record_positions(GUILD_A, self.one.id, self.map_id, read)
         self.assertEqual(await self.rows(), [])
-        self.assertIsNone(await self.layers_batch())  # (switched off: the map's column untouched)
+
+    async def test_a_switched_off_read_leaves_the_last_batch(self) -> None:
+        first = await self.record(shows=[
+            {"place": "Targos", "layer": "terrain", "value": "arctic", "from": "symbol"}
+        ])  # fmt: skip
+        read = images.parse_close_map(close_answer())
+        assert read is not None
+        await self.maps.record_positions(GUILD_A, self.one.id, self.map_id, read)
+        self.assertEqual(await self.layers_batch(), first.batch)
 
     async def test_the_same_word_the_text_read_becomes_the_maps(self) -> None:
         from dmbot.memory.map_fact_store import Read
