@@ -17,12 +17,17 @@ from dmbot.timebot.clock import MINUTES_PER_DAY, day_of
 # Words that make a question about dates or the calendar. The calendar's own month and festival
 # names count too (see `_names_in`), so "when is Midsummer?" needs no cue word.
 _CUES = re.compile(
-    r"\b(date|dates|calendar|month|months|day of the (?:week|month|year)|what day|which day|"
-    r"how (?:long|many days|many weeks|far) (?:is it )?(?:until|till|to)|how long until|"
-    r"days? (?:until|till|left)|leap|weekday|what year|which year|festival)\b",
+    r"\b(date|dates|calendar|month|months|season|seasons|week|weeks|tenday|tendays|year|years|"
+    r"today|tomorrow|yesterday|holiday|holidays|festival|festivals|leap|weekday|weekdays|"
+    r"when is|what day|which day|how many days|days? (?:until|till|left)|"
+    r"how (?:long|far) (?:is it )?(?:until|till|to))\b",
     re.IGNORECASE,
 )
-_UNTIL = re.compile(r"\b(?:until|till|to|before)\s+(?:the\s+)?(?P<name>[^?.!,]+)", re.IGNORECASE)
+# "until Midsummer": the sum is worked out only when the words after "until" are just a part's
+# name (an optional "the"), never "until the 3rd of Mirtul", which would be counted to the 1st.
+_UNTIL = re.compile(
+    r"\b(?:until|till|before)\s+(?:the\s+)?(?P<name>[\w' -]+?)\s*[?.!]*$", re.IGNORECASE
+)
 _SEARCH_YEARS = 3  # a name is looked for in this year and the next few (more for an extra day)
 
 
@@ -30,12 +35,15 @@ def _layout(calendar: Calendar) -> tuple[lay.Layout, lay.Start] | None:
     return calendar_setting.layout_and_start(calendar)  # (the one place that knows Harptos)
 
 
-def _names_in(question: str, layout: lay.Layout) -> list[str]:
-    """The calendar's own part names (and extra day) the question says, as written."""
+def _names_in(question: str, layout: lay.Layout, *, weekdays: bool = False) -> list[str]:
+    """The calendar's own part names (and extra day, and with `weekdays` its weekday names) the
+    question says, as written."""
     low = question.casefold()
     names = [p.name for p in layout.parts]
     if layout.leap is not None:
         names.append(layout.leap.name)
+    if weekdays:
+        names.extend(layout.weekdays)
     return [n for n in names if re.search(rf"\b{re.escape(n.casefold())}\b", low)]
 
 
@@ -44,7 +52,7 @@ def asks_about_dates(question: str, calendar: Calendar) -> bool:
     if _CUES.search(question):
         return True
     found = _layout(calendar)
-    return found is not None and bool(_names_in(question, found[0]))
+    return found is not None and bool(_names_in(question, found[0], weekdays=True))
 
 
 def days_until(question: str, calendar: Calendar, minute: int | None) -> str | None:
@@ -57,11 +65,9 @@ def days_until(question: str, calendar: Calendar, minute: int | None) -> str | N
         return None
     layout, start = found
     wanted = asked["name"].strip().casefold()
-    # (the first name the question says, not the first in the calendar's order)
-    named = _names_in(asked["name"], layout)
-    if not named:
+    name = next((n for n in _names_in(wanted, layout) if n.casefold() == wanted), None)
+    if name is None:
         return None
-    name = min(named, key=lambda n: wanted.find(n.casefold()))
     today = day_of(minute)
     try:
         here = layout.date_of(today, start)
@@ -99,6 +105,28 @@ def _cal_words(calendar: Calendar, day_number: int) -> str:
     return calendar.words((day_number - 1) * MINUTES_PER_DAY)
 
 
+def summary(calendar: Calendar, minute: int | None) -> str:
+    """The short CALENDAR summary every prompt carries (#5465, second amendment): the calendar's
+    name, today, the year's length and how many months or seasons and festival days it has. A
+    campaign on Days gets one line; with no `minute` (no clock, or a split party) no today. It
+    changes only when the day does, so it sits in the system text where caching keeps it cheap."""
+    found = _layout(calendar)
+    if found is None:
+        today = f" Today is Day {day_of(minute)}." if minute is not None else ""
+        return f"CALENDAR (DMbot's own): this campaign counts days: Day 1, Day 2, and so on.{today}"
+    layout, _ = found
+    festivals = sum(1 for p in layout.parts if p.kind == lay.FESTIVAL)
+    months = len(layout.parts) - festivals
+    head = f"CALENDAR (DMbot's own): {layout.name} calendar."
+    if minute is not None:
+        head += f" Today is {calendar.words(minute)}."
+    days = sum(p.days for p in layout.parts)
+    return (
+        f"{head}\n{days} days in a year: {months} months or seasons and {festivals} festival "
+        "days. Full list: 📅 Show calendar"
+    )
+
+
 def section(question: str, calendar: Calendar, minute: int | None) -> str | None:
     """The CALENDAR part of the prompt, or None when the question is not about dates. `minute`
     None leaves out today (no clock, or a split party: a group's time is the DM's)."""
@@ -118,7 +146,7 @@ def section(question: str, calendar: Calendar, minute: int | None) -> str | None
 
 CALENDAR_RULES = """
 
-12. A CALENDAR section is DMbot's own calendar. Answer a question about the date, the months, \
+15. A CALENDAR section is DMbot's own calendar. Answer a question about the date, the months, \
 the festival days, the leap day or the weekdays from it alone, with SOURCE "your calendar" and \
 CONFIDENCE confident. Never work out a date sum yourself: use the line "WORKED OUT BY DMBOT" \
 as it is, or say "I can't work that out. Ask for a month or festival by name, like \

@@ -15,12 +15,24 @@ from dmbot.rules.index import srd
 from dmbot.sidebar import dates
 from dmbot.sidebar.answer import Sidebar
 from dmbot.timebot import calendar as cal
+from dmbot.timebot import layout as lay
 from dmbot.timebot.clock import MINUTES_PER_DAY
 from tests.sidebar_brevity_cases import reply
 from tests.test_sidebar_answer import FakeAI, campaign
 
 HARPTOS = cal.Calendar(cal.HARPTOS, start=cal.DayOne(1493, 0))  # Hammer 1st, a common year
 CUSTOM_DAYS = cal.Calendar()
+CUSTOM = cal.Calendar(
+    cal.CUSTOM,
+    layout=lay.Layout(
+        "Cinder",
+        (lay.Part("Ash", 3), lay.Part("Ember", 1, lay.FESTIVAL), lay.Part("Soot", 2)),
+        None,
+        ("Ant", "Bee", "Cat"),
+        "CY",
+    ),
+    layout_start=lay.Start(10, 0, 0),
+)
 
 
 def run(coro: Any) -> Any:
@@ -65,10 +77,17 @@ class TheSum(unittest.TestCase):
         assert found is not None
         self.assertIn("1496 DR", found)
 
-    def test_the_first_name_asked_wins(self) -> None:
-        found = dates.days_until("how long until Midsummer or Greengrass", HARPTOS, 0)
+    def test_only_a_bare_name_is_counted_never_a_day_inside_the_month(self) -> None:
+        for question in (
+            "how long until the 3rd of Mirtul?",
+            "how long until the end of Mirtul",
+            "how long until Mirtul 20th",
+            "how long until Midsummer or Greengrass",
+        ):
+            self.assertIsNone(dates.days_until(question, HARPTOS, 0), question)
+        found = dates.days_until("how long until the Midsummer?", HARPTOS, 0)
         assert found is not None
-        self.assertTrue(found.startswith("Midsummer"), found)
+        self.assertTrue(found.startswith("Midsummer is in"), found)
 
     def test_tomorrow_and_a_clock_past_the_end(self) -> None:
         found = dates.days_until("how long until Alturiak", HARPTOS, 30 * MINUTES_PER_DAY)
@@ -81,6 +100,43 @@ class TheSum(unittest.TestCase):
         self.assertTrue(found.startswith("Hammer is today."), found)
         self.assertIsNone(dates.days_until("how long until Tuesday", HARPTOS, 0))
         self.assertIsNone(dates.days_until("how long until Hammer", HARPTOS, None))
+
+
+class TheCue(unittest.TestCase):
+    def test_the_wide_cue(self) -> None:
+        for question in (
+            "what are the seasons",
+            "what are the months",
+            "how long is a week",
+            "how long is a year?",
+            "when is the next festival",
+            "is it a leap year",
+            "when is Greengrass",
+            "what comes after Hammer",
+            "what's today",
+        ):
+            self.assertTrue(dates.asks_about_dates(question, HARPTOS), question)
+
+    def test_a_custom_calendars_names_and_weekdays(self) -> None:
+        self.assertTrue(dates.asks_about_dates("what comes after Soot", CUSTOM))
+        self.assertTrue(dates.asks_about_dates("is the market open on Bee", CUSTOM))
+
+    def test_a_rules_question_still_pays_nothing(self) -> None:
+        self.assertFalse(dates.asks_about_dates("can I cast Shield as a reaction?", HARPTOS))
+
+
+class TheSummary(unittest.TestCase):
+    def test_two_lines_for_a_calendar_with_today_and_counts(self) -> None:
+        lines = dates.summary(HARPTOS, 0).splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("Today is Hammer 1st, 1493 DR", lines[0])
+        self.assertIn("365 days in a year: 12 months or seasons and 5 festival days", lines[1])
+        self.assertTrue(lines[1].endswith("Full list: 📅 Show calendar"))
+
+    def test_split_has_no_today_and_days_is_one_line(self) -> None:
+        self.assertNotIn("Today", dates.summary(HARPTOS, None))
+        (line,) = dates.summary(cal.Calendar(), 2 * MINUTES_PER_DAY).splitlines()
+        self.assertIn("Today is Day 3.", line)
 
 
 class TheSection(unittest.TestCase):
@@ -128,20 +184,26 @@ class TheAnswer(unittest.TestCase):
         ai, got = self.ask("what's the date?", (HARPTOS, 0))
         self.assertIn("CALENDAR (DMbot's own", ai.prompts[0])
         self.assertIn("Today is Hammer 1st, 1493 DR", ai.prompts[0])
-        self.assertIn("CALENDAR section", ai.systems[0])
+        self.assertIn("A CALENDAR section", ai.systems[0])
         self.assertIn("your calendar", got.sources)
 
-    def test_a_rules_question_pays_nothing_extra(self) -> None:
+    def test_a_rules_question_pays_only_for_the_summary(self) -> None:
         ai, _ = self.ask("how does fireball work?", (HARPTOS, 0))
         self.assertNotIn("CALENDAR", ai.prompts[0])
-        self.assertNotIn("CALENDAR section", ai.systems[0])
+        self.assertNotIn("A CALENDAR section", ai.systems[0])
+        self.assertIn("Full list: 📅 Show calendar", ai.systems[0])  # (in the system text)
+
+    def test_the_rule_is_numbered_after_the_others(self) -> None:
+        self.assertIn("\n\n15. A CALENDAR section", dates.CALENDAR_RULES)
 
     def test_the_table_gets_the_date_and_a_split_party_gets_none(self) -> None:
         ai, _ = self.ask("what's the date?", (HARPTOS, 0), table=True)
         self.assertIn("Today is Hammer 1st", ai.prompts[0])
         ai, _ = self.ask("what's the date?", (HARPTOS, None), table=True)
         self.assertNotIn("Today is", ai.prompts[0])
+        self.assertNotIn("Today is", ai.systems[0])  # (nor in the summary)
 
     def test_no_clock_or_no_provider_changes_nothing(self) -> None:
         ai, _ = self.ask("what's the date?", None)
         self.assertNotIn("CALENDAR", ai.prompts[0])
+        self.assertNotIn("CALENDAR", ai.systems[0])

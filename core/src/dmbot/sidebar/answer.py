@@ -590,18 +590,25 @@ class Sidebar:
             campaign_name=campaign.name,
         )
         system = SYSTEM + RECALL_RULES if ctx.labels else SYSTEM
+        about = brief = None
         if self._dates is not None:
             given = await self._safely(self._dates(campaign), None, "calendar")
-            about = None if given is None else dates.section(question, *given)
-            if about is not None:  # only a date question pays for the extra lines (#5465)
-                ctx = replace(
-                    ctx, prompt=f"{ctx.prompt}\n{about}", sources=(*ctx.sources, CALENDAR_SOURCE)
-                )
-                system += dates.CALENDAR_RULES
+            if given is not None:
+                # Every prompt carries the two-line summary, in the system text (it changes only
+                # with the day); the full list and the rule come only with a date question.
+                brief = dates.summary(*given)
+                about = dates.section(question, *given)
         if ctx.homebrew:
             system += HOMEBREW_RULES
         if len(ctx.house_rules) > 1:  # a clash needs two rules; with fewer the prompt is as before
             system += rule_clash.CLASH_RULES
+        if about is not None:  # only a date question pays for the full list (#5465)
+            ctx = replace(
+                ctx, prompt=f"{ctx.prompt}\n{about}", sources=(*ctx.sources, CALENDAR_SOURCE)
+            )
+            system += dates.CALENDAR_RULES
+        if brief is not None:  # (after the numbered rules, so it never shifts one)
+            system += "\n\n" + brief
         # Asked for the whole text, and the rule is one DMbot has: no AI call at all. If it
         # isn't, the question is answered like any other, short (a paragraph is never sent).
         # (a glossary word like "spell", or a feature, in the question is not an entry it asks the
