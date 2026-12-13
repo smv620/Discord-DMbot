@@ -36,11 +36,12 @@ import discord
 
 from dmbot.campaigns import Campaign
 from dmbot.campaigns.models import CampaignError
+from dmbot.discord_limits import fit_message
 from dmbot.mentions import NO_PINGS
 from dmbot.rules import optional
 from dmbot.timebot import calendar as calendar_mod
+from dmbot.timebot import calendar_setting, durations, effects, split, where_are_we
 from dmbot.timebot import clock as game
-from dmbot.timebot import durations, effects, split, where_are_we
 from dmbot.timebot.calendar import Calendar
 from dmbot.timebot.clock import Clock
 from dmbot.timebot.store import GONE as GROUP_GONE
@@ -99,6 +100,9 @@ ACTIONS: dict[str, tuple[str, str, discord.ButtonStyle, int]] = {
     "calendar": ("Game calendar", "📅", discord.ButtonStyle.secondary, 1),
     # The DM's mark (#5416): "today is the 10th day of summer", in the same panel.
     "mark": ("Mark today", "📌", discord.ButtonStyle.secondary, 1),
+    # The calendar card (#5464): the months, festivals and today, for anyone in the campaign. Row 2,
+    # since row 1 of the panel already holds five buttons.
+    "card": ("Show calendar", "📅", discord.ButtonStyle.secondary, 2),
     # Combat (#1127): the DM's correction for what DMbot heard (or missed).
     "cstart": ("Start combat", "⚔️", discord.ButtonStyle.success, 1),
     "cnext": ("Next round", "⏭️", discord.ButtonStyle.primary, 1),
@@ -106,7 +110,7 @@ ACTIONS: dict[str, tuple[str, str, discord.ButtonStyle, int]] = {
 }
 # On the pinned DM-screen message: no rests, which are in the private Rests & time… panel.
 PINNED = ("m10", "h1", "set", "timer")
-PANEL = ("short", "long", "dawn", "typed", "calendar", "mark")
+PANEL = ("short", "long", "dawn", "typed", "calendar", "mark", "card")
 COMBAT_ACTIONS = ("cstart", "cnext", "cend", "cround")  # "cround": a named round, said
 # The actions that move game time: they say dawn, noon and dusk as they pass, and the 24-hour
 # line (#1173: one list instead of two that could drift apart).
@@ -423,6 +427,14 @@ _VIEW = re.compile(
 )
 
 
+def card_view(campaign_id: str) -> discord.ui.View:
+    """The 📅 Calendar button under a players' clock line (#5464): anyone may press it. Persistent,
+    so it still works after a restart (the same ClockButton handles it)."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(ClockButton(campaign_id, "card"))
+    return view
+
+
 def players_view(stored: Stored) -> list[str]:
     """What the players are told of the clock, as lines: the day and a rough time of day, nothing
     else (no exact time, no timer, no button, no fight: those are the DM's), or while the party is
@@ -494,7 +506,7 @@ async def put_line(
         if last is not None and recent[0].id == last.id and is_plain(last.content):
             await last.edit(content=text, allowed_mentions=NO_PINGS)
         else:
-            await client.post_message(channel_id, text)
+            await client.post_message(channel_id, text, card_view(campaign.id))
     except discord.HTTPException:
         log.info("A clock line was not posted: Discord refused")
 
@@ -942,7 +954,7 @@ class ClockButton(
     template=(
         rf"dmbot:clock:{_ID}:"
         r"(?P<action>m10|h1|short|long|dawn|set|typed|timer|open|cstart|cnext|cend|split|rejoin|who"
-        r"|calendar|mark)"
+        r"|calendar|mark|card)"
     ),
 ):
     """One of the clock's buttons (`open` is the ⚙️ Manage DMbot button that starts or shows it)."""
@@ -995,6 +1007,9 @@ class ClockButton(
                 return
             if self.action == "who":
                 await self._who(interaction, client, guild.id)
+                return
+            if self.action == "card":
+                await self._card(interaction, client, guild.id)
                 return
             if self.action == "calendar":
                 from dmbot.dm_screen import calendar_setup
@@ -1085,6 +1100,24 @@ class ClockButton(
                 view=RejoinView(campaign.id, stored.groups),
                 ephemeral=True,
             )
+
+    async def _card(self, interaction: discord.Interaction, client: Any, guild_id: int) -> None:
+        """The calendar card, privately, for anyone in the campaign (#5464): the months and
+        festivals with their days, the extra day, the weekdays and where today falls. While the
+        party is split no "today" is shown: it would give away a group's time, the DM's."""
+        async with asyncio.timeout(2):
+            campaign = await client.campaigns.get(guild_id, self.campaign_id)
+            if campaign is None:
+                await _reply(interaction, GONE)
+                return
+            stored = await client.clocks.get(guild_id, campaign.id)
+        if stored is None:
+            await _reply(interaction, SET_FIRST)
+            return
+        lines = calendar_setting.reference_lines(
+            stored.calendar, stored.clock.minute, hidden=stored.split
+        )
+        await _reply(interaction, fit_message("\n".join(lines)))
 
     async def _who(self, interaction: discord.Interaction, client: Any, guild_id: int) -> None:
         """Who is in each group: the private question, for a DM, while the party is split."""
