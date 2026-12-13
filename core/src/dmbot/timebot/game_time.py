@@ -345,9 +345,10 @@ class GameTime:
             if kinds and event.kind not in kinds:
                 continue
             label = set(re.findall(r"[a-z0-9']+", event.label.lower()))
-            for other in event.names:
-                label.update(re.findall(r"[a-z0-9']+", other))
-            if all(w in label for w in named):
+            # (the words must fit the label alone, or the label with ONE other name: never a mix
+            # of several other names)
+            words_of = [label] + [label | set(re.findall(r"[a-z0-9']+", n)) for n in event.names]
+            if any(all(w in one for w in named) for one in words_of):
                 out.append(event)
         return out
 

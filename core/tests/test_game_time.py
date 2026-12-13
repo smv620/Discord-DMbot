@@ -413,3 +413,37 @@ class TheVisits(unittest.TestCase):
 
     def test_a_different_place_is_nothing_by_that_name(self) -> None:
         self.assertEqual(self.ask("when did we leave Targos"), [])
+
+    def test_a_word_is_matched_within_one_name_never_across_several(self) -> None:
+        two = (
+            gt.Event(
+                "Garret was in Waterdeep",
+                "visit",
+                5,
+                "a fact you confirmed",
+                names=frozenset({"garret", "waterdeep", "targos"}),
+            ),
+            gt.Event(
+                "Hlin was in Targos",
+                "visit",
+                7,
+                "a fact you confirmed",
+                names=frozenset({"hlin", "targos", "neverwinter"}),
+            ),
+        )
+        game = gt.GameTime(gt.View(HARPTOS, 19 * MINUTES_PER_DAY, events=two))
+        got = game.when({"kind": "event", "text": "when was Garret in Targos", "coming": "none"})
+        self.assertEqual([m["label"] for m in got["matches"]], ["Garret was in Waterdeep"])
+        miss = game.when(
+            {"kind": "event", "text": "when did Hlin leave Waterdeep", "coming": "none"}
+        )
+        self.assertFalse(miss["found"])
+
+    def test_a_question_with_a_deadline_and_a_leave_word_may_mean_either_kind(self) -> None:
+        mixed = (
+            gt.Event("Garret time limit", "limit", 30, "a time limit you set"),
+            gt.Event("Garret was in Targos", "visit", 9, "a fact you confirmed"),
+        )
+        game = gt.GameTime(gt.View(HARPTOS, 19 * MINUTES_PER_DAY, events=mixed))
+        got = game.when({"kind": "event", "text": "Garret deadline leave", "coming": "none"})
+        self.assertEqual(len(got["matches"]), 2)
