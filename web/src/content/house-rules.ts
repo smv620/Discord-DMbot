@@ -8,6 +8,7 @@ export const text = {
   link: houseRulesCard.link,
   lead: houseRulesCard.lead,
   leadOneCampaign: "These are your table's rules. Anyone in the Discord server can read them. Only your DM can change them, on the DM screen in Discord.",
+  leadOneCampaignEditable: "These are your table's rules. Anyone in the Discord server can read them. Only your DM can change them, here or on the DM screen in Discord.",
   loading: "Loading…",
   empty: "No house rules yet. Your DM adds them on the DM screen in Discord.",
   emptyButSet: "No rules of your own yet. Your table follows the set below.",

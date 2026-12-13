@@ -2051,6 +2051,8 @@ export interface HouseRuleItem {
   rule: string;
   supersedes: string | null;
   fromSet: string | null;
+  /** How many times the rule was changed, sent back with an edit or a removal so a rule another DM changed is refused (#3775). */
+  version?: number;
 }
 
 /** A house-rules set the campaign follows: its rules, cited as "<set> house rules, v4". */

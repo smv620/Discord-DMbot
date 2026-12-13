@@ -86,6 +86,8 @@ import type {
   JoinChoose,
   PackUpdates,
   RuleSharingAnswer,
+  HouseRuleChange,
+  HouseRuleChangeResult,
   RuleSharingChoice,
 } from "./api";
 import type { AdventureApi, CalendarBody, CalendarDayOne, CalendarDef, RevealProposal, WorldFeelingNote, PartyRecordCharacter, ThreadClue, ThreadClues, ThreadCluesChange, ThreadProgressThread, StoryThreadSuggestion, ThreadCardPart, WorldLanguageNote, WorldPlaceNote, WorldRoadNote, CleanupView, ImportClock, TraitOffer, HandOverQuestion, NameAnswerResult, NameGroupHint, SecretQuestion, PlotThreads, LeaveGroup } from "./api";
@@ -1484,6 +1486,7 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
   // "Use what I say and type to improve DMbot" (#1610): on until the person turns it off.
   let improve = true;
   const calls: string[] = [];
+  const houseRuleChanges = new Map<string, { change: HouseRuleChange; polls: number }>();
   // Route lengths in a pretend campaign (#4392): by id, "" when none, and the batches Undo can take back.
   // The routes the pretend campaign shows (#4986): the connection l1 has DMbot's read, the place Greywatch a length the DM kept,
   // and Saltmarsh a route with no length yet. Places are keyed by name, since their ids follow the order the names were made in.
@@ -5649,6 +5652,51 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (campaignRef !== "200000000000000001.cmp1") throw new ApiError("not-found");
       return mockHouseRules();
     },
+    async houseRuleEditable(campaignRef) {
+      calls.push(`houseRuleEditable:${campaignRef}`);
+      await reachable();
+      signedIn();
+      return !/\.hre-player$/.test(campaignRef);
+    },
+    async changeHouseRule(campaignRef, change) {
+      calls.push(`changeHouseRule:${campaignRef}:${change.action}`);
+      await reachable();
+      signedIn();
+      const id = `hre${houseRuleChanges.size + 1}`;
+      houseRuleChanges.set(id, { change, polls: 0 });
+      return id;
+    },
+    async houseRuleChangeAnswer(campaignRef, id) {
+      calls.push(`houseRuleChangeAnswer:${campaignRef}:${id}`);
+      await reachable();
+      signedIn();
+      const asked = houseRuleChanges.get(id);
+      if (!asked) throw new ApiError("not-found");
+      asked.polls += 1;
+      const { change } = asked;
+      const words = change.action === "remove" ? "" : change.rule;
+      const base = {
+        action: change.action,
+        startedAt: 1_000,
+        updatedAt: 1_000 + asked.polls * 1_000,
+        serverNow: 1_000 + asked.polls * 1_000,
+        reason: null,
+      };
+      if (asked.polls < 2) {
+        return { ...base, state: "running", stage: "saving_rule", result: {} };
+      }
+      const error = /\bfull\b/.test(words) ? "full" : /\bchanged\b/.test(words) ? "changed" : /\bgone\b/.test(words) ? "gone" : null;
+      if (error) return { ...base, state: "failed", stage: "failed", error, result: {} };
+      const number = change.action === "add" ? 3 : change.number;
+      const result: HouseRuleChangeResult = {
+        number,
+        version: change.action === "add" ? 1 : change.version + 1,
+      };
+      if (/\bsetclash\b/.test(words)) result.clashes = [{ other: 1, set: "Red Table" }];
+      else if (/\bclash\b/.test(words)) result.clashes = [{ other: 1, set: "" }];
+      else if (/\bunchecked\b/.test(words)) result.unchecked = true;
+      return { ...base, state: "done", stage: "done", result };
+    },
     async houseRulesFile(campaignRef) {
       calls.push(`houseRulesFile:${campaignRef}`);
       await reachable();
@@ -6763,11 +6811,12 @@ function mockHouseRules() {
     rules: [
       {
         number: 2,
+        version: 1,
         rule: "Potions are a bonus action",
         supersedes: "Drinking a potion takes an action",
         fromSet: null,
       },
-      { number: 1, rule: "Crits double the dice", supersedes: null, fromSet: null },
+      { number: 1, version: 3, rule: "Crits double the dice", supersedes: null, fromSet: null },
     ],
     sets: [
       {
