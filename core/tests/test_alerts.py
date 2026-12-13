@@ -75,9 +75,10 @@ class Sender(unittest.TestCase):
 
     def test_other_mail_stops_short_of_the_cap_by_the_kept_back_slots(self) -> None:
         s = MailSettings(daily_cap=400)
-        self.assertEqual(s.mail_cap, 390)
-        self.assertEqual(s.offer_cap, 292)  # 3/4 of what other mail may use
-        self.assertEqual(2 * alerts.ALERT_DAILY_MAX, mail.ALERT_RESERVE)  # the bot and the website
+        self.assertEqual(s.mail_cap, 380)
+        self.assertEqual(s.offer_cap, 285)  # 3/4 of what other mail may use
+        # the bot, the website, the worker and the host's checks
+        self.assertEqual(4 * alerts.ALERT_DAILY_MAX, mail.ALERT_RESERVE)
         with self.assertRaises(MailConfigError):  # a cap the kept-back slots would swallow
             load_mail_settings({**ENV, "MAIL_DAILY_CAP": str(mail.ALERT_RESERVE)})
 
