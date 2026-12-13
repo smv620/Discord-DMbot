@@ -966,15 +966,12 @@ class Sidebar:
             return await self._call(prompt, system=system), ()
         try:
             async with asyncio.timeout(TOOL_BUDGET_S - 3):  # (room left for one more try)
-                found: Sequence[Event] = ()
-                if self._events is not None:  # (optional: a failure is no events, never no answer)
-                    found = await self._safely(self._events(campaign), (), "events")
-                game = GameTime(View(*given, events=found))
+                game = GameTime(View(*given))
                 got = await offered(
                     system,
                     prompt,
                     tools=time_tools.TOOLS,
-                    run=time_tools.runner_for(game),
+                    run=time_tools.runner_for(game, self._load_events(campaign)),
                     max_tokens=TOOL_MAX_TOKENS,
                 )
         except TimeoutError as exc:
@@ -982,6 +979,18 @@ class Sidebar:
             raise AIError(TOO_SLOW) from exc
         reply = got.reply
         return (reply if reply.model else replace(reply, model=self._ai.model)), got.trace
+
+    def _load_events(self, campaign: Campaign) -> Callable[[], Awaitable[Sequence[Event]]] | None:
+        """The events reader for the tool runner (read on first use, never up front). A failed
+        read is no events, never no answer."""
+        if self._events is None:
+            return None
+        read = self._events
+
+        async def load() -> Sequence[Event]:
+            return await self._safely(read(campaign), (), "events")
+
+        return load
 
     async def _number_retry(
         self,

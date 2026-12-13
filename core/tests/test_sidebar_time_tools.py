@@ -254,6 +254,28 @@ class TheEngine(unittest.TestCase):
         ask(ai, on=False, events=events, q="what's the date?")
         self.assertEqual(asked, [])
 
+    def test_events_are_read_only_when_a_call_names_one_and_only_once(self) -> None:
+        asked: list[int] = []
+
+        async def events(c: Campaign) -> list[Event]:
+            asked.append(1)
+            return [Event("Garret time limit", "limit", 30, "a time limit you set")]
+
+        ev = {"kind": "event", "text": "Garret deadline", "coming": "none"}
+        ai = ToolAI([], [reply("Hammer 1st.", "your calendar", "confident")])
+        ask(ai, events=events, q="what's the date?")
+        self.assertEqual(asked, [])  # (no tool call: no read)
+        ai = ToolAI([BETWEEN], [reply("212 days.", "the game clock", "confident")])
+        ask(ai, events=events)
+        self.assertEqual(asked, [])  # (a call about dates only: no read)
+        two = [
+            ToolCall("t1", "when", {"what": ev, "plus_days": 0}),
+            ToolCall("t2", "between", {"a": ev, "b": TODAY}),
+        ]
+        ai = ToolAI(two, [reply("Day 30.", "a time limit you set", "confident")])
+        ask(ai, events=events, q="when is the Garret deadline?")
+        self.assertEqual(asked, [1])  # (two calls about events: one read)
+
     def test_one_malformed_match_loses_only_its_own_source(self) -> None:
         from dmbot.sidebar.answer import _sources_of
 
