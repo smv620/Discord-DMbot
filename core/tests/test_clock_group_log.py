@@ -277,3 +277,45 @@ class TheSpeakersGroup(GroupCase):
             self.assertEqual(await game_time_at(conn, GUILD_A, self.a.id, 300, anna), 2090)
             self.assertEqual(await game_time_at(conn, GUILD_A, self.a.id, 300, ben), 2000)
             self.assertIsNone(await game_time_at(conn, GUILD_A, self.a.id, 300, None))
+
+
+class UserGroupTests(GroupCase):
+    """`ClockStore.group_of_user`: the asker's own group now, the same answer as the speakers' group
+    for one user at the store's clock. Rows are placed now, so they are at or before `_now()`."""
+
+    async def group(self, user: int) -> int | None:
+        return await self.clocks.group_of_user(GUILD_A, self.a.id, user)
+
+    async def test_a_user_with_one_placed_character_gets_its_group(self) -> None:
+        await self.split()
+        await self.place(tuck=2)
+        self.assertEqual(await self.group(BEN), 2)
+
+    async def test_a_user_with_characters_in_two_groups_gets_none(self) -> None:
+        await self.split()
+        self.assertEqual(
+            await self.place(vell=1, mara=2),  # both of Anna's characters, in different groups
+            {self.vell: 1, self.mara: 2},
+        )
+        self.assertIsNone(await self.group(ANNA))
+
+    async def test_a_user_with_no_placed_character_and_the_dm_get_none(self) -> None:
+        await self.split()
+        self.assertIsNone(await self.group(ANNA))  # plays two characters, none placed
+        self.assertIsNone(await self.group(DM))  # the DM plays no character
+        theirs = await self.character("Other", OTHER, self.b)
+        await self.clocks.change(GUILD_B, self.b.id, DM, lambda _c: Clock(2000, 0))
+        await self.clocks.split(GUILD_B, self.b.id, DM, ["Tower", "Camp"])
+        await self.clocks.place_members(GUILD_B, self.b.id, DM, {theirs: 1})
+        # Sanity: in their own guild the answer is their group ...
+        self.assertEqual(await self.clocks.group_of_user(GUILD_B, self.b.id, OTHER), 1)
+        # ... and asked of this guild's campaign it is never theirs (another guild's player).
+        self.assertIsNone(await self.group(OTHER))
+
+    async def test_after_a_rejoin_nobody_has_a_group(self) -> None:
+        await self.split()
+        await self.place(vell=1, tuck=2)
+        self.assertEqual(await self.group(BEN), 2)
+        await self.clocks.rejoin(GUILD_A, self.a.id, DM, 1)
+        self.assertIsNone(await self.group(ANNA))
+        self.assertIsNone(await self.group(BEN))
