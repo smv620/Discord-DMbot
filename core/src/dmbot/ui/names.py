@@ -1152,17 +1152,10 @@ def heard_line(times: int, typed: int, also: Sequence[str], *, written: bool = F
 
 
 def singled_line(said: str, times: int) -> str:
-    """The card's line for a thing or a place the story singles out with no name (#5173, as
-    ruled; 🔖, since 📌 means "pinned as 100% truth"): "🔖 Not a name, but the story keeps coming
-    back to it: “gemstone mine” (heard 4 times)." The quote is the story's own words as heard
-    (`Entity.described`); counts only otherwise."""
-    words = " ".join(said.split())
-    times = max(times, 1)
-    heard = "once" if times == 1 else f"{times} times"  # (as `name_words.heard_line` counts)
-    return (
-        f"🔖 Not a name, but the story keeps coming back to it: \u201c{_md(words)}\u201d "
-        f"(heard {heard})."
-    )
+    """The card's line for a thing or a place the story singles out with no name (#5173): the
+    words are `name_words.singled_line`, the same as the website's, with Discord's markdown
+    escaped in the quote."""
+    return name_words.singled_line(said, times, mark=_md)
 
 
 def heard_times(entity: Entity, found: Found | None = None) -> int:
