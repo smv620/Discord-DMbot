@@ -89,7 +89,7 @@ import type {
   RuleSharingChoice,
 } from "./api";
 import type { AdventureApi, CalendarBody, CalendarDayOne, CalendarDef, RevealProposal, WorldFeelingNote, PartyRecordCharacter, ThreadClue, ThreadClues, ThreadCluesChange, ThreadProgressThread, StoryThreadSuggestion, ThreadCardPart, WorldLanguageNote, WorldPlaceNote, WorldRoadNote, CleanupView, ImportClock, TraitOffer, HandOverQuestion, NameAnswerResult, NameGroupHint, SecretQuestion, PlotThreads, LeaveGroup } from "./api";
-import { ApiError, type ClockMark, type WaitingClaim, type HouseFileRequest, type HouseFileState, type AiFeedRead, type LoreUpload, type LorePdf, type RecapStyle, type RecapStyleAction, type WebLinkKind, type FixAnswer, type FixMode, type PlotIssue, type PlotMessage, type PlotProposal, type WaitingLook, type IconChoice } from "./api";
+import { ApiError, type ClockMark, type WaitingClaim, type WaitingBackstory, type HouseFileRequest, type HouseFileState, type AiFeedRead, type LoreUpload, type LorePdf, type RecapStyle, type RecapStyleAction, type WebLinkKind, type FixAnswer, type FixMode, type PlotIssue, type PlotMessage, type PlotProposal, type WaitingLook, type IconChoice } from "./api";
 import { NAME_LIMIT } from "../content/names-words";
 import { FEELINGS, type Feeling } from "../content/knows-feeling-words";
 import { knowsHowOf, withKnowsHow } from "../content/knows-how-words";
@@ -898,6 +898,10 @@ function pretendWaiting(ref = ""): Waiting {
   const visit: WaitingClaim[] = ref.endsWith(".visit")
     ? [{ id: "c-visit", statement: "Mira Voss went to Far Hall", canSecret: true, question: "Mira Voss was in Far Hall on Day 3? The party learned it on Day 5 (session of 14 Nov)." }]
     : [];
+  // An upload's visit (#4585), only for a campaign whose ref ends `.upvisit`: the question the API words as Discord's card does.
+  const upVisit: WaitingBackstory[] = ref.endsWith(".upvisit")
+    ? [{ id: "b-visit", subject: "Bram", object: "Veldmoor", how: "was in", secret: false, upload: "Bram's backstory", ready: true, waitingOn: [], question: "Bram went to Veldmoor: in Bram's backstory?" }]
+    : [];
   const shownHeld: WaitingClaim[] = ref.endsWith(".shown-held")
     ? [
         { id: "c3-shown", statement: "Tavin is Mira's cousin", canSecret: false },
@@ -925,6 +929,7 @@ function pretendWaiting(ref = ""): Waiting {
       { id: "b2", subject: "Rook", object: "Mira Voss", how: "grew up with", secret: true, upload: "Lore, 24 Oct", ready: true, waitingOn: [], check: "DMbot wasn't sure who the text means. Please check." },
       { id: "b3", subject: "Rook", object: "Newcomer", how: "knows", secret: false, upload: "Lore, 24 Oct", ready: false, waitingOn: ["Newcomer"] },
       { id: "b4", subject: "Mira Voss", object: "Harrow's Keep", how: "grew up in", secret: false, upload: "", ready: true, waitingOn: [] },
+      ...upVisit,
     ],
     which: [
       {

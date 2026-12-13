@@ -58,6 +58,16 @@ function MeansLine({ means }: { means?: string | undefined }) {
   return <p class="small muted">{`${text.charAt(0).toUpperCase()}${text.slice(1)}${text.endsWith(".") ? "" : "."}`}</p>;
 }
 function proposedOf(b: WaitingBackstory, hand: string) {
+  // a visit asks whether it happened (#4585), in Discord's words, in place of "was in"
+  if (b.question) {
+    return (
+      <>
+        {w.proposedLabel}
+        {b.question}
+        {hand}
+      </>
+    );
+  }
   if (!b.now) {
     return (
       <>

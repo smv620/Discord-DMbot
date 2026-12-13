@@ -87,6 +87,25 @@ def question(
     return _plain(card)
 
 
+def backstory_question(row: dict[str, Any]) -> str:
+    """The question for one backstory connection that is a visit (#4585, the web half of #4569):
+    whether it happened, naming the file it came from ("in Bram's backstory"), as Discord's card
+    asks it; "" when it is no visit (the page then keeps its usual line). It needs no door of its
+    own: the waiting list's rows already carry the names, the detail and the upload's label. A
+    visit is never asked as where someone is now (#4530)."""
+    subject, place = str(row.get("subject") or ""), str(row.get("object") or "")
+    if not subject or not place:
+        return ""
+    if row.get("predicate") != "located_in" or not place_words.is_visit(
+        str(row.get("detail") or "")
+    ):
+        return ""
+    upload = str(row.get("upload") or "")
+    # (the page shows plain words, so the names go in as they are and the marks come off)
+    asked = place_words.visit_question(subject, place, "", f"in {upload}" if upload else "")
+    return _plain(asked)
+
+
 def attach(page: dict[str, Any], found: dict[str, Any]) -> None:
     """Adds `question` to each waiting visit claim of the page, in place. A calendar that no
     longer reads falls back to Day N, never an error."""

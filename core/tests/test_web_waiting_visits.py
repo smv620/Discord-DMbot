@@ -7,7 +7,7 @@ the page. Invented names. The wording tests need no database; the door tests nee
 from __future__ import annotations
 
 import unittest
-from typing import Any
+from typing import Any, ClassVar
 
 from dmbot.timebot.calendar import Calendar, minute_of
 from dmbot.web import relationships, waiting_visits
@@ -63,6 +63,34 @@ class TheWords(unittest.TestCase):
     def test_nothing_known_of_its_time_is_still_a_question(self) -> None:
         text = waiting_visits.question(VISIT, None, Calendar())
         self.assertIn("Far Hall", text)
+
+
+class AnUploadsVisit(unittest.TestCase):
+    """A backstory's visit is asked whether it happened, naming the file (#4585, the web half of
+    #4569): the words of Discord's card, with the marks off, no door of its own."""
+
+    ROW: ClassVar[dict[str, str]] = {
+        "subject": "Bram", "object": "Veldmoor", "predicate": "located_in", "detail": "went to",
+        "upload": "Bram's backstory",
+    }  # fmt: skip
+
+    def test_a_visit_asks_whether_it_happened_naming_its_file(self) -> None:
+        self.assertEqual(
+            waiting_visits.backstory_question(self.ROW),
+            "Bram went to Veldmoor: in Bram's backstory?",
+        )
+
+    def test_with_no_file_it_asks_whether_it_happened_at_some_point(self) -> None:
+        got = waiting_visits.backstory_question({**self.ROW, "upload": ""})
+        self.assertEqual(got, "Bram was in Veldmoor at some point?")
+
+    def test_a_connection_that_is_no_visit_has_no_question(self) -> None:
+        for row in (
+            {**self.ROW, "predicate": "knows"},
+            {**self.ROW, "detail": "lives in"},  # (where someone is now is never asked)
+            {**self.ROW, "object": ""},
+        ):
+            self.assertEqual(waiting_visits.backstory_question(row), "")
 
 
 class TheDoor(Editing):
