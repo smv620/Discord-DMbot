@@ -754,8 +754,8 @@ class SidebarService:
             now,
             lambda u: self.host.sidebar_has_consent(guild_id, u),
         )
-        # The DM's own wait shows its stage (#5478); a table question's never does. (The private
-        # second pass for a table question the DM must answer shows none yet: a follow-up.)
+        # The DM's own wait shows its stage (#5478); a table question's never does (its private
+        # second pass, if the DM must answer it, has its own lines: `_answer_privately`).
         try:
             async with stage.speaking(None if public else reply):
                 answer = await asyncio.wait_for(
@@ -1066,10 +1066,14 @@ class SidebarService:
         their own chat with DMbot. False if it couldn't be sent (they are told on the DM
         screen, and the table is told nothing)."""
         try:
-            answer = await asyncio.wait_for(
-                answerer.answer(campaign, question, asker_id=user_id, scene=scene, table=False),
-                ANSWER_TIMEOUT_S,
-            )
+            # The same stage and "still working" lines as the DM's own question, in their own chat
+            # (#5486 item 2): this wait is the DM's too, and they should see it is moving. (Its
+            # seconds count from this pass; the table's first pass before it shows nothing.)
+            async with stage.speaking(lambda text: self.host.sidebar_send_dm(user_id, text)):
+                answer = await asyncio.wait_for(
+                    answerer.answer(campaign, question, asker_id=user_id, scene=scene, table=False),
+                    ANSWER_TIMEOUT_S,
+                )
         except AIError as exc:
             await self.host.sidebar_send_dm(user_id, str(exc))
             return False

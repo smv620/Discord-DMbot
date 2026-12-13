@@ -6,6 +6,7 @@ import unittest
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 from unittest.mock import ANY, AsyncMock
 
 from dmbot.ai import AIError
@@ -1270,6 +1271,28 @@ class TableQuestions(unittest.IsolatedAsyncioTestCase):
             ["Q (Sam): Who is the masked stranger?\nAnswer: Sent to the DM privately."],
         )
         self.assertNotIn("Veyn", " ".join(self.host.chat))
+
+    async def test_a_slow_private_second_pass_tells_the_dm_it_is_still_working(self) -> None:
+        public = FakeAnswer(text="That's one for your DM.", one_for_dm=True)
+        private = FakeAnswer(text="Lord Veyn in disguise.")
+        answerer = self.answerer
+        original = answerer.answer
+
+        async def by_mode(*args: Any, table: bool = False, **kwargs: Any) -> FakeAnswer:
+            answerer.answer_to_give = public if table else private
+            if not table:
+                await asyncio.sleep(0.4)  # (the private pass takes a while)
+            return await original(*args, table=table, **kwargs)
+
+        answerer.answer = by_mode  # type: ignore[method-assign]
+        with mock.patch.object(stage, "STILL_AFTER_S", 0.05):
+            self.sidebar.ask_in_chat(self.table, DM, "who is the masked stranger?")
+            await self.settle()
+        texts = [text for _, text in self.host.dms]
+        self.assertEqual(len(texts), 2)
+        self.assertIn("Still working", texts[0])
+        self.assertEqual(texts[1], "Lord Veyn in disguise.")
+        self.assertNotIn("stranger", texts[0])  # (stages and seconds only, never the question)
 
     async def test_the_house_rules_link_is_preferred_and_other_links_are_dropped(self) -> None:
         self.host.house_link = "https://docs.example.org/our-house-rules"
