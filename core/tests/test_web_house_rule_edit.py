@@ -194,6 +194,19 @@ class TheDoors(Reading):
             await house_rule_edit.action(self.web, self.session, other, got["id"])
         self.assertEqual(len(await self.rows()), 1)
 
+    async def test_the_page_may_ask_whether_it_can_edit(self) -> None:
+        self.assertEqual(
+            await house_rule_edit.can_edit(self.web, self.session, self.cref), {"canEdit": True}
+        )
+        who: Any = BOB
+        bob = await sessions.find(
+            self.web, await sessions.sign_in(self.web, who, [THURSDAY], now=NOW, days=30), now=NOW
+        )
+        assert bob is not None
+        with self.assertRaises(RecapError) as err:
+            await house_rule_edit.can_edit(self.web, bob, self.cref)
+        self.assertEqual(err.exception.code, "not_allowed")
+
     async def test_a_bad_id_is_not_found(self) -> None:
         with self.assertRaises(RecapError) as err:
             await house_rule_edit.action(self.web, self.session, self.cref, "nope")
@@ -244,6 +257,13 @@ class TheRoutes(TheDoors):
         got = await bob.post(url, json={"action": "add", "rule": RULE})
         self.assertEqual((got.status_code, got.json()), (403, {"error": "not_allowed"}))
 
+    async def test_can_edit_over_http(self) -> None:
+        url = f"/me/campaigns/{self.cref}/house-rules/actions"
+        got = await (await self.client()).get(url)
+        self.assertEqual((got.status_code, got.json()), (200, {"canEdit": True}))
+        got = await (await self.client(BOB)).get(url)
+        self.assertEqual((got.status_code, got.json()), (403, {"error": "not_allowed"}))
+
     async def test_off_by_default_nothing_is_queued(self) -> None:
         off = create_app(
             settings(), self.web, FakeDiscord(),
@@ -253,4 +273,5 @@ class TheRoutes(TheDoors):
         url = f"/me/campaigns/{self.cref}/house-rules/actions"
         self.assertEqual((await c.post(url, json={"action": "add", "rule": RULE})).status_code, 404)
         self.assertEqual((await c.get(f"{url}/{'a' * 32}")).status_code, 404)
+        self.assertEqual((await c.get(url)).status_code, 404)
         self.assertEqual(await self.rows(), [])

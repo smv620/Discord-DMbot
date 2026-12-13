@@ -153,9 +153,12 @@ class TheRules(HouseRulesBase):
         shown = json.dumps(got)
         for private in (SECRET_SCENARIO, "burned the abbey", PUBLISHER, str(ALICE.id), "s" * 32):
             self.assertNotIn(private, shown)
-        self.assertEqual(set(got["rules"][0]), {"number", "rule", "supersedes", "fromSet"})
+        self.assertEqual(
+            set(got["rules"][0]), {"number", "rule", "supersedes", "fromSet", "version"}
+        )
         self.assertEqual(set(got), {"name", "fileName", "rules", "sets"})
         self.assertEqual(got["fileName"], house_file.filename("One"))
+        self.assertTrue(all(r["version"] >= 1 for r in got["rules"]))  # for the editor (#3775)
 
     async def test_the_campaign_list_has_campaigns_with_a_rule_or_a_followed_set(self) -> None:
         got = await house_rules.list_campaigns(self.web, self.carol)
