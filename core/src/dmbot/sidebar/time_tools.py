@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 
 from dmbot.ai import Tool, ToolCall, ToolResult, ToolRunner, ToolTrace
+from dmbot.sidebar import stage
 from dmbot.timebot.game_time import Event, GameTime
 
 _MOMENT = {
@@ -79,8 +80,13 @@ def runner_for(
     lock = asyncio.Lock()  # (calls of one round run together: the second waits for the read)
     loaded = False
 
+    said = False
+
     async def run(call: ToolCall) -> ToolResult:
-        nonlocal loaded
+        nonlocal loaded, said
+        if not said:  # (the DM is told once, at the first call, that the calendar is being read)
+            said = True
+            stage.say(stage.CALENDAR)
         if load is not None and _asks_for_an_event(call):
             async with lock:
                 if not loaded:
