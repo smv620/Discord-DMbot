@@ -1925,6 +1925,9 @@ async def read_waiting(
                 feeling=True,  # (the waiting page is the DM's alone)
             ),
             "check": check_words(b.get("decided")),
+            # a visit asks whether it happened, naming its file (#4585): the page shows it in
+            # place of "was in", and no visit gets no key
+            **({"question": asked} if (asked := waiting_visits.backstory_question(b)) else {}),
             **companion_means(predicate=str(b["predicate"])),
             **_held_words(b),
         }
