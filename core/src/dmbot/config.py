@@ -371,6 +371,8 @@ class Settings:
     recall_budget: int = DEFAULT_BUDGET
     # The DM sidebar answers from recall (#1370): on by default; off is exactly the old prompt.
     sidebar_recall: bool = True
+    # The sidebar's game-time tools (#5469): off until dev1's live run meets the bar.
+    sidebar_time_tools: bool = False
     # The first live heads-up, a confirmed-dead character voiced at the table (#2068): off until
     # dev1's live check. The gap between two of them, in seconds.
     live_heads_up: bool = False
@@ -492,6 +494,11 @@ def load_settings(env: Mapping[str, str] | None = None, *, worker: bool = False)
     if who_raw not in ("0", "1", "true", "false", "on", "off"):
         raise ConfigError('DMBOT_WHO_IS_IT must be 1 (on) or 0 (off), got "' + who_raw + '".')
     recall_budget = _recall_budget(get)
+    time_tools_raw = (get("DMBOT_SIDEBAR_TIME_TOOLS") or "0").lower()
+    if time_tools_raw not in ("0", "1", "true", "false", "on", "off"):
+        raise ConfigError(
+            'DMBOT_SIDEBAR_TIME_TOOLS must be 1 (on) or 0 (off), got "' + time_tools_raw + '".'
+        )
     sidebar_recall_raw = (get("DMBOT_SIDEBAR_RECALL") or "1").lower()
     if sidebar_recall_raw not in ("0", "1", "true", "false", "on", "off"):
         raise ConfigError(
@@ -997,6 +1004,7 @@ def load_settings(env: Mapping[str, str] | None = None, *, worker: bool = False)
         who_is_it=who_raw in ("1", "true", "on"),
         recall_budget=recall_budget,
         sidebar_recall=sidebar_recall_raw in ("1", "true", "on"),
+        sidebar_time_tools=time_tools_raw in ("1", "true", "on"),
         live_heads_up=live_raw in ("1", "true", "on"),
         live_heads_up_cooldown_s=live_minutes * 60,
         secret_reveal_ask=reveal_raw in ("1", "true", "on"),

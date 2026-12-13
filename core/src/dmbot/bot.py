@@ -4706,6 +4706,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             second_try=careful,
             settled=settled,
             dates=dates,
+            time_tools_on=self.settings.sidebar_time_tools,
         )
 
     def sidebar_clash_view(

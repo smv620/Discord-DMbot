@@ -180,6 +180,13 @@ FEATURES: tuple[Feature, ...] = (
         ("sidebar_recall", "sidebar_recall_budget", "recall_budget"),
     ),
     Feature(
+        "sidebar time tools",
+        "Dates from the calendar tools",
+        "The DM sidebar works out dates and day counts with the campaign's calendar.",
+        lambda s: s.sidebar_time_tools,
+        ("sidebar_time_tools",),
+    ),
+    Feature(
         "session-start note",
         "Start-of-session note",
         "A short note on the DM screen about where the story left off.",

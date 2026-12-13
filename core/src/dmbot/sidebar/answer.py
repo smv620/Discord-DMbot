@@ -23,6 +23,7 @@ version and the sources the AI was given.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -30,7 +31,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol, TypeVar
 
-from dmbot.ai import AIError, AIOutOfFunds, Reply
+from dmbot.ai import AIError, AIOutOfFunds, Reply, ToolTrace
 from dmbot.campaigns.models import Campaign
 from dmbot.memory.lookup import CampaignLookup
 from dmbot.memory.recall import Recall, check_citations
@@ -40,13 +41,17 @@ from dmbot.rules.homebrew import Homebrew
 from dmbot.rules.house import HouseRule
 from dmbot.rules.index import ASKED_FOR, Hit, Index, normalize
 from dmbot.rules.wins import Win
-from dmbot.sidebar import brevity, context, dates, looked, rule_clash, table_links
+from dmbot.sidebar import brevity, context, dates, looked, rule_clash, table_links, time_tools
 from dmbot.timebot.calendar import Calendar
+from dmbot.timebot.game_time import GameTime, View
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 PROMPT_VERSION = "sidebar-14"  # bump when SYSTEM or the reply form changes (it is recorded)
+TOOL_BUDGET_S = 12  # the whole answer when a tool round may run (Expert note, ruled on #5469)
+TOOL_CALL_S = 5  # one request inside it
+TOOL_MAX_TOKENS = 600  # a reply that holds a call needs room; 4 times a live answer (CLAUDE.md)
 MAX_TOKENS = 150  # 200 characters of answer and the four fields fit in ~100
 CALL_TIMEOUT_S = 6  # one AI call; a Haiku answer of ~80 tokens takes 1 to 3 s
 TOTAL_BUDGET_S = 8  # everything after the plan check, retry included (the target is ~5 s)
@@ -214,6 +219,17 @@ ENOUGH_SEEDS = 3  # names the question spelled out that make a search by meaning
 Meaning = Callable[[Campaign, str, int], Awaitable[Sequence[str]]]
 
 
+def _sources_of(item: ToolTrace) -> list[str]:
+    """The `source` a tool result names (a string or a list), for the answer's lineage."""
+    try:
+        found = json.loads(item.result.text).get("source")
+    except (ValueError, AttributeError):
+        return []
+    if isinstance(found, str):
+        return [found]
+    return [x for x in found if isinstance(x, str)] if isinstance(found, list) else []
+
+
 @dataclass(frozen=True, slots=True)
 class Answer:
     """What the DM reads, and what #935 records with it."""
@@ -234,6 +250,8 @@ class Answer:
     # Two house rules that disagree about this question and the DM has not settled (#2284): the
     # answer is the question to the DM, not an answer, and DMbot picks neither.
     clash: tuple[rule_clash.Side, rule_clash.Side] | None = None
+    # The game-time tools the model called for this answer (#5469), in order: names only.
+    tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,6 +438,7 @@ def canonical_source(said: str | None, ctx: context.Context) -> str | None:
         ("confirmed", CONFIRMED_SOURCE),
         ("scene", "the scene"),
         ("calendar", CALENDAR_SOURCE),
+        ("clock", "the game clock"),
         ("dmbot", "DMbot help"),
     ):
         if key in lowered and given in ctx.sources:
@@ -489,6 +508,7 @@ class Sidebar:
         second_try: AIClient | None = None,
         settled: SettledPairs | None = None,
         dates: Dates | None = None,
+        time_tools_on: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._ai = ai
@@ -503,6 +523,9 @@ class Sidebar:
         self._brews = brews
         self._settled = settled
         self._dates = dates
+        # The game-time tools (#5469) are the DM's only so far, and off until dev1's live run
+        # meets the bar.
+        self._time_tools = time_tools_on and dates is not None
         self._clock = clock
 
     async def answer(
@@ -524,11 +547,13 @@ class Sidebar:
         refusal = await self._gate(campaign, asker_id)
         if refusal is not None:
             return Answer(refusal, in_game=False, refused=True, parts=(refusal,))
+        # The longer budget is for a question that may use the tools: never a table question.
+        budget = TOOL_BUDGET_S if self._time_tools and not table else TOTAL_BUDGET_S
         try:
-            async with asyncio.timeout(TOTAL_BUDGET_S):
+            async with asyncio.timeout(budget):
                 return await self._answer(campaign, question, scene, started, table, asker_id)
         except TimeoutError as exc:
-            log.warning("The sidebar took over %d seconds in all", TOTAL_BUDGET_S)
+            log.warning("The sidebar took over %d seconds in all", budget)
             raise AIError(TOO_SLOW) from exc
 
     async def _answer(
@@ -590,7 +615,7 @@ class Sidebar:
             campaign_name=campaign.name,
         )
         system = SYSTEM + RECALL_RULES if ctx.labels else SYSTEM
-        about = brief = None
+        about = brief = given = None
         if self._dates is not None:
             given = await self._safely(self._dates(campaign), None, "calendar")
             if given is not None:
@@ -607,6 +632,9 @@ class Sidebar:
                 ctx, prompt=f"{ctx.prompt}\n{about}", sources=(*ctx.sources, CALENDAR_SOURCE)
             )
             system += dates.CALENDAR_RULES
+        tooled = self._time_tools and not table and given is not None
+        if tooled:
+            system += time_tools.TOOL_RULES
         if brief is not None:  # (after the numbered rules, so it never shifts one)
             system += "\n\n" + brief
         # Asked for the whole text, and the rule is one DMbot has: no AI call at all. If it
@@ -629,7 +657,14 @@ class Sidebar:
                 used_ai=False,
             )
         first_started = self._clock()
-        reply = await self._call(ctx.prompt, system=system)
+        trace: tuple[ToolTrace, ...] = ()
+        if tooled and given is not None:
+            reply, trace = await self._call_tools(ctx.prompt, system, given)
+            if trace:  # (a tool's sources are the answer's, so they may be cited)
+                seen = {x for t in trace for x in _sources_of(t)}
+                ctx = replace(ctx, sources=(*ctx.sources, *sorted(seen - set(ctx.sources))))
+        else:
+            reply = await self._call(ctx.prompt, system=system)
         fields = parse(reply.text)
         if not fields.on_topic:
             return self._done(
@@ -684,13 +719,20 @@ class Sidebar:
             )
         # A source the entry or the house rule doesn't support is a failed check too, and the
         # careful tier is asked before the source is cut (#1017).
-        problems += self._uncited(fields, ctx, text)  # a label it was not given (#1370)
+        citation_problems = self._uncited(fields, ctx, text)  # a label it was not given (#1370)
+        problems += citation_problems
+        source_problems: list[str] = []
         quick_problems = list(problems)  # (what the same-model retry has always fixed)
         if self._careful() is not None:  # (without the careful tier, today's checks stand)
-            problems += self._unsupported_source(fields, text, ctx)
+            source_problems = self._unsupported_source(fields, text, ctx)
+            problems += source_problems
         # One more try, telling the model what to fix. On the careful tier when there is time
         # (the quick answer stands if the try is slow, fails or runs out of money); else, as
         # before, on the same model unless the table has waited long enough.
+        if tooled:
+            # The brevity retry is dropped (a tool round used its time); the citation and source
+            # checks stay, as they guard against an invented source.
+            problems = [p for p in problems if p in citation_problems or p in source_problems]
         if problems:
             retry = await self._second_try(
                 ctx.prompt,
@@ -699,7 +741,7 @@ class Sidebar:
                 started,
                 first_started,
                 same_model=bool(quick_problems),
-                system=system,
+                system=system.replace(time_tools.TOOL_RULES, ""),
             )
             if retry is not None:
                 again = parse(retry.text)
@@ -715,6 +757,23 @@ class Sidebar:
                         brevity.strip_padding(_NOTE_ANYWHERE.sub("", again.answer).strip()),
                         retry,
                     )
+        if tooled:
+            # Every number in the answer must come from a tool, the summary, the calendar lines or
+            # the question: one that doesn't is a sum the model made itself (calendars.md, section
+            # 8), so it gets one more try with the results in front of it, then no answer at all.
+            # Checked even when no tool was called (the usual way for a small model to go wrong).
+            known = (brief or "") + (about or "")
+            wrong = time_tools.unsupported_numbers(text, question, trace, known)
+            if wrong:
+                text, reply = await self._number_retry(
+                    ctx.prompt,
+                    system.replace(time_tools.TOOL_RULES, ""),
+                    question,
+                    trace,
+                    known,
+                    wrong,
+                    started,
+                )
         if ctx.recall is not None:
             if [p for p in self._uncited(fields, ctx) if p.startswith("CITED")]:
                 # Still citing what it was not given: the answer is not known to come from what
@@ -762,10 +821,12 @@ class Sidebar:
                 model=reply.model or self._ai.model,  # the one that answered, if it says
                 prompt_version=PROMPT_VERSION
                 + ("+recall" if ctx.labels else "")
-                + ("+homebrew" if ctx.homebrew else ""),
+                + ("+homebrew" if ctx.homebrew else "")
+                + ("+tools" if tooled else ""),
                 sources=ctx.sources,
                 parts=(text,),
                 looked_at=looked.of(ctx, index),
+                tools=tuple(t.call.name for t in trace),
             ),
             started,
         )
@@ -875,6 +936,58 @@ class Sidebar:
         except TimeoutError as exc:
             log.warning("The sidebar's AI call took over %d seconds", limit)
             raise AIError(TOO_SLOW) from exc
+
+    async def _call_tools(
+        self, prompt: str, system: str, given: tuple[Calendar, int | None]
+    ) -> tuple[Reply, tuple[ToolTrace, ...]]:
+        """The first call with the game-time tools offered (#5469). A question that needs none is
+        answered by this one request, as before; a client without tool use answers plainly."""
+        offered = getattr(self._ai, "complete_with_tools", None)
+        if offered is None:
+            return await self._call(prompt, system=system), ()
+        game = GameTime(View(*given))
+        try:
+            async with asyncio.timeout(TOOL_BUDGET_S - 3):  # (room left for one more try)
+                got = await offered(
+                    system,
+                    prompt,
+                    tools=time_tools.TOOLS,
+                    run=time_tools.runner_for(game),
+                    max_tokens=TOOL_MAX_TOKENS,
+                )
+        except TimeoutError as exc:
+            log.warning("The sidebar's tool answer took over %d seconds", TOOL_BUDGET_S - 3)
+            raise AIError(TOO_SLOW) from exc
+        reply = got.reply
+        return (reply if reply.model else replace(reply, model=self._ai.model)), got.trace
+
+    async def _number_retry(
+        self,
+        prompt: str,
+        system: str,
+        question: str,
+        trace: tuple[ToolTrace, ...],
+        brief: str,
+        wrong: list[str],
+        started: float,
+    ) -> tuple[str, Reply]:
+        """One more try for an answer with numbers no tool gave. Still wrong, or no time left:
+        no answer (NO_ANSWER), never an unchecked date or count."""
+        left = TOOL_BUDGET_S - (self._clock() - started)
+        if left < 1:
+            raise AIError(NO_ANSWER)
+        asked = (
+            f"{prompt}\nTOOL RESULTS (the only numbers you may use):\n"
+            f"{time_tools.results_text(trace)}\n"
+            f"Your answer used numbers no tool gave: {', '.join(wrong)}. Answer again, using only "
+            "the numbers and dates in the tool results."
+        )
+        reply = await self._call(asked, limit=min(CALL_TIMEOUT_S, left), system=system)
+        again = parse(reply.text)
+        text = brevity.strip_padding(_NOTE_ANYWHERE.sub("", again.answer).strip())
+        if not text or time_tools.unsupported_numbers(text, question, trace, brief):
+            raise AIError(NO_ANSWER)
+        return text, reply
 
     def _done(self, answer: Answer, started: float, *, used_ai: bool = True) -> Answer:
         seconds = self._clock() - started
