@@ -15,7 +15,8 @@ from __future__ import annotations
 from typing import Any
 
 from dmbot.memory.models import PLAYER_CHARACTER, name_key
-from dmbot.memory.name_words import card_guess, heard_line, heard_times, surest
+from dmbot.memory.name_reader import SINGLED_OUT
+from dmbot.memory.name_words import card_guess, heard_line, heard_times, singled_line, surest
 from dmbot.memory.places import LINE_CHARS, cut, find_in, trimmed
 
 SOMEONE = "Someone"  # a speaker whose name was not kept (as the place windows)
@@ -68,7 +69,11 @@ def attach(waiting: list[dict[str, Any]], found: dict[str, Any]) -> None:
             "times": times,
             "typed": min(typed, times),
             "also": also,
-            "heard": heard_line(times, typed, also, written=written),
+            # a thing the story only keeps coming back to has no name to ask about, so the card says
+            # so with Discord's own 🔖 line (#5175); the quote is the story's words, else the name
+            "heard": singled_line(str(raw.get("described") or name), times)
+            if str(raw["how"]) == SINGLED_OUT
+            else heard_line(times, typed, also, written=written),
             "guess": card["guess"],
             "line": _line(raw.get("line"), [name, *also]),
         }

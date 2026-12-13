@@ -358,3 +358,96 @@ class Pins(PinsBase):
             source="dm",
         )  # fmt: skip
         self.assertIsNone((await self.features())[0]["place_id"])
+
+
+class TheDMsOwnScaleAndPin(PinsBase):
+    """The DM's scale and a dragged pin (#5523, MapBot slice 5a): the DM's value replaces the AI's
+    in the same row, one Undo puts the old one back, and a later read never moves it back."""
+
+    async def test_a_scale_from_two_points_is_the_dms_and_undo_puts_the_read_one_back(self) -> None:
+        await self.record()
+        before = await self.map_row()
+        made = await self.maps.set_scale(
+            GUILD_A, self.one.id, self.map_id, (0.2, 0.5, 0.7, 0.5), 40.0, "miles"
+        )
+        row = await self.map_row()
+        self.assertEqual((row["scale_unit"], row["scale_from"]), ("miles", "dm"))
+        self.assertTrue(math.isclose(row["scale_value"], 40 / 500))  # (0.5 of 1000 px across)
+        assert made.batch is not None
+        await self.memory.undo(GUILD_A, self.one.id, made.batch, source="dm")
+        back = await self.map_row()
+        self.assertEqual(
+            (back["scale_value"], back["scale_unit"], back["scale_from"]),
+            (before["scale_value"], before["scale_unit"], before["scale_from"]),
+        )
+
+    async def test_a_read_after_the_dms_scale_never_changes_it(self) -> None:
+        await self.maps.set_scale(
+            GUILD_A, self.one.id, self.map_id, (0.0, 0.0, 1.0, 0.0), 3.0, "feet"
+        )
+        got = await self.record()
+        self.assertFalse(got.scale)  # (the read has a scale of its own and is not let in)
+        row = await self.map_row()
+        self.assertEqual((row["scale_unit"], row["scale_from"]), ("feet", "dm"))
+        self.assertTrue(math.isclose(row["scale_value"], 3 / 1000))
+
+    async def test_a_scale_is_refused_for_the_same_point_a_bad_distance_and_no_picture_size(
+        self,
+    ) -> None:
+        from dmbot.maps import store as map_store
+
+        for ends, distance, unit, why in (
+            ((0.5, 0.5, 0.5, 0.5), 10.0, "miles", map_store.SAME_POINT),
+            ((0.1, 0.1, 0.9, 0.9), 0.0, "miles", map_store.BAD_DISTANCE),
+            ((0.1, 0.1, 0.9, 0.9), -4.0, "feet", map_store.BAD_DISTANCE),
+            ((0.1, 0.1, 0.9, 0.9), 5.0, "furlongs", map_store.BAD_DISTANCE),
+            ((0.1, 0.1, 9.0, 0.9), 5.0, "feet", map_store.BAD),
+        ):
+            with self.assertRaises(map_store.MapError, msg=(ends, distance, unit)) as caught:
+                await self.maps.set_scale(GUILD_A, self.one.id, self.map_id, ends, distance, unit)
+            self.assertEqual(str(caught.exception), why)
+        async with self.db.guild(GUILD_A) as conn:
+            await conn.execute(
+                "UPDATE campaign_maps SET width = NULL WHERE id = %s", (self.map_id,)
+            )
+        with self.assertRaises(map_store.MapError) as no_size:
+            await self.maps.set_scale(
+                GUILD_A, self.one.id, self.map_id, (0.1, 0.1, 0.9, 0.9), 5.0, "feet"
+            )
+        self.assertEqual(str(no_size.exception), map_store.NO_SIZE)
+        self.assertEqual((await self.map_row())["scale_from"], None)  # (nothing was written)
+
+    async def test_a_dragged_pin_is_the_dms_and_a_read_never_moves_it_back(self) -> None:
+        await self.record()
+        pin = next(f for f in await self.features() if f["place_id"] == self.targos)
+        moved = await self.maps.move_pin(GUILD_A, self.one.id, self.map_id, pin["id"], 0.7, 0.1)
+        after = next(f for f in await self.features() if f["id"] == pin["id"])
+        self.assertEqual(
+            (after["points"], after["source"], after["status"]), ([0.7, 0.1], "dm", "confirmed")
+        )
+        await self.record()  # (read again: the place has its pin, so the read leaves it alone)
+        again = [f for f in await self.features() if f["place_id"] == self.targos]
+        self.assertEqual([(f["id"], f["points"]) for f in again], [(pin["id"], [0.7, 0.1])])
+        assert moved.batch is not None
+        await self.memory.undo(GUILD_A, self.one.id, moved.batch, source="dm")
+        undone = next(f for f in await self.features() if f["id"] == pin["id"])
+        self.assertEqual(
+            (undone["points"], undone["source"], undone["status"]), ([0.2, 0.5], "read", "read")
+        )
+
+    async def test_a_pin_is_refused_when_it_is_not_on_this_map_or_is_off_the_picture(self) -> None:
+        from dmbot.maps import store as map_store
+
+        await self.record()
+        pin = next(f for f in await self.features() if f["place_id"] == self.targos)
+        other = await self.add(await self.picture(self.one.id, 2), dm=True, width=1000, height=800)
+        for map_id, pin_id, x, y, why in (
+            (other, pin["id"], 0.5, 0.5, map_store.NO_PIN),  # (a pin of another map)
+            (self.map_id, "0" * 32, 0.5, 0.5, map_store.NO_PIN),
+            (self.map_id, pin["id"], 1.5, 0.5, map_store.BAD),
+        ):
+            with self.assertRaises(map_store.MapError, msg=(pin_id, x, y)) as caught:
+                await self.maps.move_pin(GUILD_A, self.one.id, map_id, pin_id, x, y)
+            self.assertEqual(str(caught.exception), why)
+        same = next(f for f in await self.features() if f["id"] == pin["id"])
+        self.assertEqual(same["points"], [0.2, 0.5])  # (nothing moved)

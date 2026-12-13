@@ -3209,6 +3209,45 @@ def create_app(
             status, detail = relationship_refusals.get(err.code, (404, "not_found"))
             raise HTTPException(status_code=status, detail=detail) from None
 
+    @app.post("/me/campaigns/{ref}/maps/{map_id}/scale", status_code=202)
+    async def me_campaign_map_scale(
+        ref: str, map_id: str, request: Request, signed: Signed
+    ) -> dict[str, str]:
+        """The DM's scale `{ends: [x1, y1, x2, y2], distance, unit}` from two clicked points on the
+        picture (#5523); 404 while DMBOT_WEB_MAP_WORKBENCH is off; polled at
+        `.../web/answers/{answer}`."""
+        if not settings.map_workbench_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        session, _token = signed
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        try:
+            return {"answer": await map_pages.queue_scale(db, session, ref, map_id, body)}
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
+    @app.post("/me/campaigns/{ref}/maps/{map_id}/pin", status_code=202)
+    async def me_campaign_map_pin(
+        ref: str, map_id: str, request: Request, signed: Signed
+    ) -> dict[str, str]:
+        """The DM drags one pin `{pin, at: [x, y]}` (#5523); 404 while DMBOT_WEB_MAP_WORKBENCH
+        is off."""
+        if not settings.map_workbench_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        session, _token = signed
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        try:
+            return {"answer": await map_pages.queue_pin(db, session, ref, map_id, body)}
+        except RecapError as err:
+            status, detail = relationship_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
     @app.post("/me/campaigns/{ref}/maps/{batch}/undo", status_code=202)
     async def me_campaign_map_undo(ref: str, batch: str, signed: Signed) -> dict[str, str]:
         """↩ Undo of a Maps press by the change number its answer carried."""

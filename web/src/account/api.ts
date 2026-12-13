@@ -2700,6 +2700,12 @@ export type WorldNotesChange =
   | { action: "not"; id: string }
   | { action: "bias"; id: string; step: WorldFeelingNote["step"] }
   | { action: "undo"; batch: number };
+/** The DM's scale: two points on the picture, each 0 to 1 across and down, and how far apart they are. */
+export interface MapScaleChange {
+  ends: [number, number, number, number];
+  distance: number;
+  unit: "feet" | "miles";
+}
 /** What a press gave back: how many a Keep kept, and the change it made (for Undo; none when nothing changed). */
 export interface WorldNotesResult {
   kept: number | null;
@@ -3538,6 +3544,11 @@ export type ApiErrorKind =
   | "name-unnamed" // ... or whose end is a person the story never named (#3426)
   | "still-waiting" // a queued name change the bot hasn't answered yet (#2294)
   | "clock-mark" // 📌 Mark today refused; core's sentence says why (#5420)
+  | "map-same-point" // the scale's two points are one place (#5523)
+  | "map-no-size" // DMbot doesn't know the picture's size yet (#5523)
+  | "map-bad-distance" // a scale distance that isn't more than zero (#5523)
+  | "map-no-pin" // a pin that isn't on this map any more (#5523)
+  | "map-not-yet" // the map hasn't had the DM's yes yet (#5523)
   | "visit-when" // 📅 Change when refused by the store's rules; its sentence says why (#5408)
   | "companion" // a keep of a companion the companion rule refuses; the store's sentence says why (#5348)
   | "gone" // a waiting connection that is not waiting any more (#2635)
@@ -4133,7 +4144,8 @@ export interface AccountApi {
   /** A route's stated length (#4392): the DM sets it, keeps DMbot's read, or undoes a change. `batch` is null for "Nothing changed". */
   changeRouteLength?(ref: string, change: RouteLengthChange): Promise<{ batch: number | null }>;
   /** 📅 Change when on a kept visit (#5408): queued for the bot and waited for. A refusal is an ApiError of kind "visit-when" whose `note` is the store's own sentence. */
-  changeVisitWhen?(ref: string, change: VisitWhenChange): Promise<void>;
+  // Resolves with the change the bot made (one batch, with the mover's visits put in order again), for the page's ↩ Undo (#5515); null when nothing changed.
+  changeVisitWhen?(ref: string, change: VisitWhenChange): Promise<{ batch: number | null }>;
   /** The DM's marks of the day, worded by core (#5420): none for anyone else or with no clock. */
   clockMarks?(ref: string): Promise<ClockMark[]>;
   /** The 📅 Calendar card (#5464): the campaign's calendar as plain lines worded by core, for a game master or a player. */
@@ -4245,6 +4257,8 @@ export interface AccountApi {
   changeMaps?(ref: string, change: MapsChange): Promise<MapsResult>;
   /** A map's pins, scale, grid and north (#4672): DM only. Read only; nothing here is shown to the table. */
   mapFeatures?(ref: string, map: string): Promise<MapFeatures>;
+  /** The DM's own scale from two points clicked on the picture (as fractions 0 to 1) and the distance between them (#5523): queued for the bot and waited for; gives back the change for Undo (`changeMaps` undo). Refusals are ApiErrors of kind "map-same-point", "map-no-size", "map-bad-distance", "map-not-yet", "gone" or "not-allowed". */
+  setMapScale?(ref: string, map: string, scale: MapScaleChange): Promise<MapsResult>;
   /** A picture sent to be a map, with progress reported as it goes; gives back the new map and the batch for Undo. */
   addMap?(ref: string, upload: MapUpload, onLook?: (look: MapUploadLook) => void): Promise<{ mapId: string; batch: number | null }>;
   /** The campaigns with a transcript in the person's servers, for anyone in them (#1501). Missing
@@ -4533,6 +4547,11 @@ export const fixErrorKinds: Record<string, ApiErrorKind> = {
 
 export const errorKinds: Record<string, ApiErrorKind> = {
   companion: "companion", // a refused companion keep (#5348)
+  map_same_point: "map-same-point", // (#5523)
+  map_no_size: "map-no-size",
+  map_bad_distance: "map-bad-distance",
+  map_no_pin: "map-no-pin",
+  map_not_yet: "map-not-yet",
   visit_when: "visit-when", // a refused 📅 Change when (#5408)
   clock_mark: "clock-mark", // a refused 📌 Mark today (#5420)
   plan: "plan-needed",
@@ -4735,7 +4754,7 @@ export interface ApiHelpers {
 /** The calls of each area, by name: what `httpApi` stands in for until the area's file is loaded. */
 export const ACCOUNT_METHODS = ["emailSignInRequest", "emailSignInUse", "offerHandover", "deleteCampaign", "restoreStage", "restorePart", "restoreGo", "restoreStatus", "restoreCancel", "campaignBackup", "takeBackHandover", "handoverLook", "handoverAccept", "handoverDecline", "removeDiscordAccount", "getMoveCode", "myEmail", "changeEmail", "confirmEmail", "cancelEmailChange", "sendSupport", "mySupport", "supportThread", "signOutEverywhere", "startTryIt", "checkoutUrl", "billingPortalUrl", "renewPlan", "extraHoursUrl", "downloadExport", "characters", "linkServer", "acceptOffer", "declineOffer", "withdrawOffer", "stopRecording", "myLines", "deleteMyLines", "myLinesStatus", "requestDelete", "confirmDelete"] as const satisfies readonly (keyof AccountApi)[];
 export const RECAPS_METHODS = ["recapAudioUrl", "recaps", "pastSessions", "sessionReport", "makeSessionReport", "answerReport", "setBeatPresent", "makeRecap", "addRecap", "recapList", "recap", "saveRecap", "approveRecap", "approveUnchecked", "recapAudioLinks", "recapChoices", "setRecapChoice", "askRecapAudioAgain", "plotCheck", "answerPlotIssue", "plotChatSend", "plotChat", "decidePlotProposal", "recapAudioRemake", "sendFix", "fixResult", "sendVoice", "voiceResult", "rewriteWith", "importPreview", "importMembers", "importConsent", "importCheck", "importStart", "importProgress", "importClock", "shareRecap", "publicRecap", "decideRecap"] as const satisfies readonly (keyof AccountApi)[];
-export const NAMES_METHODS = ["saidSend", "saidRead", "saidUse", "saidUndo", "placeWorld", "placeWorldTable", "namesFixed", "undoNameFix", "moreNames", "campaignNames", "suggestSaidAs", "hearSaidAs", "respellFromVoice", "saveSaidAs", "nameChecks", "answerNameCheck", "nameAnswerResult", "npcPage", "saveNpcNote", "myNpcNotes", "deleteMyNpcNotes", "allNames", "nameMatches", "answerMatch", "metList", "answerMet", "privateScenes", "notPrivateScene", "smartNames", "changeName", "nameThem", "toldPanel", "placeSpellings", "answerPlaceSpelling", "webGraph", "webSize", "webVersion", "webOverview", "webFind", "webNodeSummary", "nodeTraits", "roadCondition", "keepRoadCondition", "showRoadCondition", "undoRouteLength", "webViewers", "confirmKinds", "confirmUndo", "confirmAnswer", "webWaiting", "answerWaiting", "myQuestions", "questionsTotal", "campaignNameChecks", "webReadings", "answerReading", "webPeek", "webReveal", "changeWebLink", "worldNotes", "changeWorldNotes", "storyThreads", "changeStoryThreads", "threadCard", "changeThreadParts", "characterLanguages", "changeCharacterLanguages", "maps", "changeMaps", "addMap", "mapFeatures", "nameSources", "uploadNotice", "undoUpload", "traitOffers", "answerTrait", "handOverQuestions", "answerHandOver", "graphCleanup", "cleanupPlaces", "clarifyName", "setPcIcon", "campaignKindOffers", "liftKindOffer", "secretQuestions", "answerSecret", "joinQuestions", "answerJoin", "partyRecord", "partyLeave", "partyBack", "partyUndo", "catchUpChoices", "catchUp", "threadProgress", "changeThreadProgress", "threadClues", "changeThreadClues", "partyCharacters", "knowLine", "ruleLookup", "threadGuesses", "ruleUpdatePick", "ruleUpdateUndo", "ruleUpdateUndoLast", "lookAlikes", "mergeLookAlikes", "lookAlikesApart", "undoLookAlikes", "heardQuestions", "heardPick", "heardKeep", "heardType", "packUpdateUndoLast", "packUpdatePick", "packUpdateUndo", "joinChoices", "askJoinChoices", "joinChoose", "plotThreads", "changePlotThreadState", "addPlotThreadInvolved", "addPlotThread", "setPlotThreadDue", "addPlotThreadParty", "linkPlotThreadEvent", "plotThreadLedTo", "leaveQuestions", "answerLeave", "revealQuestions", "answerReveal", "changeRouteLength", "changeVisitWhen", "clockMarks", "calendarCard", "setClockMark", "clearClockMark", "deedQuestions", "answerDeed", "continuityHits", "askContinuity", "answerContinuity"] as const satisfies readonly (keyof AccountApi)[];
+export const NAMES_METHODS = ["saidSend", "saidRead", "saidUse", "saidUndo", "placeWorld", "placeWorldTable", "namesFixed", "undoNameFix", "moreNames", "campaignNames", "suggestSaidAs", "hearSaidAs", "respellFromVoice", "saveSaidAs", "nameChecks", "answerNameCheck", "nameAnswerResult", "npcPage", "saveNpcNote", "myNpcNotes", "deleteMyNpcNotes", "allNames", "nameMatches", "answerMatch", "metList", "answerMet", "privateScenes", "notPrivateScene", "smartNames", "changeName", "nameThem", "toldPanel", "placeSpellings", "answerPlaceSpelling", "webGraph", "webSize", "webVersion", "webOverview", "webFind", "webNodeSummary", "nodeTraits", "roadCondition", "keepRoadCondition", "showRoadCondition", "undoRouteLength", "webViewers", "confirmKinds", "confirmUndo", "confirmAnswer", "webWaiting", "answerWaiting", "myQuestions", "questionsTotal", "campaignNameChecks", "webReadings", "answerReading", "webPeek", "webReveal", "changeWebLink", "worldNotes", "changeWorldNotes", "storyThreads", "changeStoryThreads", "threadCard", "changeThreadParts", "characterLanguages", "changeCharacterLanguages", "maps", "changeMaps", "addMap", "mapFeatures", "setMapScale", "nameSources", "uploadNotice", "undoUpload", "traitOffers", "answerTrait", "handOverQuestions", "answerHandOver", "graphCleanup", "cleanupPlaces", "clarifyName", "setPcIcon", "campaignKindOffers", "liftKindOffer", "secretQuestions", "answerSecret", "joinQuestions", "answerJoin", "partyRecord", "partyLeave", "partyBack", "partyUndo", "catchUpChoices", "catchUp", "threadProgress", "changeThreadProgress", "threadClues", "changeThreadClues", "partyCharacters", "knowLine", "ruleLookup", "threadGuesses", "ruleUpdatePick", "ruleUpdateUndo", "ruleUpdateUndoLast", "lookAlikes", "mergeLookAlikes", "lookAlikesApart", "undoLookAlikes", "heardQuestions", "heardPick", "heardKeep", "heardType", "packUpdateUndoLast", "packUpdatePick", "packUpdateUndo", "joinChoices", "askJoinChoices", "joinChoose", "plotThreads", "changePlotThreadState", "addPlotThreadInvolved", "addPlotThread", "setPlotThreadDue", "addPlotThreadParty", "linkPlotThreadEvent", "plotThreadLedTo", "leaveQuestions", "answerLeave", "revealQuestions", "answerReveal", "changeRouteLength", "changeVisitWhen", "clockMarks", "calendarCard", "setClockMark", "clearClockMark", "deedQuestions", "answerDeed", "continuityHits", "askContinuity", "answerContinuity"] as const satisfies readonly (keyof AccountApi)[];
 export const CAMPAIGN_METHODS = ["transcriptCampaigns", "transcriptSessions", "transcript", "transcriptFile", "transcriptScript", "scriptOffer", "makeScript", "transcriptStretch", "transcriptPutBack", "transcriptLeaveOut", "sessionNotesList", "sessionNotes", "pictures", "pictureAction", "pictureActionLook", "setCampaignSetting", "campaignOptionalRules", "campaignGameMasters", "campaignSheets", "chooseSheet", "sheetAnswer", "fixTranscriptLine", "fixAnswer", "campaignGameMasterCandidates", "channelScope", "channelScopeCandidates", "campaignSettingAnswer", "calendar", "calendarPreview", "saveCalendar", "calendarAnswer", "timeline", "sharedRules", "houseRuleCampaigns", "houseRules", "ruleSharing", "chooseRuleSharing", "ruleSharingAnswer", "houseRulesFile", "improvement", "setImprovement", "homebrewCampaigns", "homebrew", "homebrewFile", "campaignPage", "visitCampaign", "loreAdd", "loreRead", "waitCounts", "lorePdf", "lorePdfSend", "lorePdfCount", "lorePdfGo", "lorePdfDrop", "aiFeed", "recapStyle", "changeRecapStyle", "recapStyleAction", "campaignSpeakers", "removeSpeaker", "speakerRemoval", "saveRecapMusts", "recapMustsDefaults", "houseFile", "houseFileAdd", "ruleDecisions", "houseRuleEditable", "changeHouseRule", "houseRuleChangeAnswer", "ruleUpdate", "ruleTaken", "packUpdates"] as const satisfies readonly (keyof AccountApi)[];
 
 /** A stand-in for each call of an area: the first use loads the area's file (once), and every call goes to it. */

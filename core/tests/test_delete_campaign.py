@@ -70,9 +70,7 @@ class Retire(unittest.IsolatedAsyncioTestCase):
     async def test_a_campaign_deleted_by_hand_is_not_blamed_on_nobody_playing_it(self) -> None:
         chat = rcs.channel(rcs.CHAT)
         guild = rcs.guild_with({rcs.CHAT: chat})
-        only_chat = rcs.campaign(
-            dm_screen_channel_id=None, gametime_channel_id=None, transcript_channel_id=None
-        )
+        only_chat = rcs.campaign(dm_screen_channel_id=None, transcript_channel_id=None)
         await rc.retire_channels(guild, only_chat, rcs.ME, rcs.NOW, by_hand=True)
         await rc.retire_channels(guild, only_chat, rcs.ME, rcs.NOW)
         by_hand, by_time = (c.args[0] for c in chat.send.await_args_list)

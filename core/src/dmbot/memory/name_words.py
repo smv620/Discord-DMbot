@@ -21,6 +21,20 @@ def _times(n: int) -> str:
     return "once" if n == 1 else f"{n} times"
 
 
+def singled_line(said: str, times: int, *, mark: Callable[[str], str] = str) -> str:
+    """The card's line for a thing or a place the story singles out with no name (#5173, as
+    ruled; 🔖, since 📌 means "pinned as 100% truth"): "🔖 Not a name, but the story keeps coming
+    back to it: “gemstone mine” (heard 4 times)." The quote is the story's own words as heard
+    (`Entity.described`); counts only otherwise. `mark` dresses the quote (Discord escapes its
+    markdown; the website's plain text keeps it as it is), as for `heard_line`."""
+    words = " ".join(said.split())
+    times = max(times, 1)
+    return (
+        f"🔖 Not a name, but the story keeps coming back to it: \u201c{mark(words)}\u201d "
+        f"(heard {_times(times)})."
+    )
+
+
 def heard_line(
     times: int,
     typed: int,
