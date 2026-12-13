@@ -81,16 +81,18 @@ class Problem(enum.Enum):
         "wrong). Check that Postgres is running and that DATABASE_URL in .env is right."
     )
     MEMORY_LOW = (
-        "The server is almost out of memory. DMbot may restart on its own. "
-        "Details: issue #5461 on GitHub."
+        "The server is almost out of memory, so DMbot may restart and drop out of voice for about "
+        "a minute. If a game is running, tell the DM; then ask whoever looks after the server to "
+        "check it. Details: issue #5461 on GitHub."
     )
     SERVICE_RESTARTED = (
-        "A part of DMbot stopped and was restarted by the server (it may have run out of memory). "
-        "Details: issue #5461 on GitHub."
+        "A part of DMbot stopped and the server started it again. It should be working now. If it "
+        "keeps happening, the server may be short of memory: see issue #5461 on GitHub."
     )
     HOST_DISK_FULL = (
-        "A disk on the server outside DMbot's own data is almost full. Free some space before "
-        "the server stops. Details: issue #4075 on GitHub."
+        "A disk on the server, not the one DMbot keeps its data on, is almost full. Free some "
+        "space on it (old logs and unused Docker images are the usual cause) before the server "
+        "stops working. Details: issue #4075 on GitHub."
     )
 
 
