@@ -163,7 +163,7 @@ class TheCalls(unittest.IsolatedAsyncioTestCase):
         ((_, sound_body),) = self.fake.paths("sound-generation")
         assert music_body is not None and sound_body is not None
         self.assertNotIn("force_instrumental", music_body)
-        self.assertEqual(sound_body["model_id"], "eleven_text_to_sound_v2")
+        self.assertEqual(sound_body["model_id"], "eleven_text_to_sound_v3")
         self.assertIs(sound_body["loop"], True)
 
     async def test_music_ambience_and_the_dictionary_have_their_shapes_and_prices(self) -> None:

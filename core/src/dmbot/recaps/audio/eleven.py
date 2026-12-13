@@ -45,7 +45,8 @@ SPEECH_FORMAT = f"pcm_{SPEECH_RATE}"
 # does not, so those fields are left out for it. Pronunciation dictionaries (alias rules) work
 # with every model, v3 included.
 CONTEXT_MODELS = frozenset({"eleven_multilingual_v2", "eleven_turbo_v2_5", "eleven_flash_v2_5"})
-SOUND_MODEL = "eleven_text_to_sound_v2"  # the one that can make a seamless loop
+# v2 is removed on 2027-03-01; v3 is its replacement (loop to be confirmed by listening, #3310)
+SOUND_MODEL = "eleven_text_to_sound_v3"
 MUSIC_FORMAT = "mp3_44100_128"
 VOICE_SETTINGS_VERSION = 1  # bump with the numbers below: stored recaps say which they used
 VOICE_SETTINGS = {
