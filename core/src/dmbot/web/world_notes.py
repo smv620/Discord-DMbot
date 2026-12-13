@@ -44,6 +44,12 @@ def _line(kind: str, r: dict[str, Any]) -> dict[str, Any]:
     out["words"] = str(r.get("words") or "")  # the DM's own words, when the value is "other"
     # a culture line's named culture (#5062): its name, when the row holds one instead of a lineage
     out["culture"] = str(r["culture"]) if r.get("culture") else None
+    # the map this line was read from, and that map's latest read as a change number (#4698): null
+    # for a line that did not come from a map, so the page offers its one Undo only where a read
+    # can still be taken back
+    out["mapId"] = str(r["mapId"]) if r.get("mapId") else None
+    out["mapTitle"] = str(r["mapTitle"]) if r.get("mapTitle") else None
+    out["layersBatch"] = str(r["layersBatch"]) if r.get("layersBatch") else None
     out["how"] = str(r["how"]) if r.get("how") else None
     out["rulerId"] = str(r["rulerId"]) if r.get("rulerId") else None
     out["ruler"] = str(r["ruler"]) if r.get("ruler") else None
