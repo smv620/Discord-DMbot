@@ -361,6 +361,25 @@ class TheEvents(unittest.TestCase):
         empty = self.make().when({"kind": "event", "text": "the", "coming": "none"})
         self.assertEqual(empty["reason"], gt.NOTHING)
 
+    def test_more_than_three_matches_says_so(self) -> None:
+        many = tuple(
+            gt.Event(f"Mara was in Town{i}", "visit", i, "a fact you confirmed")
+            for i in range(1, 6)
+        )
+        game = gt.GameTime(gt.View(HARPTOS, 0, events=many))
+        got = game.when({"kind": "event", "text": "Mara was in", "coming": "none"})
+        self.assertEqual(len(got["matches"]), 3)
+        self.assertTrue(got["more"])
+        asked = game.between(
+            {"kind": "event", "text": "Mara was in", "coming": "none"},
+            {"kind": "today", "text": "", "coming": "none"},
+        )
+        self.assertTrue(asked["more"])
+
+    def test_a_deadline_with_no_name_fits_every_limit(self) -> None:
+        got = self.make().when({"kind": "event", "text": "the deadline", "coming": "none"})
+        self.assertEqual([m["label"] for m in got["matches"]], ["Garret deadline"])
+
     def test_no_events_given_is_what_slice_1_did(self) -> None:
         got = tool().when({"kind": "event", "text": "Garret deadline", "coming": "none"})
         self.assertEqual(got["reason"], gt.NOTHING)

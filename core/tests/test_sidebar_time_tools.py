@@ -239,6 +239,28 @@ class TheEngine(unittest.TestCase):
         ai = ToolAI([call], [reply("Not known: that deadline.", "your calendar", "confident")])
         self.assertIn("Not known", ask(ai, events=broken, q="when is the Garret deadline?").text)
 
+    def test_a_table_question_never_reads_the_events(self) -> None:
+        asked: list[int] = []
+
+        async def events(c: Campaign) -> list[Event]:
+            asked.append(1)
+            return []
+
+        ai = ToolAI([], [])
+        ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
+        ask(ai, table=True, events=events, q="what's the date?")
+        ai = ToolAI([], [])
+        ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]
+        ask(ai, on=False, events=events, q="what's the date?")
+        self.assertEqual(asked, [])
+
+    def test_one_malformed_match_loses_only_its_own_source(self) -> None:
+        from dmbot.sidebar.answer import _sources_of
+
+        text = '{"matches": [7, {"source": "a fact you confirmed"}, {"label": "x"}]}'
+        self.assertEqual(_sources_of(trace_of("when", text)), ["a fact you confirmed"])
+        self.assertEqual(_sources_of(trace_of("when", "[1]")), [])
+
     def test_the_setting_off_never_offers_tools(self) -> None:
         ai = ToolAI([], [])
         ai.plain = [reply("Hammer 1st.", "your calendar", "confident")]

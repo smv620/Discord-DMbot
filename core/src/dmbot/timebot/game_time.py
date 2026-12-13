@@ -331,13 +331,14 @@ class GameTime:
             label = set(re.findall(r"[a-z0-9']+", event.label.lower()))
             if all(w in label for w in named):
                 out.append(event)
-        return out[:MAX_MATCHES]
+        return out
 
     def _when_event(self, what: Mapping[str, Any], plus_days: int) -> dict[str, Any]:
         text = what.get("text")
-        found = self._events(text) if isinstance(text, str) else []
-        if not found:
+        every = self._events(text) if isinstance(text, str) else []
+        if not every:
             return _miss(NOTHING)
+        found = every[:MAX_MATCHES]  # (the model sees three at most, and is told when more fit)
         matches: list[dict[str, Any]] = []
         for event in found:
             entry: dict[str, Any] = {"label": event.label, "about": event.about}
@@ -356,7 +357,10 @@ class GameTime:
             matches.append(entry)
         if not matches:
             return _miss(NOT_KNOWN)
-        return {"found": True, "matches": matches}
+        out: dict[str, Any] = {"found": True, "matches": matches}
+        if len(every) > MAX_MATCHES:
+            out["more"] = True
+        return out
 
     def _which_one(self, a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any] | None:
         """Two or more events fit one side: tell the model so it asks which, with a ref for each
@@ -367,11 +371,13 @@ class GameTime:
             text = what.get("text")
             dated = [e for e in self._events(text) if e.day is not None] if text else []
             if len(dated) > 1:
+                shown = self._when_event(what, 0)
                 return {
                     "known": False,
                     "sure": "not_known",
                     "reason": "which_one",
-                    "matches": self._when_event(what, 0).get("matches", []),
+                    "matches": shown.get("matches", []),
+                    "more": len(dated) > MAX_MATCHES,
                 }
         return None
 

@@ -226,13 +226,20 @@ def _sources_of(item: ToolTrace) -> list[str]:
     lineage."""
     try:
         data = json.loads(item.result.text)
-        found: list[Any] = [data.get("source")]
-        found += [m.get("source") for m in data.get("matches", [])]
-    except (ValueError, AttributeError, TypeError):
+    except ValueError:
         return []
+    if not isinstance(data, dict):
+        return []
+    found: list[Any] = [data.get("source")]
+    matches = data.get("matches")
+    if isinstance(matches, list):  # (one malformed match loses only its own source)
+        found += [m.get("source") for m in matches if isinstance(m, dict)]
     out: list[str] = []
     for one in found:
-        out += [one] if isinstance(one, str) else [x for x in one or [] if isinstance(x, str)]
+        if isinstance(one, str):
+            out.append(one)
+        elif isinstance(one, list):
+            out += [x for x in one if isinstance(x, str)]
     return out
 
 
@@ -957,12 +964,12 @@ class Sidebar:
         offered = getattr(self._ai, "complete_with_tools", None)
         if offered is None:
             return await self._call(prompt, system=system), ()
-        found: Sequence[Event] = ()
-        if self._events is not None:  # (optional: a failure is no events, never no answer)
-            found = await self._safely(self._events(campaign), (), "events")
-        game = GameTime(View(*given, events=found))
         try:
             async with asyncio.timeout(TOOL_BUDGET_S - 3):  # (room left for one more try)
+                found: Sequence[Event] = ()
+                if self._events is not None:  # (optional: a failure is no events, never no answer)
+                    found = await self._safely(self._events(campaign), (), "events")
+                game = GameTime(View(*given, events=found))
                 got = await offered(
                     system,
                     prompt,

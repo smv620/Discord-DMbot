@@ -4684,8 +4684,11 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                         )
                     )
             if self.memory is not None:
-                async with asyncio.timeout(1.0):  # (optional context: never eat the answer)
-                    limits = await self.memory.dated_time_limits(campaign.guild_id, campaign.id)
+                try:
+                    async with asyncio.timeout(1.0):  # (optional: the rest above is kept)
+                        limits = await self.memory.dated_time_limits(campaign.guild_id, campaign.id)
+                except TimeoutError:
+                    limits = []
                 found += [
                     Event(f"{name} time limit", "limit", day_of(due), "a time limit you set")
                     for name, due in limits
