@@ -132,3 +132,20 @@ async def action(
     if error:
         out["error"] = error
     return out
+
+
+async def can_edit(db: Database, session: Session, ref: str) -> dict[str, Any]:
+    """`{"canEdit": true}` for a DM of the campaign; `not_allowed` for anyone else. The page asks
+    before it draws any editor, so a player never sees buttons that would be refused. The same
+    DM check `action` makes when its door answers nothing."""
+    guild_id, campaign_id = _parse(ref)
+    _guild_of(session, guild_id)
+    async with db.user(session.user_id, session=session.id_hash) as conn:
+        await _scoped(conn, guild_id)
+        cur = await conn.execute(
+            "SELECT 1 FROM campaign_dms WHERE guild_id = %s AND campaign_id = %s AND user_id = %s",
+            (guild_id, campaign_id, session.user_id),
+        )
+        if await cur.fetchone() is None:
+            raise RecapError("not_allowed")
+    return {"canEdit": True}

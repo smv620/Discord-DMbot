@@ -1708,6 +1708,19 @@ def create_app(
         "too_soon": (429, "too_soon"),
     }
 
+    @app.get("/me/campaigns/{ref}/house-rules/actions")
+    async def me_house_rule_can_edit(ref: str, signed: Signed) -> dict[str, Any]:
+        """Whether this person may change the campaign's house rules here: `{"canEdit": true}` for
+        a DM, 403 for anyone else, so the page draws no editor for a player (#3775)."""
+        session, _token = signed
+        if not settings.house_rule_edit_on:
+            raise HTTPException(status_code=404, detail="not_found")
+        try:
+            return await house_rule_edit.can_edit(db, session, ref)
+        except RecapError as err:
+            status, detail = house_rule_edit_refusals.get(err.code, (404, "not_found"))
+            raise HTTPException(status_code=status, detail=detail) from None
+
     @app.post("/me/campaigns/{ref}/house-rules/actions", status_code=202)
     async def me_house_rule_change(ref: str, signed: Signed, request: Request) -> dict[str, Any]:
         """Queue one change to the campaign's own house rules for the bot (#3775): `{"action":
