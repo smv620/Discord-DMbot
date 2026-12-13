@@ -121,3 +121,58 @@ async def queue_undo(db: Database, session: Session, ref: str, batch: str) -> st
     if not _BATCH.fullmatch(batch):
         raise RecapError("not_found")
     return await _queue(db, session, ref, "maps-undo", batch)
+
+
+# A fraction of the picture, 0 to 1 with at most 4 decimals; a distance of up to 6 digits and 2
+# decimals. The same shapes the queue door checks (0688).
+_FRACTION = re.compile(r"(0|1|0\.[0-9]{1,4}|1\.0{1,4})")
+_DISTANCE = re.compile(r"[0-9]{1,6}(\.[0-9]{1,2})?")
+
+
+def _fraction(value: object) -> str:
+    """A number from 0 to 1 as the door's text (at most 4 decimals); anything else is refused."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= value <= 1.0:
+        raise RecapError("bad_action")
+    text = f"{round(float(value), 4):.4f}".rstrip("0").rstrip(".") or "0"
+    if not _FRACTION.fullmatch(text):
+        raise RecapError("bad_action")
+    return text
+
+
+async def queue_scale(db: Database, session: Session, ref: str, map_id: str, body: object) -> str:
+    """The DM's scale from two clicked points and the distance between them (#5523): `{ends: [x1,
+    y1, x2, y2], distance, unit}`, the points as fractions of the picture (only a DM; the bot
+    checks and works out the pixel scale from the picture's own size)."""
+    if not isinstance(body, dict):
+        raise RecapError("bad_action")
+    ends, distance, unit = body.get("ends"), body.get("distance"), body.get("unit")
+    if not isinstance(ends, list) or len(ends) != 4 or unit not in ("feet", "miles"):
+        raise RecapError("bad_action")
+    if isinstance(distance, bool) or not isinstance(distance, (int, float)):
+        raise RecapError("bad_action")
+    typed = f"{round(float(distance), 2):.2f}".rstrip("0").rstrip(".")
+    if not _DISTANCE.fullmatch(typed) or float(typed) <= 0:
+        raise RecapError("bad_action")
+    points = " ".join(_fraction(e) for e in ends)
+    return await _queue(
+        db, session, ref, "maps-scale", f"{_map_id(map_id)} {points} {typed} {unit}"
+    )
+
+
+async def queue_pin(db: Database, session: Session, ref: str, map_id: str, body: object) -> str:
+    """The DM drags one pin to a new place (#5523): `{pin, at: [x, y]}`, the point as fractions of
+    the picture (only a DM; the bot checks the pin is on this map)."""
+    if not isinstance(body, dict):
+        raise RecapError("bad_action")
+    pin, at = body.get("pin"), body.get("at")
+    if not isinstance(pin, str) or not MAP_ID.fullmatch(pin):
+        raise RecapError("bad_action")
+    if not isinstance(at, list) or len(at) != 2:
+        raise RecapError("bad_action")
+    return await _queue(
+        db,
+        session,
+        ref,
+        "maps-pin",
+        f"{_map_id(map_id)} {pin} {_fraction(at[0])} {_fraction(at[1])}",
+    )

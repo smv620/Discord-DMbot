@@ -6,12 +6,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from dmbot import images
 from dmbot.maps import store as map_store
 from dmbot.maps.store import MapStore
 from dmbot.memory import web_actions as wa
 from dmbot.pictures.store import MB, PictureStore
 from dmbot.web import maps as web_maps
+from dmbot.web import relationships
 from dmbot.web.recaps import RecapError, _scoped
+from tests.test_map_pins import close_answer
 from tests.test_recap_web import BOB
 from tests.test_web_api import ALICE, THURSDAY
 from tests.test_web_name_actions import Acting
@@ -254,3 +257,130 @@ class TheActions(MapsDoor):
         )
         self.assertEqual(refused.error, wa.NOT_ALLOWED)  # (Alice did not post it)
         self.assertIsNotNone(await self.state_of(self.bobs))
+
+
+class TheWorkbench(MapsDoor):
+    """The DM's scale and a dragged pin through the queue (#5523, migration 0688): the door checks
+    only each text's shape, the bot applies them through the map store, and each is one Undo."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await self.sql(
+            "UPDATE campaign_maps SET width = 1000, height = 800 WHERE guild_id = %s AND id = %s",
+            self.g, self.dm_map,
+        )  # fmt: skip
+        read = images.parse_close_map(close_answer())
+        assert read is not None
+        await self.add_place("Targos")
+        await self.maps.record_positions(self.g, self.one.id, self.dm_map, read)
+        pins = await self.sql_rows("SELECT id FROM map_features WHERE map_id = %s", self.dm_map)
+        self.pin: str = pins[0]["id"]
+
+    async def add_place(self, name: str) -> None:
+        await self.memory.add_entity(
+            self.g, self.one.id, name=name, type="place", status="confirmed", source="dm"
+        )
+
+    async def sql_rows(self, query: str, *args: Any) -> list[Any]:
+        async with self.db.guild(self.g) as conn:
+            cur = await conn.execute(query, args)
+            return list(await cur.fetchall())
+
+    async def test_a_scale_from_two_points_is_set_and_undone(self) -> None:
+        done = await self.act("maps-scale", f"{self.dm_map} 0.2 0.5 0.7 0.5 40 miles")
+        self.assertEqual(done.error, "")
+        (row,) = await self.sql_rows(
+            "SELECT scale_unit, scale_from FROM campaign_maps WHERE id = %s", self.dm_map
+        )
+        self.assertEqual((row["scale_unit"], row["scale_from"]), ("miles", "dm"))
+        (batch,) = done.batches
+        self.assertEqual((await self.act("maps-undo", str(batch))).error, "")
+        (back,) = await self.sql_rows(
+            "SELECT scale_from FROM campaign_maps WHERE id = %s", self.dm_map
+        )
+        self.assertEqual(back["scale_from"], "read")  # (the close read's own scale is back)
+
+    async def test_a_pin_is_moved_and_undone(self) -> None:
+        done = await self.act("maps-pin", f"{self.dm_map} {self.pin} 0.7 0.1")
+        self.assertEqual(done.error, "")
+        (row,) = await self.sql_rows(
+            "SELECT points, source FROM map_features WHERE id = %s", self.pin
+        )
+        self.assertEqual((row["points"], row["source"]), ([0.7, 0.1], "dm"))
+        (batch,) = done.batches
+        await self.act("maps-undo", str(batch))
+        (back,) = await self.sql_rows(
+            "SELECT points, source FROM map_features WHERE id = %s", self.pin
+        )
+        self.assertEqual((back["points"], back["source"]), ([0.2, 0.5], "read"))
+
+    async def test_each_refusal_comes_back_as_a_code_the_page_words(self) -> None:
+        same = await self.act("maps-scale", f"{self.dm_map} 0.5 0.5 0.5 0.5 40 miles")
+        self.assertEqual(same.error, "map_same_point")
+        away = await self.act("maps-pin", f"{self.dm_map} {'0' * 32} 0.5 0.5")
+        self.assertEqual(away.error, "map_no_pin")
+        waiting = await self.act("maps-scale", f"{self.bobs} 0.1 0.1 0.9 0.9 5 feet")
+        self.assertEqual(waiting.error, "map_not_yet")  # (no DM yes to using that map yet)
+        await self.act("maps-remove", self.dm_map)
+        self.assertEqual(
+            (await self.act("maps-scale", f"{self.dm_map} 0.1 0.1 0.9 0.9 5 feet")).error, wa.GONE
+        )
+
+    async def test_the_door_refuses_a_bad_shape_and_a_player_cannot_queue(self) -> None:
+        pin = f"{self.dm_map} {self.pin}"
+        for action, text in (
+            ("maps-scale", f"{self.dm_map} 0.2 0.5 0.7 0.5 40 furlongs"),
+            ("maps-scale", f"{self.dm_map} 0.2 0.5 0.7 1.5 40 miles"),
+            ("maps-scale", f"{self.dm_map} 0.2 0.5 0.7 0.5 -4 miles"),
+            ("maps-scale", f"{self.dm_map} 0.2 0.5 0.7 40 miles"),
+            ("maps-scale", f"{self.dm_map} 0.123456 0.5 0.7 0.5 40 miles"),
+            ("maps-pin", f"{pin} 1.5 0.5"),
+            ("maps-pin", f"{pin} 0.5"),
+            ("maps-pin", f"{self.dm_map} nope 0.5 0.5"),
+        ):
+            self.assertEqual((await self.add_action(action, text))["status"], "bad_text", text)
+        self.assertEqual(
+            (await self.add_action("maps-pin", f"{pin} 1 0"))["status"], "ok"
+        )  # (the edges of the picture are fine)
+        self.assertIsNone(
+            await self.add_action("maps-scale", f"{self.dm_map} 0 0 1 1 5 feet", who=self.player)
+        )
+
+    async def test_the_web_module_words_the_texts_exactly(self) -> None:
+        sent: list[tuple[str, str]] = []
+
+        async def record(_db: Any, _s: Any, _ref: str, *, action: str, text: str, **_k: Any) -> str:
+            sent.append((action, text))
+            return "a"
+
+        from unittest.mock import patch
+
+        with patch.object(relationships, "_queue", record):
+            await web_maps.queue_scale(
+                self.web, self.session, self.cref, self.dm_map,
+                {"ends": [0.2, 0.5, 0.7345678, 0.5], "distance": 40, "unit": "miles"},
+            )  # fmt: skip
+            await web_maps.queue_pin(
+                self.web, self.session, self.cref, self.dm_map, {"pin": self.pin, "at": [1, 0.25]}
+            )
+        self.assertEqual(
+            sent,
+            [
+                ("maps-scale", f"{self.dm_map} 0.2 0.5 0.7346 0.5 40 miles"),
+                ("maps-pin", f"{self.dm_map} {self.pin} 1 0.25"),
+            ],
+        )
+        bad_scales: list[object] = [
+            None, {}, {"ends": [0, 0, 1], "distance": 5, "unit": "feet"},
+            {"ends": [0, 0, 1, 1], "distance": True, "unit": "feet"},
+            {"ends": [0, 0, 1, 1], "distance": 0, "unit": "feet"},
+            {"ends": [0, 0, 1, 1], "distance": 5, "unit": "yards"},
+            {"ends": [0, 0, 1, "1"], "distance": 5, "unit": "feet"},
+        ]  # fmt: skip
+        for body in bad_scales:
+            with self.assertRaises(RecapError, msg=body):
+                await web_maps.queue_scale(self.web, self.session, self.cref, self.dm_map, body)
+        bad_pins: list[object] = [{"pin": "x", "at": [0, 0]}, {"pin": self.pin, "at": [0]}]
+        for body in bad_pins:
+            with self.assertRaises(RecapError, msg=body):
+                await web_maps.queue_pin(self.web, self.session, self.cref, self.dm_map, body)
