@@ -180,6 +180,13 @@ FEATURES: tuple[Feature, ...] = (
         ("sidebar_recall", "sidebar_recall_budget", "recall_budget"),
     ),
     Feature(
+        "sidebar time tools",
+        "Dates from the calendar tools",
+        "The DM sidebar works out dates and day counts with the campaign's calendar.",
+        lambda s: s.sidebar_time_tools,
+        ("sidebar_time_tools",),
+    ),
+    Feature(
         "session-start note",
         "Start-of-session note",
         "A short note on the DM screen about where the story left off.",
@@ -410,6 +417,8 @@ NOT_A_SWITCH: dict[str, str] = {
     "free_guilds": "the owner's own test server: never listed",
     "disk_warn_pct": "a percentage: where the disk check starts to warn (#4075)",
     "disk_alert_pct": "a percentage: where the disk check tells the owner (#4075)",
+    "memory_warn_pct": "a percentage: where the memory check starts to warn (#5461)",
+    "memory_alert_pct": "a percentage: where the memory check tells the owner (#5461)",
     "elevenlabs_speech_model": "which voice model, a choice",
     "voyage_embed_model": "which meaning-search model, a choice",
     "voyage_rerank_model": "which meaning-search ranking model, a choice",

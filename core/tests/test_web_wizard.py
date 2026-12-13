@@ -271,6 +271,30 @@ class TheAnswers(Wizard):
         got = await self.call(wizard.get)
         self.assertEqual((got["step"], got["answers"]["skipped"]), (5, [4]))
 
+    async def test_step_ten_keeps_a_world_and_may_be_skipped(self) -> None:
+        await self.draft()
+        await self.call(wizard.update, 10, {"world": "world:eberron"})
+        got = await self.call(wizard.get)
+        self.assertEqual((got["step"], got["answers"]["world"]), (10, "world:eberron"))
+        await self.call(wizard.update, 10, {"world": "own:  Middle   Vale "})
+        self.assertEqual((await self.call(wizard.get))["answers"]["world"], "own:Middle Vale")
+        await self.call(wizard.skip, 10)
+        got = await self.call(wizard.get)
+        self.assertEqual((got["step"], got["answers"]["skipped"]), (10, [10]))
+        await self.call(wizard.update, 10, {"world": ""})  # (cleared)
+        for bad in (
+            "world:nowhere",
+            "own:",
+            "own:" + "x" * 81,
+            "own:a\x00b",
+            "keep:" + "a" * 32,
+            7,
+        ):
+            with self.assertRaises(RecapError, msg=str(bad)):
+                await self.call(wizard.update, 10, {"world": bad})
+        with self.assertRaises(RecapError):
+            await self.call(wizard.update, 11, {})
+
 
 class TheDocuments(Wizard):
     async def test_a_document_is_counted_and_its_text_is_never_given_back(self) -> None:
@@ -413,6 +437,19 @@ class TheRoutes(Wizard):
         c.cookies.set("__Host-dmbot_session", token, domain="web-api.internal.test")
         self.addAsyncCleanup(c.aclose)
         return c
+
+    async def test_the_draft_the_page_reads_lists_the_worlds_to_pick_from(self) -> None:
+        from tests.test_web_api import ALICE
+
+        c = await self.client(ALICE)
+        base = f"/me/wizard/{self.g}"
+        await c.post(base, json={"name": "Frostmaiden"})
+        put = await c.put(f"{base}/step", json={"step": 10, "answers": {"world": "world:eberron"}})
+        self.assertEqual(put.status_code, 200)
+        got = (await c.get(base)).json()
+        self.assertEqual((got["step"], got["answers"]["world"]), (10, "world:eberron"))
+        self.assertIn("Eberron", [w["label"] for w in got["worldChoices"]])
+        self.assertEqual(set(got["worldChoices"][0]), {"key", "label", "description"})
 
     async def test_start_save_add_a_file_and_finish_over_http(self) -> None:
         import base64

@@ -273,6 +273,80 @@ describe("the recheck after a waiting answer (#3322)", () => {
     expect(within(tileFor("A map of the Brass Ford")).getByText(w.stuck)).toBeTruthy();
   });
 
+  it("a tab shown again while a tile waits reads the list at once (#3800)", async () => {
+    const api = waitingApi(1000);
+    render(<Pictures api={api} path={PATH} />);
+    await screen.findByAltText("A map of the Brass Ford");
+    vi.useFakeTimers();
+    fireEvent.click(within(tileFor("A map of the Brass Ford")).getByRole("button", { name: w.makePrivate }));
+    await passTime(0);
+    const atAction = api.pictures.mock.calls.length;
+    const hidden = vi.spyOn(document, "hidden", "get");
+    hidden.mockReturnValue(true);
+    await passTime(WAITING_RECHECK_MS);
+    expect(api.pictures.mock.calls.length).toBe(atAction); // (a hidden tab does not read)
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(api.pictures.mock.calls.length).toBe(atAction + 1);
+    hidden.mockRestore();
+  });
+
+  it("a filter that hides a waiting tile keeps its wait for when it is shown again (#3800)", async () => {
+    const api = waitingApi(1000);
+    const all = api.pictures.getMockImplementation() as unknown as () => Promise<{ pictures: PictureItem[] }>;
+    api.pictures.mockImplementation(async (_ref: string, filter?: { session?: number }) => {
+      const got = await all();
+      return filter?.session !== undefined ? { ...got, pictures: [] } : got;
+    });
+    render(<Pictures api={api} path={PATH} />);
+    await screen.findByAltText("A map of the Brass Ford");
+    fireEvent.click(within(tileFor("A map of the Brass Ford")).getByRole("button", { name: w.makePrivate }));
+    await waitFor(() => expect(within(tileFor("A map of the Brass Ford")).getByText(w.waitingStage)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(w.sessionLabel), { target: { value: "2" } });
+    await waitFor(() => expect(screen.queryByAltText("A map of the Brass Ford")).toBeNull());
+    fireEvent.change(screen.getByLabelText(w.sessionLabel), { target: { value: "" } });
+    await screen.findByAltText("A map of the Brass Ford");
+    expect(within(tileFor("A map of the Brass Ford")).getByText(w.waitingStage)).toBeTruthy();
+  });
+
+  it("a wait the filter hides is dropped once it has run as long as a stuck one (#3800)", async () => {
+    const api = waitingApi(1000);
+    const all = api.pictures.getMockImplementation() as unknown as () => Promise<{ pictures: PictureItem[] }>;
+    api.pictures.mockImplementation(async (_ref: string, filter?: { session?: number }) => {
+      const got = await all();
+      return filter?.session !== undefined ? { ...got, pictures: [] } : got;
+    });
+    render(<Pictures api={api} path={PATH} />);
+    await screen.findByAltText("A map of the Brass Ford");
+    vi.useFakeTimers();
+    fireEvent.click(within(tileFor("A map of the Brass Ford")).getByRole("button", { name: w.makePrivate }));
+    await passTime(0);
+    fireEvent.change(screen.getByLabelText(w.sessionLabel), { target: { value: "2" } });
+    await passTime(0);
+    await passTime(130_000); // (the rhythm keeps reading while the wait is kept, then lets it go)
+    const atEnd = api.pictures.mock.calls.length;
+    await passTime(3 * WAITING_RECHECK_MS);
+    expect(api.pictures.mock.calls.length).toBe(atEnd);
+  });
+
+  it("a different campaign does not inherit the waiting tiles of the one before (#3800)", async () => {
+    const api = waitingApi(1000);
+    const { rerender } = render(<Pictures api={api} path={PATH} />);
+    await screen.findByAltText("A map of the Brass Ford");
+    vi.useFakeTimers();
+    fireEvent.click(within(tileFor("A map of the Brass Ford")).getByRole("button", { name: w.makePrivate }));
+    await passTime(0);
+    expect(within(tileFor("A map of the Brass Ford")).getByText(w.waitingStage)).toBeTruthy();
+    rerender(<Pictures api={api} path={PATH.replace(/[^/]+$/, "other")} />);
+    await passTime(0);
+    const atChange = api.pictures.mock.calls.length;
+    await passTime(3 * WAITING_RECHECK_MS);
+    expect(api.pictures.mock.calls.length).toBe(atChange); // (no rhythm left over from the old campaign)
+    expect(screen.queryByText(w.waitingStage)).toBeNull();
+  });
+
   it("reads the list on one rhythm while a tile waits, and stops when none does", async () => {
     let shown = false; // the change arrives only when the test says so
     const api = waitingApi(1000);

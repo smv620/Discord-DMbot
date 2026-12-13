@@ -22,6 +22,7 @@ from dmbot.campaigns.invite import parse_invite
 from dmbot.campaigns.models import FALLBACK_NONE, RULESETS, CampaignError
 from dmbot.db import Database
 from dmbot.memory import sheets
+from dmbot.memory.setting_worlds import BY_KEY, WORLDS
 from dmbot.web.recaps import RecapError, _guild_of, _scoped
 from dmbot.web.sessions import Session
 
@@ -37,6 +38,8 @@ NAME_MAX = 100
 LINK_MAX = 2_048
 CHARACTERS_MAX = 12
 HOMEBREW_LINKS_MAX = 20  # step 8's links; each is one page fetched once at Finish
+WORLD_MAX = 80  # step 10's typed world name (#4292), as the settings page takes it
+LAST_STEP = 10  # the steps the draft saves; the finish page after them is the page's own
 # Door statuses the page words itself; any other non-"ok" status is a code bug and shows as a
 # plain failure.
 KNOWN = frozenset(
@@ -135,9 +138,12 @@ def check_patch(patch: dict[str, Any], *, finishing: bool = False) -> dict[str, 
             clean[key] = _characters(value, finishing)
         elif key == "homebrew_links":
             clean[key] = _links(value)
+        elif key == "world":
+            clean[key] = _world(value)
         elif key == "skipped":
             if not isinstance(value, list) or any(
-                not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 9 for v in value
+                not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= LAST_STEP
+                for v in value
             ):
                 raise RecapError("bad_skipped")
             clean[key] = sorted(set(value))
@@ -147,6 +153,28 @@ def check_patch(patch: dict[str, Any], *, finishing: bool = False) -> dict[str, 
     if target is not None and target == fallback:
         raise RecapError("bad_fallback")  # the other ruleset, or none
     return clean
+
+
+def world_choices() -> list[dict[str, str]]:
+    """The worlds step 10 offers: names only, shown to the DM who started the draft."""
+    return [{"key": w.key, "label": w.label, "description": w.description} for w in WORLDS]
+
+
+def _world(value: Any) -> str:
+    """Step 10's answer (#4292): "" (nothing chosen), `world:<key>` (one of the DM's list, by key)
+    or `own:<name>` (typed: 1 to 80 printable characters). A guess is never kept from here: the
+    campaign does not exist yet, so there is nothing DMbot could have guessed from."""
+    if not isinstance(value, str):
+        raise RecapError("bad_world")
+    if value == "":
+        return ""
+    if value.startswith("world:") and value[6:] in BY_KEY:
+        return value
+    if value.startswith("own:"):
+        name = " ".join(value[4:].split())
+        if 1 <= len(name) <= WORLD_MAX and name.isprintable():
+            return f"own:{name}"
+    raise RecapError("bad_world")
 
 
 def _links(value: Any) -> list[str]:
@@ -224,7 +252,7 @@ def _ok(found: dict[str, Any] | None) -> dict[str, Any]:
 async def has_room(db: Database, session: Session, *, now: int, enforce_plans: bool) -> bool:
     """Whether the signed-in account's plan has room for one more campaign: the check the + New
     campaign button makes (`campaign_cap.room`), made when a draft starts so the DM is told
-    before nine steps, and again by the bot at Finish. With plans not enforced there is always
+    before ten steps, and again by the bot at Finish. With plans not enforced there is always
     room."""
     if not enforce_plans:
         return True

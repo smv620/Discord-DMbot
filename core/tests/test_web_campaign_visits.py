@@ -116,4 +116,15 @@ class TheOrder(unittest.TestCase):
             "2026-01-01T00:00:00Z",
         )
         self.assertEqual(_last_accessed(None, None, "2025-01-01T00:00:00Z"), "2025-01-01T00:00:00Z")
+        # An import or lore upload is activity too (#5043): the newest of them can be the latest.
+        self.assertEqual(
+            _last_accessed(
+                None, "2026-01-01T00:00:00Z", "2025-01-01T00:00:00Z", "2026-03-01T00:00:00Z"
+            ),
+            "2026-03-01T00:00:00Z",
+        )
+        self.assertEqual(
+            _last_accessed(None, "2026-01-01T00:00:00Z", None, "2025-03-01T00:00:00Z"),
+            "2026-01-01T00:00:00Z",
+        )
         self.assertIsNone(_last_accessed(None, None, None))

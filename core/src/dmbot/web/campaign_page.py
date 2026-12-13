@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from dmbot.db import Database
+from dmbot.memory.setting_worlds import WORLDS
 from dmbot.recaps.notify import parse_ref
 from dmbot.web.recaps import RecapError, _guild_of, _scoped
 from dmbot.web.sessions import Session
@@ -90,6 +91,11 @@ async def read_campaign(
                 # before adding" (off by default, #3878)
                 "rulesCards": bool(mine["rules_cards"]),
                 "askBeforeAdding": bool(mine["ask_before_adding"]),
+                # The worlds the DM may pick from (#4292): names only, for a DM alone, never public
+                # site content (Supervisor's condition 1 on #4173).
+                "worldChoices": [
+                    {"key": w.key, "label": w.label, "description": w.description} for w in WORLDS
+                ],
                 "world": (
                     {
                         "id": str(world["id"]),

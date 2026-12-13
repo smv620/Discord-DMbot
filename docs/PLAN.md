@@ -5807,6 +5807,14 @@ months.
   refused as any From setting. See docs/EMAIL.md, section C.
   An emailed reply to a closed ticket reopens it (back to waiting, or to the team if a person had
   a hand in it).
+- **Memory and the server's own checks (2026-12-13, #5461, #5462; the owner asked how we would know):** the
+  bot reads the server's memory every ten minutes and emails the owner at 95% used (a log warning at 85%).
+  What the bot can't see (another disk, a container killed and restarted) a timer on the server checks and
+  reports through `python -m dmbot.owner_alert`, which sends only one of the fixed sentences
+  (`SERVICE_RESTARTED`, `HOST_DISK_FULL`) and takes no text, so nothing it reads can reach an email. Four
+  processes now send alerts, so `mail.ALERT_RESERVE` is 20. The same timer prunes old images and build
+  cache weekly, caps Docker's logs (50 MB, 3 files) and keeps the last 10 backups plus one a week for 8
+  weeks; backups are deleted only after the owner's OK on the first list (#5462, dev1).
 - **Weekly email to the team** (#1514): the first sweep after Monday 08:00 UTC sends `SUPPORT_TEAM_EMAIL`
   the admin page's "this week" sentence (counts only, never a ticket's words) from
   `MAIL_ALERTS_FROM`, subject "DMbot support this week"; nothing for a week with no questions, nothing

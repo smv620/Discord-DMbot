@@ -161,10 +161,14 @@ and sends one test email.
 ### C. Owner alerts (#1907)
 When the AI service is out of credit or refuses its key, Deepgram refuses its key or has not answered
 for 10 minutes, Stripe refuses its key, the mail service fails, or the database can't be reached at
-start-up, DMbot sends the owner one short email with one fixed sentence and what to check. It sends
-at most one per problem per hour and at most 5 a day from each of the bot and the website (10 slots
-that `mail.py` keeps back from other mail under `MAIL_DAILY_CAP`, which must be above 10). The counts
-are kept in memory, so a restart starts them again. When mail itself is what failed, the owner gets a
+start-up, DMbot sends the owner one short email with one fixed sentence and what to check. Since
+#5461 (2026-12-13) it also tells the owner when the server's memory is 95% used (the bot's memory
+check), and, from the server's own checks, when a part of DMbot was restarted or a disk outside
+DMbot's data is almost full (`python -m dmbot.owner_alert SERVICE_RESTARTED|HOST_DISK_FULL`). It sends
+at most one per problem per hour and at most 5 a day from each of the bot, the website, the worker and
+the server's checks (20 slots that `mail.py` keeps back from other mail under `MAIL_DAILY_CAP`, which
+must be above 20). The bot's, website's and worker's counts are kept in memory, so a restart starts
+them again; the server checks' command keeps its counts in `owner-alerts.json` in `DMBOT_DATA_DIR`. When mail itself is what failed, the owner gets a
 private Discord message instead, at most once an hour. **Known limit:** the website has no Discord
 login, so a mail failure seen there is only logged; the bot's own failures and every other problem
 are told as above. A mistyped address (the mail service refusing one recipient) is not a failure.

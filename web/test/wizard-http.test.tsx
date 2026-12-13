@@ -55,14 +55,14 @@ describe("the routes", () => {
     expect(seen.find((s) => s.key === `POST /me/wizard/${G}/skip`)?.body).toEqual({ step: 5 });
   });
 
-  it("no request carries a step above 9: the last page is the page's own and is shown, not stored", async () => {
+  it("no request carries a step above 10: the last page is the page's own and is shown, not stored", async () => {
     const { api, seen } = net({ [`PUT /me/wizard/${G}/step`]: { body: { status: "ok" } }, [`GET /me/wizard/${G}`]: { body: draft({ step: 9 }) }, [`POST /me/wizard/${G}/skip`]: { body: { status: "ok" } } });
-    const last = await api.set(G, 10, { name: "Frostmaiden" });
-    await api.skip(G, 10);
-    expect(last.step).toBe(10); // (shown from the page's own state)
+    const last = await api.set(G, 11, { name: "Frostmaiden" });
+    await api.skip(G, 11);
+    expect(last.step).toBe(11); // (shown from the page's own state)
     const steps = seen.map((s) => (s.body as { step?: number } | undefined)?.step).filter((x): x is number => typeof x === "number");
     expect(steps.length).toBe(2);
-    expect(Math.max(...steps)).toBe(9);
+    expect(Math.max(...steps)).toBe(10);
   });
 
   it("a file goes as base64 and only its name, pages and words come back", async () => {
@@ -123,9 +123,26 @@ describe("the refusals", () => {
   });
 
   it("every word the finish run can end with has a plain line, and the ones that leave a campaign link to it", () => {
-    const words = ["plan", "not-allowed", "gone", "no-key", "failed", "lost", "party_failed", "lore_failed", "channels_failed", "docs_left", "bad_answers", "no_rights", "drive_gone"];
+    const words = ["plan", "not-allowed", "gone", "no-key", "failed", "lost", "party_failed", "lore_failed", "channels_failed", "world_failed", "docs_left", "bad_answers", "no_rights", "drive_gone"];
     for (const word of words) expect(w.finish.errors[word], word).toBeTruthy();
     expect(w.finish.errors["docs_left"]).toContain("House rules");
+  });
+
+  it("a campaign made but its setting not saved says to pick it in Settings, with the campaign link and no retry (#5455)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const failed = { body: { id: "f1", state: "failed", stage: "clean", part: 0, ofParts: 0, campaign: "c9", error: "world_failed", createdAt: 100, movedAt: 110, now: 111 } };
+    const { api } = net({
+      [`GET /me/wizard/${G}`]: { body: draft({ step: 11, answers: { name: "Frostmaiden" }, documents: [] }) },
+      [`GET /me/wizard/${G}/finish`]: [{ body: {} }, failed],
+      [`POST /me/wizard/${G}/finish`]: { body: { id: "f1" } },
+    });
+    render(<Wizard api={api} guild={G} />);
+    fireEvent.click(await screen.findByRole("button", { name: w.finish.button }));
+    await vi.advanceTimersByTimeAsync(2100);
+    expect((await screen.findAllByText(w.finish.errors["world_failed"]!)).length).toBeGreaterThan(0);
+    expect(w.finish.errors["world_failed"]).toContain("Settings");
+    expect(screen.getByRole("link", { name: w.finish.open })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: w.finish.retry })).toBeNull();
   });
 
   it("channels_failed says the campaign is made and points to /dmbot start, not to a button that may not exist", () => {
@@ -140,7 +157,7 @@ describe("the finish card", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const run = (stage: string, part = 0, of = 0, state = "working", campaign = "") => ({ body: { id: "f1", state, stage, part, ofParts: of, campaign, error: "", createdAt: 100, movedAt: 110, now: 111 } });
     const { api } = net({
-      [`GET /me/wizard/${G}`]: { body: draft({ step: 10, answers: { name: "Frostmaiden" }, documents: [] }) },
+      [`GET /me/wizard/${G}`]: { body: draft({ step: 11, answers: { name: "Frostmaiden" }, documents: [] }) },
       [`GET /me/wizard/${G}/finish`]: [{ body: {} }, run("campaign"), run("lore", 1, 2, "working", "c9"), run("clean", 0, 0, "done", "c9")],
       [`POST /me/wizard/${G}/finish`]: { body: { id: "f1" } },
     });
@@ -157,7 +174,7 @@ describe("the finish card", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const failed = { body: { id: "f1", state: "failed", stage: "campaign", part: 0, ofParts: 0, campaign: "", error: "plan", createdAt: 100, movedAt: 110, now: 111 } };
     const { api } = net({
-      [`GET /me/wizard/${G}`]: { body: draft({ step: 10, answers: { name: "Frostmaiden" }, documents: [] }) },
+      [`GET /me/wizard/${G}`]: { body: draft({ step: 11, answers: { name: "Frostmaiden" }, documents: [] }) },
       [`GET /me/wizard/${G}/finish`]: [{ body: {} }, failed],
       [`POST /me/wizard/${G}/finish`]: { body: { id: "f1" } },
     });
@@ -172,7 +189,7 @@ describe("the finish card", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const failed = { body: { id: "f1", state: "failed", stage: "clean", part: 0, ofParts: 0, campaign: "c9", error: "docs_left", createdAt: 100, movedAt: 110, now: 111 } };
     const { api } = net({
-      [`GET /me/wizard/${G}`]: { body: draft({ step: 10, answers: { name: "Frostmaiden" }, documents: [] }) },
+      [`GET /me/wizard/${G}`]: { body: draft({ step: 11, answers: { name: "Frostmaiden" }, documents: [] }) },
       [`GET /me/wizard/${G}/finish`]: [{ body: {} }, failed],
       [`POST /me/wizard/${G}/finish`]: { body: { id: "f1" } },
     });

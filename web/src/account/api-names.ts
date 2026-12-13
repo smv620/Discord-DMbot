@@ -959,6 +959,8 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
       await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
     },
     // The DM's marks of the day (#5420): read as core words them; set and clear are queued for the bot and waited for. A refusal is an ApiError of kind "clock-mark" with core's sentence.
+    calendarCard: async (ref) =>
+      ((await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/calendar/card`)) as { lines: string[] }).lines,
     clockMarks: async (ref) => ((await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/marks`)) as { marks: ClockMark[] }).marks,
     setClockMark: async (ref, words) => {
       const base = `/me/campaigns/${encodeURIComponent(ref)}`;

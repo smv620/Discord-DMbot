@@ -253,7 +253,8 @@ class PlayersClock(DatabaseTest):
         await self.press("set", set_to=NOON4)
         await self.show()
         self.assertEqual(self.chat_lines(), ["-# 🕰️ Day 4, about noon"])
-        self.assertFalse(self.discord.posts[0][2])  # no buttons
+        view = self.discord.posts[0][2]  # only the 📅 Show calendar button (#5464), nothing else
+        self.assertEqual([str(_button(i).label) for i in view.children], ["Show calendar"])
         self.assertFalse(next(iter(self.discord.messages.values())).pinned)  # and nothing pinned
 
     async def test_a_change_inside_the_same_word_posts_nothing(self) -> None:
@@ -390,6 +391,7 @@ class Buttons(unittest.TestCase):
                 "Type the time…",
                 "Game calendar",
                 "Mark today",  # the DM's mark of the day (#5416)
+                "Show calendar",  # the calendar card, for anyone (#5464)
                 "Split the party",
             ],
         )
@@ -452,6 +454,7 @@ class SetTimePanel(PlayersClock):
                 "Type the time…",
                 "Game calendar",
                 "Mark today",  # the DM's mark of the day (#5416)
+                "Show calendar",  # the calendar card, for anyone (#5464)
                 "Split the party",
             ],
         )

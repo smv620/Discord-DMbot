@@ -18,6 +18,7 @@ from dmbot.memory.models import DM
 from dmbot.timebot.calendar import Calendar
 from dmbot.timebot.clock import MINUTES_PER_DAY as DAY
 from dmbot.ui import time_limit_alerts as alerts
+from tests.test_memory_store import DM as OWNER_ID
 from tests.test_memory_store import GUILD_A, MemoryTest
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "dmbot"
@@ -100,6 +101,15 @@ class Telling(MemoryTest):
         )
         self.limit = dated.value.id
 
+    async def test_the_sidebars_date_tools_read_the_limit_without_claiming_it(self) -> None:
+        # (#5469, slice 4) the thread's name and its due minute; nothing is marked told, and the
+        # limit's own words never leave.
+        for _ in range(2):
+            self.assertEqual(
+                await self.memory.dated_time_limits(GUILD_A, self.c), [("Hlin's job", 5 * DAY)]
+            )
+        self.assertEqual(len(await self.tell(5 * DAY)), 1)  # (still there to be told)
+
     async def tell(self, now: int) -> list[str]:
         got = await self.memory.time_limits_to_tell(GUILD_A, self.c, now, at=1)
         return [stage for _, _, _, stage in got]
@@ -153,6 +163,57 @@ class Telling(MemoryTest):
     async def test_a_finished_thread_says_nothing(self) -> None:
         await self.memory.set_condition(GUILD_A, self.c, self.quest, "resolved", source=DM)
         self.assertEqual(await self.tell(9 * DAY), [])
+
+    async def dated_limit(self, campaign: str, name: str, days: int) -> None:
+        """A kept quest with one dated time limit in `campaign`."""
+        kept = await self.memory.keep_thread(
+            GUILD_A, campaign, name, "quest", "active", aim="", parts=[], source=DM
+        )
+        added = await self.memory.add_thread_part(
+            GUILD_A, campaign, kept.value.id, tp.TIME_LIMIT, "before the new moon", source=DM
+        )
+        await self.memory.set_time_limit_date(
+            GUILD_A, campaign, added.value.id, days * DAY, now=0, source=DM
+        )
+
+    async def test_two_live_limits_are_both_returned(self) -> None:
+        await self.dated_limit(self.c, "Garret's debt", 9)
+        got = await self.memory.dated_time_limits(GUILD_A, self.c)
+        self.assertEqual(sorted(got), sorted([("Hlin's job", 5 * DAY), ("Garret's debt", 9 * DAY)]))
+
+    async def test_a_limit_with_no_date_is_left_out(self) -> None:
+        await self.memory.add_thread_part(
+            GUILD_A, self.c, self.quest, tp.TIME_LIMIT, "when the bridge falls", source=DM
+        )
+        self.assertEqual(
+            await self.memory.dated_time_limits(GUILD_A, self.c), [("Hlin's job", 5 * DAY)]
+        )
+
+    async def test_a_finished_threads_limit_is_left_out(self) -> None:
+        await self.dated_limit(self.c, "Garret's debt", 9)
+        await self.memory.set_condition(GUILD_A, self.c, self.quest, "resolved", source=DM)
+        self.assertEqual(
+            await self.memory.dated_time_limits(GUILD_A, self.c), [("Garret's debt", 9 * DAY)]
+        )
+
+    async def test_another_campaigns_limits_never_cross(self) -> None:
+        other = (await self.campaigns.create(GUILD_A, "Sunken City", OWNER_ID)).id
+        await self.dated_limit(other, "Mara's oath", 7)
+        self.assertEqual(
+            await self.memory.dated_time_limits(GUILD_A, self.c), [("Hlin's job", 5 * DAY)]
+        )
+        self.assertEqual(
+            await self.memory.dated_time_limits(GUILD_A, other), [("Mara's oath", 7 * DAY)]
+        )
+
+    async def test_a_removed_limit_is_left_out(self) -> None:
+        await self.memory.remove_thread_part(GUILD_A, self.c, self.limit, source=DM)
+        self.assertEqual(await self.memory.dated_time_limits(GUILD_A, self.c), [])
+
+    async def test_a_lifted_limit_is_left_out(self) -> None:
+        # The time limit has no "dropped" state: the DM lifts it (`lifted`, the closest to dropped).
+        await self.memory.set_thread_part_state(GUILD_A, self.c, self.limit, "lifted", source=DM)
+        self.assertEqual(await self.memory.dated_time_limits(GUILD_A, self.c), [])
 
     async def test_after_clock_tells_each_dm_and_never_raises(self) -> None:
         sent: list[tuple[int, str]] = []

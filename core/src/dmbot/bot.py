@@ -62,6 +62,7 @@ from dmbot import (
     mail,
     member_lookups,
     member_names,
+    memory_check,
     owner_presence,
     person_key,
     person_key_backfill,
@@ -178,6 +179,7 @@ from dmbot.dm_screen import (
     secret_posts,
     set_suggestion,
     set_update,
+    setting_field,
     update_notes,
     upkeep,
     web_settings,
@@ -567,6 +569,7 @@ from dmbot.sidebar import rule_clash as sidebar_rule_clash
 from dmbot.sidebar.answer import PROMPT_VERSION as SIDEBAR_PROMPT_VERSION
 from dmbot.sidebar.answer import Sidebar
 from dmbot.sidebar.ask import asks_off_record, is_table_question, request_in, voiced_by_npc
+from dmbot.sidebar.dm_events import dm_events
 from dmbot.sidebar.people import lines as people_lines
 from dmbot.sidebar.service import SidebarService
 from dmbot.table import HintPeople, Table
@@ -580,6 +583,7 @@ from dmbot.timebot import phrases as clock_phrases
 from dmbot.timebot import suggest as time_suggest
 from dmbot.timebot.calendar import Calendar
 from dmbot.timebot.effects import EffectsSection, EffectStore
+from dmbot.timebot.game_time import Event
 from dmbot.timebot.store import ClockSection, ClockStore
 from dmbot.transcript import after_session_jobs as after_jobs
 from dmbot.transcript import (
@@ -876,6 +880,7 @@ MEMBER_NAMES_EVERY_S = 60
 MEMBER_LOOKUP_FIRST_S = 20
 MEMBER_LOOKUP_EVERY_S = 3  # a typed Discord ID is answered while the DM waits (#4225)
 DISK_CHECK_FIRST_S = 60  # the disk check (#4075), then every `disk_check.CHECK_EVERY_S`
+MEMORY_CHECK_FIRST_S = 90  # the memory check (#5461), then every `memory_check.CHECK_EVERY_S`
 WIZARD_SWEEP_EVERY_S = 3600  # drafts past their week are removed, with their documents
 CHANNEL_SYNC_FIRST_S = 120  # the first look at who sees each campaign's channels (#3891)
 CHANNEL_SYNC_EVERY_S = 3600  # and then every hour
@@ -2346,6 +2351,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             ),
             self._watched(self._member_lookup_loop(), "member-lookups"),
             self._watched(self._disk_check_loop(), "disk-check"),
+            self._watched(self._memory_check_loop(), "memory-check"),
             self._watched(self._trait_answer_loop(), "trait-answers"),
             self._watched(self._hand_over_loop(), "hand-over-answers"),
             self._watched(self._upload_undo_loop(), "upload-undos"),
@@ -4650,6 +4656,38 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                 return []
             return await self.house_wins.all(campaign.guild_id, campaign.id)
 
+        async def dates(campaign: Campaign) -> tuple[Calendar, int | None] | None:
+            # The date is table information (the players' clock line says it), so the table may
+            # be told it; a split party's groups and the exact time stay the DM's (#5465), so a
+            # split clock gives no date at all here.
+            if self.clocks is None:
+                return None
+            stored = await self.clocks.get(campaign.guild_id, campaign.id)
+            if stored is None:
+                return None
+            return stored.calendar, None if stored.split else stored.clock.minute
+
+        async def events(campaign: Campaign) -> Sequence[Event]:
+            # The DM's date tools (#5469): see `sidebar.dm_events`. Never for a table question.
+            async def rest() -> int | None:
+                stored = (
+                    await self.clocks.get(campaign.guild_id, campaign.id)
+                    if self.clocks is not None
+                    else None
+                )
+                return None if stored is None else stored.clock.last_long_rest
+
+            lookup = self.lookup
+
+            async def names(seconds: float) -> CampaignLookup | None:
+                if lookup is None:
+                    return None
+                return await lookup.get_within(campaign.guild_id, campaign.id, seconds)
+
+            return await dm_events(
+                campaign.guild_id, campaign.id, last_long_rest=rest, memory=self.memory, names=names
+            )
+
         recall_service = RecallService(self.memory) if self.memory is not None else None
 
         async def recall(campaign: Campaign, seeds: Sequence[str]) -> Recall | None:
@@ -4690,6 +4728,9 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
             brews=brews,
             second_try=careful,
             settled=settled,
+            dates=dates,
+            events=events,
+            time_tools_on=self.settings.sidebar_time_tools,
         )
 
     def sidebar_clash_view(
@@ -16985,6 +17026,27 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         """The members a DM added by hand to those who see the campaign's channels (#3894)."""
         return await self.campaigns.channel_people_by_hand(campaign.guild_id, campaign.id)
 
+    async def keep_campaign_setting(self, campaign: Campaign, entity_id: str) -> None:
+        """✅ Keep it on DMbot's guess at the story's setting, chosen on the website (#4292): the
+        call Discord's button makes (`setting_field.KeepSettingButton`), checked the same way."""
+        if self.memory is None:
+            raise MemoryRuleError(setting_field.FAILED)
+        place = await self.memory.setting(campaign.guild_id, campaign.id)
+        if place is None or not place.setting_guessed or place.id != entity_id:  # (changed or gone)
+            raise MemoryRuleError(setting_field.CHANGED)
+        await self.memory.keep_setting(campaign.guild_id, campaign.id, place.id, source=DM)
+        if self.lookup is not None:  # (the next card or search reads fresh)
+            self.lookup.mark_stale(campaign.guild_id, campaign.id)
+
+    async def choose_campaign_setting(self, campaign: Campaign, name: str) -> None:
+        """The story's setting picked by name on the website (#4292): the call Discord's menu and
+        form make (`setting_field._choose`)."""
+        if self.memory is None:
+            raise MemoryRuleError(setting_field.FAILED)
+        await self.memory.choose_setting(campaign.guild_id, campaign.id, name, source=DM)
+        if self.lookup is not None:
+            self.lookup.mark_stale(campaign.guild_id, campaign.id)
+
     async def apply_map_checks(self, campaign: Campaign, on: bool) -> None:
         """ "Map checks" chosen on the website (#4687): the call Discord's button makes."""
         await self.campaigns.set_map_checks(campaign.guild_id, campaign.id, on)
@@ -18820,6 +18882,18 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
         while True:
             await disk_check.look(watch)  # (never raises)
             await asyncio.sleep(disk_check.CHECK_EVERY_S)
+
+    async def _memory_check_loop(self) -> None:
+        """Every ten minutes: look at how much of the server's memory is used, and say so before
+        it runs out (#5461; `memory_check`). Counts only in the log; the owner is told by the usual
+        alert."""
+        watch = memory_check.MemoryWatch(
+            warn_pct=self.settings.memory_warn_pct, alert_pct=self.settings.memory_alert_pct
+        )
+        await asyncio.sleep(MEMORY_CHECK_FIRST_S)
+        while True:
+            await memory_check.look(watch)  # (never raises)
+            await asyncio.sleep(memory_check.CHECK_EVERY_S)
 
     async def _member_lookup_loop(self) -> None:
         """Every few seconds: answer the website's "who is this Discord ID?" questions, a few in

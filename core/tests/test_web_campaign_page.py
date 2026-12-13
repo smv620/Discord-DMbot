@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 import httpx
 
+from dmbot.memory.setting_worlds import WORLDS
 from dmbot.web import sessions
 from dmbot.web.app import create_app
 from dmbot.web.campaign_page import read_campaign
@@ -23,6 +24,10 @@ from tests.test_web_api import QUILLON, SITE, THURSDAY, FakeDiscord, settings
 
 CAROL = SimpleNamespace(id=3003, name="Carol", email="carol@example.com")  # in the server, no DM
 DAVE = SimpleNamespace(id=4004, name="Dave", email="dave@example.com")  # not in the server at all
+
+
+# The worlds a DM may pick from (#4292), as the page gives them: names only, to a DM alone.
+WORLD_CHOICES = [{"key": w.key, "label": w.label, "description": w.description} for w in WORLDS]
 
 
 class TheCampaignPage(Base):
@@ -88,6 +93,7 @@ class TheCampaignPage(Base):
                 "rulesCards",
                 "askBeforeAdding",
                 "world",
+                "worldChoices",
             },
         )
         self.assertEqual(got["settings"]["gameMasters"], 1)
@@ -117,7 +123,7 @@ class TheCampaignPage(Base):
              "storyMode": "guide", "dndbeyondInvite": "", "mainRules": "2024",
              "fallbackRules": "2014", "gameMasters": 2, "shareImprove": False,
              "mapChecks": True, "rulesCards": False, "askBeforeAdding": False,
-             "world": None},
+             "world": None, "worldChoices": WORLD_CHOICES},
         )  # fmt: skip
 
     async def test_importing_is_said_for_the_campaigns_server(self) -> None:
@@ -244,6 +250,7 @@ class TheCampaignRoute(Base):
                     "rulesCards": False,
                     "askBeforeAdding": False,
                     "world": None,
+                    "worldChoices": WORLD_CHOICES,
                 },
             },
         )
