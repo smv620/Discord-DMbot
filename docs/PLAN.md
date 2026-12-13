@@ -1568,7 +1568,7 @@ so the docs always show names the way Discord does. For the campaign
   its own pass (`dm_screen/npc_pages.refresh`; at most one pass a campaign a minute, at every `/dmbot start` and once
   for every campaign when the bot starts), so no NPC is marked "no longer listed" because the channel went, and the story
   graph links to each NPC's page. The clean-up (`dm_screen/retired_channels.py`) ran at every bot start and `/dmbot start`
-  from #2891 until #2892 (Supervisor, 2026-12-13): migration 0681 then dropped the two id columns, `gametime_channel_id`,
+  from #2891 until #2892 (Supervisor, 2026-12-13): migration 0684 then dropped the two id columns, `gametime_channel_id`,
   the clock's `players_channel_id`/`players_message_id` and `npcs_channel_messages`, and the sweep was removed with them.
   An old channel whose delete kept failing (DMbot lacked the permission) is now a server admin's to delete. Neither channel was ever announced (`RULES_CHANNEL_LIVE`, `NPCS_CHANNEL_LIVE` off). The two
   paragraphs below record what was built and are history.
@@ -1608,7 +1608,7 @@ so the docs always show names the way Discord does. For the campaign
   than 10. A change to the campaign's memory (confirm, merge, reject, rename, secret flags, Undo)
   refreshes the list a few seconds later, at most one pass a campaign a minute, and a pass sends
   edits that take a name away before cosmetic ones. Which message shows which entry is a small
-  table (`npcs_channel_messages`, migration 0128; dropped by 0681, #2892), so no id is in the text; it is not in a backup,
+  table (`npcs_channel_messages`, migration 0128; dropped by 0684, #2892), so no id is in the text; it is not in a backup,
   and a lost row is made good by deleting DMbot's own unrecorded messages and posting them again.
   Organized mode is a separate
   decision and is not changed here.
