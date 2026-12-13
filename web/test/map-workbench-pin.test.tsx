@@ -1,6 +1,6 @@
 /** @jsxImportSource preact */
 // @vitest-environment happy-dom
-// "Move" on a pin under a map (#5523, 5a-3): press Move, tap the new spot or type it, save, and take it back with Undo.
+// "Move" on a pin under a map (#5528, 5a-3 of #5523): press Move, tap the new spot or type it, save, and take it back with Undo.
 // A DM only, behind MAP_WORKBENCH_LIVE.
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/preact";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -35,7 +35,7 @@ async function open(ref = "100.cmp1") {
 // The Move button on a pin's row, found by the pin's name in the marks list.
 function moveButton(label: string): HTMLElement {
   const name = screen.getByText((_, el) => el?.tagName === "STRONG" && (el.textContent ?? "").startsWith(`${label}:`));
-  return within(name.closest("li") as HTMLElement).getByRole("button", { name: w.move });
+  return within(name.closest("li") as HTMLElement).getByRole("button", { name: `${w.move} ${label}` });
 }
 
 function fill(label: string, value: string): void {
@@ -63,6 +63,18 @@ describe("Move a pin", () => {
     fireEvent.click(screen.getByRole("button", { name: w.undo }));
     await screen.findByText(w.movedBack);
     expect(api.calls.some((c) => c.startsWith("changeMaps:") && c.includes('"action":"undo"'))).toBe(true);
+  });
+
+  it("asks for a spot inside the picture, and Cancel closes the panel", async () => {
+    const { api } = await open();
+    fireEvent.click(moveButton("Targos"));
+    fill(w.newAcross, "101");
+    fill(w.newDown, "10");
+    fireEvent.click(screen.getByRole("button", { name: w.moveSave }));
+    await screen.findByText(w.needSpot);
+    expect(api.calls.some((c) => c.startsWith("moveMapPin:"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: w.cancel }));
+    expect(screen.queryByRole("button", { name: w.moveSave })).toBeNull();
   });
 
   it("fills the new spot from a tap on the picture", async () => {

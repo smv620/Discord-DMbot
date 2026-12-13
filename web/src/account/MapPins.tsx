@@ -305,11 +305,11 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
               <p class="small">{w.source[f.source] ?? ""}</p>
               {movable && f.shape === "pin" && (
                 <p class="row">
-                  <button type="button" class="button secondary" aria-expanded={moving === f.id} disabled={moveBusy} onClick={() => openMove(f.id)}>{bw.move}</button>
+                  <button type="button" class="button secondary" aria-label={`${bw.move} ${f.label}`} aria-expanded={moving === f.id} disabled={moveBusy} onClick={() => openMove(f.id)}>{bw.move}</button>
                 </p>
               )}
               {moving === f.id && (
-                <fieldset class="stack" aria-label={bw.move} aria-busy={moveBusy}>
+                <fieldset class="stack" aria-label={`${bw.move} ${f.label}`} aria-busy={moveBusy}>
                   <p class="small">{bw.moveHow(f.label)}</p>
                   <p class="row">
                     <label>
