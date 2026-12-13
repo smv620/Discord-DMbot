@@ -9,13 +9,18 @@ from typing import Any, cast
 
 from dmbot.consent import TERMS_VERSION
 from dmbot.memory import name_reader, name_words
+from dmbot.memory.models import CONFIRMED
 from dmbot.memory.name_found import NameFound
 from dmbot.recaps import name_answers as na
 from dmbot.transcript.models import Line, line_ref
 from dmbot.transcript.store import TranscriptStore
+from dmbot.ui import names as ui_names
 from dmbot.web import name_checks as web_checks
-from dmbot.web.recaps import RecapError
-from tests.test_web_api import ALICE
+from dmbot.web import sessions
+from dmbot.web.discord import DiscordUser
+from dmbot.web.recaps import RecapError, _scoped
+from tests.test_recap_web import BOB, NOW
+from tests.test_web_api import ALICE, THURSDAY
 from tests.test_web_name_checks import AT, GUILD, WithChecks
 
 
@@ -62,6 +67,65 @@ class TheFoundCard(WithChecks):
         await NameFound(self.db).keep(
             GUILD, self.one.id, entity, how, ref, times=times, typed=typed
         )
+
+    async def described(
+        self, name: str, said: str, *, source: str = "background", **kw: Any
+    ) -> str:
+        written = await self.memory.add_entity(
+            GUILD, self.one.id, type="place", name=name, source=source,
+            description="Used in a recap", described=said, **kw,
+        )  # fmt: skip
+        return written.value.id
+
+    async def test_a_singled_out_card_says_so_in_discords_line_and_asks_no_new_name(self) -> None:
+        """#5175: the card's heard line is Discord's 🔖 line, the quote the story's own words."""
+        mine = await self.described("Gemstone mine", "gemstone mine")
+        await self.answers.link(GUILD, self.one.id, AT, [mine])
+        await self.keep(mine, name_reader.SINGLED_OUT, None, times=4)
+        (card,) = (await self.listed())["names"]
+        heard = card["found"]["heard"]
+        self.assertEqual(card["found"]["how"], "singled_out")
+        self.assertEqual(heard, name_words.singled_line("gemstone mine", 4))
+        self.assertEqual(heard, ui_names.singled_line("gemstone mine", 4))  # (nothing to escape)
+        self.assertTrue(heard.startswith("🔖 Not a name, but the story keeps coming back to it:"))
+        self.assertIn("(heard 4 times)", heard)
+        self.assertEqual(
+            name_words.singled_line("a *bold* word", 1, mark=lambda t: t.replace("*", "")),
+            "🔖 Not a name, but the story keeps coming back to it: \u201ca bold word\u201d "
+            "(heard once).",
+        )
+
+    async def test_a_name_that_is_not_singled_out_keeps_the_heard_line(self) -> None:
+        await self.one_line()
+        (card,) = (await self.listed())["names"]
+        self.assertTrue(card["found"]["heard"].startswith("Heard "))
+
+    async def described_ids(self, who: Any, *ids: str) -> Any:
+        async with self.web.user(who.user_id, session=who.id_hash) as conn:
+            await _scoped(conn, GUILD)
+            cur = await conn.execute(
+                "SELECT dmbot_web_described(%s, %s, %s) AS r", (GUILD, self.one.id, list(ids))
+            )
+            found = await cur.fetchone()
+        return found["r"] if found else None
+
+    async def test_the_door_marks_only_described_entries_and_hides_held_back_ones_from_players(
+        self,
+    ) -> None:
+        mine = await self.described("Gemstone mine", "gemstone mine", source="dm", status=CONFIRMED)
+        held = await self.described(
+            "Old cellar", "old cellar", source="dm", status=CONFIRMED, hidden_from_players=True
+        )
+        plain = await self.known("Bryn Shander")
+        ids = (mine, held, plain, "0" * 32)
+        self.assertEqual(await self.described_ids(self.session, *ids), sorted([mine, held]))
+        player = await sessions.find(
+            self.web,
+            await sessions.sign_in(self.web, cast(DiscordUser, BOB), [THURSDAY], now=NOW, days=30),
+            now=NOW,
+        )
+        assert player is not None
+        self.assertEqual(await self.described_ids(player, *ids), [mine])
 
     async def test_a_found_name_carries_how_it_was_heard_and_the_line_that_made_it(self) -> None:
         harrow = await self.suggest("Harrow")

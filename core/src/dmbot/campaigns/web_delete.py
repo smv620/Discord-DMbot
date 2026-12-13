@@ -34,11 +34,8 @@ class Notice:
     other_dms: tuple[int, ...]
     dm_screen_channel_id: int | None
     transcript_channel_id: int | None
-    gametime_channel_id: int | None
     dmbchat_channel_id: int | None
     dm_bot_channel_id: int | None
-    rules_channel_id: int | None
-    npcs_channel_id: int | None
 
 
 class WebDeleteNotices:
@@ -56,8 +53,7 @@ class WebDeleteNotices:
                 " SELECT guild_id, id FROM web_delete_notices WHERE guild_id = %s"
                 " ORDER BY created_at LIMIT %s FOR UPDATE SKIP LOCKED)"
                 " RETURNING gone_id, campaign_name, by_user_id, other_dms, dm_screen_channel_id,"
-                " transcript_channel_id, gametime_channel_id, dmbchat_channel_id,"
-                " dm_bot_channel_id, rules_channel_id, npcs_channel_id, created_at",
+                " transcript_channel_id, dmbchat_channel_id, dm_bot_channel_id, created_at",
                 (guild_id, PER_ROUND),
             )
             rows = sorted(await cur.fetchall(), key=lambda r: r["created_at"])
@@ -70,11 +66,8 @@ class WebDeleteNotices:
                 tuple(int(u) for u in r["other_dms"]),
                 r["dm_screen_channel_id"],
                 r["transcript_channel_id"],
-                r["gametime_channel_id"],
                 r["dmbchat_channel_id"],
                 r["dm_bot_channel_id"],
-                r["rules_channel_id"],
-                r["npcs_channel_id"],
             )
             for r in rows
         ]

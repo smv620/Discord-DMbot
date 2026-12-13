@@ -2928,6 +2928,10 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         failure.note = "That day is after the table heard about it. Pick Day 10 or earlier.";
         throw failure;
       }
+      // One change, one Undo (#5515): the batch is kept like a connection edit's, so the page's ↩ Undo goes through changeWebLink.
+      const batch = ++lastBatch;
+      linkBatches.set(batch, web(ref).links.map((l) => ({ ...l })));
+      return { batch };
     },
     // The 📅 Calendar card (#5464): core's lines for a made-up Harptos month; `.web-none` is not in the campaign, `.card-down` fails.
     async calendarCard(ref) {
@@ -4132,6 +4136,19 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
           return row;
         }),
       };
+    },
+    // The DM's own scale (#5523): a ref ending `.scale-fail` is refused as the same point, `.no-size` as a picture of unknown size.
+    async setMapScale(ref, map, scale) {
+      calls.push(`setMapScale:${ref}:${map}:${JSON.stringify(scale)}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      if (/\.scale-fail$/.test(ref)) throw new ApiError("map-same-point");
+      if (/\.no-size$/.test(ref)) throw new ApiError("map-no-size");
+      if (!mapList.some((m) => m.id === map)) throw new ApiError("gone");
+      const batch = ++lastBatch;
+      mapBatches.set(batch, () => undefined);
+      return { batch };
     },
     async changeMaps(ref, change) {
       calls.push(`changeMaps:${ref}:${JSON.stringify(change)}`);

@@ -147,6 +147,15 @@ def visit_question(subject: str, place: str, details: str, when: str) -> str:
     return f"🗺️ **{subject}** went to **{place}**{extra}: {when}?"
 
 
+def said_visit_question(subject: str, place: str, words: str, when: str) -> str:
+    """A lore visit's question when the text says when it happened (#5398, 2.6's "words only"):
+    the text's own words for when, then where the line came from. `when`: "in <upload label>" or
+    "". One sentence for Discord's card and the website's, so the two never drift (#5517). The
+    names and words come in already escaped for Discord."""
+    said = f" Said {when}." if when else ""
+    return f"🗺️ **{subject}** was in **{place}** **{words}**?{said}"
+
+
 # When a visit happened, as code worked it out from the reader's words (#5398, fact_times.md 2.4):
 # a day said ("Day 2", or a date of the campaign's calendar), a day counted back from when it was
 # learned ("two days ago"), or a season or moon time with no day ("the 2nd day of summer").

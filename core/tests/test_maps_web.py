@@ -58,5 +58,8 @@ class WhatThePageMaySend(unittest.IsolatedAsyncioTestCase):
         import importlib
 
         door = importlib.import_module("dmbot.migrations.0487_maps_doors")
-        # 0487 named five; migration 0498 added `maps-add` (a person sends a map from the page)
-        self.assertEqual(set(door.ACTIONS) | {"maps-add"}, set(MAPS_PAGE_ACTIONS))
+        # 0487 named five; 0498 added `maps-add` (a map sent from the page); 0688 the DM's
+        # own scale and pin move
+        self.assertEqual(
+            set(door.ACTIONS) | {"maps-add", "maps-scale", "maps-pin"}, set(MAPS_PAGE_ACTIONS)
+        )

@@ -6,15 +6,17 @@ the store's own words. Invented names. Needs Postgres."""
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 from dmbot.memory import visit_when as vw
 from dmbot.memory import web_actions as wa
 from dmbot.memory._changes import RELATIONS
+from dmbot.memory.models import TooLateToUndo
 from dmbot.timebot.calendar import minute_of
 from dmbot.web import relationships, sessions, visit_whens
 from dmbot.web.recaps import RecapError
 from tests.test_recap_web import BOB, NOW
-from tests.test_web_api import THURSDAY
+from tests.test_web_api import ALICE, THURSDAY
 from tests.test_web_thread_state import ThreadWeb
 
 S1 = 1_000
@@ -174,3 +176,66 @@ class TheAction(Visits):
             )  # fmt: skip
         self.assertEqual(long.exception.code, "too_long")
         self.assertIsNone(await self.actions.claim_next(self.g))
+
+
+class TheUndo(Visits):
+    """↩ Undo after 📅 Change when (#5515, migration 0683): the page's own `link-undo` takes the
+    change back, through the same door and bot check as a connection edit's Undo."""
+
+    async def changed_by_day(self) -> int:
+        outcome = await self.press(vw.DAY, "Day 3")
+        (batch,) = outcome.batches
+        return int(batch)
+
+    async def undo(self, batch: int | str) -> list[wa.Outcome]:
+        await relationships.queue_link_undo(self.web, self.session, self.cref, str(batch))
+        return await self.bot_loop()
+
+    async def test_the_undo_takes_the_change_back_and_a_retry_says_gone(self) -> None:
+        before = await self.stored()
+        batch = await self.changed_by_day()
+        self.assertEqual([o.error for o in await self.undo(batch)], [""])
+        got = await self.stored()
+        self.assertEqual(
+            (got.when_from, got.when_earliest, got.when_latest),
+            (before.when_from, before.when_earliest, before.when_latest),
+        )
+        self.assertEqual([o.error for o in await self.undo(batch)], ["gone"])
+
+    async def test_the_door_refuses_a_made_up_batch_a_players_and_another_campaigns(self) -> None:
+        batch = await self.changed_by_day()
+        for bad in ("0", str(batch + 1000), "-1", "x"):
+            with self.assertRaises(RecapError, msg=bad):
+                await relationships.queue_link_undo(self.web, self.session, self.cref, bad)
+        with self.assertRaises(RecapError) as player:
+            await relationships.queue_link_undo(
+                self.web, await self.bob_session(), self.cref, str(batch)
+            )
+        self.assertEqual(player.exception.code, "not_allowed")
+        with self.assertRaises(RecapError):
+            await relationships.queue_link_undo(
+                self.web, self.session, f"{self.g}.{self.two.id}", str(batch)
+            )
+        self.assertIsNone(await self.actions.claim_next(self.g))  # (nothing was queued)
+
+    async def test_the_bot_refuses_a_forged_batch_that_skipped_the_door(self) -> None:
+        batch = await self.changed_by_day()
+        action = wa.Action(
+            id="e" * 32, campaign_id=self.one.id, entity_id="", user_id=ALICE.id,
+            action="link-undo", kind="", target_id=str(batch + 1), text="", flag=False,
+            claimed_at=1,
+        )  # fmt: skip
+        outcome = await wa.apply(self.memory, self.g, {ALICE.id}, action, actions=self.actions)
+        self.assertEqual(outcome.error, "gone")
+
+    async def test_a_later_change_in_the_way_says_changed(self) -> None:
+        first = await self.changed_by_day()
+        self.assertFalse((await self.press(vw.UNKNOWN)).error)
+        self.assertEqual([o.error for o in await self.undo(first)], ["changed"])
+
+    async def test_an_undo_past_the_stores_limit_says_too_late_as_the_link_undo_does(self) -> None:
+        batch = await self.changed_by_day()
+        with patch.object(
+            type(self.memory), "undo", side_effect=TooLateToUndo("Undo only works for a day.")
+        ):
+            self.assertEqual([o.error for o in await self.undo(batch)], ["too_late"])

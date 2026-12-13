@@ -956,7 +956,8 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
       const body = change.choice === "day" ? { id: change.id, choice: "day", day: change.day } : { id: change.id, choice: change.choice };
       const queued = (await call("POST", `${base}/visit-when`, body)) as { answer: string };
       if (!queued?.answer) throw new ApiError("server");
-      await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
+      const got = await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
+      return { batch: typeof got.batch === "number" ? got.batch : null };
     },
     // The DM's marks of the day (#5420): read as core words them; set and clear are queued for the bot and waited for. A refusal is an ApiError of kind "clock-mark" with core's sentence.
     calendarCard: async (ref) =>
@@ -1069,6 +1070,14 @@ export default function namesArea({ call, waitForAnswer, root }: ApiHelpers): Pa
     // A map's pins, scale, grid and north (#4672): DM only; the door answers anyone else with nothing.
     mapFeatures: async (ref, map) =>
       (await call("GET", `/me/campaigns/${encodeURIComponent(ref)}/maps/${encodeURIComponent(map)}/features`)) as MapFeatures,
+    // The DM's own scale (#5523): queued, waited for, and gives back the change for Undo; the bot's refusals come as ApiError kinds.
+    setMapScale: async (ref, map, scale) => {
+      const base = `/me/campaigns/${encodeURIComponent(ref)}`;
+      const queued = (await call("POST", `${base}/maps/${encodeURIComponent(map)}/scale`, scale)) as { answer: string };
+      if (!queued?.answer) throw new ApiError("server");
+      const got = await waitForAnswer(`${base}/web/answers/${encodeURIComponent(queued.answer)}`);
+      return { batch: typeof got.batch === "number" ? got.batch : null };
+    },
     changeMaps: async (ref, change) => {
       const base = `/me/campaigns/${encodeURIComponent(ref)}`;
       const queued =
