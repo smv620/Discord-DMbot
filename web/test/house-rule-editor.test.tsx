@@ -71,7 +71,10 @@ describe("the house rule editor", () => {
     await add("a clash with the first");
     expect(await screen.findByRole("heading", { name: w.clashHeading }, LONG)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: w.clashWins(3) }));
-    await waitFor(() => expect(api.calls.some((c) => c.startsWith("chooseRuleSharing") || c.startsWith("ruleSharingAnswer"))).toBe(true), LONG);
+    expect(await screen.findByText(w.clashPicked(3), {}, LONG)).toBeTruthy();
+    expect(api.calls.some((c) => c.includes("ruleSharingAnswer"))).toBe(true);
+    expect(screen.queryByRole("button", { name: w.clashWins(1) })).toBeNull();
+    expect(screen.queryByRole("button", { name: w.undoAdd })).toBeNull();
   }, 20000);
 
   it("shows a clash with a followed set's rule read-only, pointing to Discord", async () => {
@@ -96,6 +99,8 @@ describe("the house rule editor", () => {
   it("shows nothing to a player", async () => {
     const { api } = await open(".hre-player");
     await waitFor(() => expect(api.calls.some((c) => c.startsWith("houseRuleEditable"))).toBe(true));
+    await new Promise((r) => setTimeout(r, 50)); // let the answer land
     expect(screen.queryByRole("heading", { name: w.heading })).toBeNull();
+    expect(screen.queryByRole("button", { name: w.addOpen })).toBeNull();
   });
 });

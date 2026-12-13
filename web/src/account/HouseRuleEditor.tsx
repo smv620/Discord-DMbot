@@ -35,7 +35,8 @@ type Outcome = {
 };
 // Once a winner is picked the undo would remove the winning rule, so it goes away.
 const withoutUndo = ({ undo: _undo, ...rest }: Outcome): Outcome => rest;
-type Work = { answer: HouseRuleChangeAnswer | null; gaveUp: boolean };
+type Seen = { state: string; stage: string; startedAt: number; updatedAt: number; serverNow: number }; // what the wait line needs, from either queue
+type Work = { answer: Seen | null; gaveUp: boolean };
 
 export default function HouseRuleEditor({
   api,
@@ -68,10 +69,15 @@ export default function HouseRuleEditor({
 
   useEffect(() => {
     if (!api.houseRuleEditable) return setEditable("failed");
+    let current = true; // a late answer for an earlier campaign must not decide for this one
+    setEditable("loading");
     api.houseRuleEditable(campaignRef).then(
-      (yes) => live.current && setEditable(yes),
-      () => live.current && setEditable("failed"),
+      (yes) => current && live.current && setEditable(yes),
+      () => current && live.current && setEditable("failed"),
     );
+    return () => {
+      current = false;
+    };
   }, [api, campaignRef]);
 
   /** Queue one thing and wait for the bot. The final answer, or null when it failed or the page gave up (the outcome says which). */
@@ -167,9 +173,10 @@ export default function HouseRuleEditor({
       const got = await wait(
         () => api.chooseRuleSharing!(campaignRef, { action: "decide_clash", arg: `${winner}:${loser}` }),
         (id) => api.ruleSharingAnswer!(campaignRef, id),
-        () => undefined,
+        (answer, gaveUp) => live.current && setWork({ answer, gaveUp }),
       );
       if (!live.current) return;
+      if (got.error === "gave-up") return; // the wait line says so and stays; the pick may still land
       setWork(null);
       if (got.error || !got.answer) return setOutcome((o) => ({ ...(o ?? { text: "" }), text: problem(got.error || "server"), failed: true }));
       setOutcome((o) => (o ? withoutUndo({ ...o, text: w.clashPicked(winner), failed: false, clashes: (o.clashes ?? []).map((c) => (c === clash ? { ...c, picked: true } : c)) }) : o));
@@ -193,7 +200,7 @@ export default function HouseRuleEditor({
     e.preventDefault();
     if (busy || !form || rule.trim() === "") return;
     if (form.kind === "add") return void change({ action: "add", rule, instead });
-    return void change({ action: "edit", number: form.rule.number, version: form.rule.version ?? 1, rule, instead }, form.rule);
+    return void change({ action: "edit", number: form.rule.number, version: form.rule.version as number, rule, instead }, form.rule);
   };
   const left = (text: string): number => [...text].length;
   const name = (c: Clash): string => (c.set === "" ? w.clashOwn(c.other) : w.clashSet(c.other, c.set));
@@ -298,7 +305,7 @@ export default function HouseRuleEditor({
               {removing === r.number ? (
                 <p class="row">
                   <span class="small">{w.confirmRemove(r.number)}</span>
-                  <button type="button" class="button secondary" aria-disabled={busy} onClick={() => !busy && void change({ action: "remove", number: r.number, version: r.version ?? 1 }, r)}>
+                  <button type="button" class="button secondary" aria-disabled={busy} onClick={() => !busy && void change({ action: "remove", number: r.number, version: r.version as number }, r)}>
                     {w.confirmRemoveYes}
                   </button>
                   <button type="button" class="button secondary" onClick={() => setRemoving(null)}>
@@ -306,6 +313,7 @@ export default function HouseRuleEditor({
                   </button>
                 </p>
               ) : (
+                r.version !== undefined && (
                 <p class="row">
                   <button type="button" class="button secondary" aria-disabled={busy} aria-label={w.editLabel(r.number)} onClick={() => !busy && open({ kind: "edit", rule: r })}>
                     {w.edit}
@@ -314,6 +322,7 @@ export default function HouseRuleEditor({
                     {w.remove}
                   </button>
                 </p>
+                )
               )}
             </li>
           ))}
