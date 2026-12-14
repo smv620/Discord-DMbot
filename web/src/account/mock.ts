@@ -1334,6 +1334,12 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
   const mapBatches = new Map<number, () => void>();
   // The DM's traced roads (#5530), by road id: the line as fractions across then down.
   const roadTraces = new Map<string, number[]>();
+  // The DM's outlines of area places (#5535), by place id: the outline as fractions across then down.
+  const areaOutlines = new Map<string, number[]>();
+  const mockPlaces = [
+    { id: "a".repeat(32), name: "Kelvin's Wood", pinned: false },
+    { id: "b".repeat(32), name: "Targos", pinned: true },
+  ];
   const mockRoads = [
     { id: "1".repeat(32), label: "Bryn Shander to Targos" },
     { id: "2".repeat(32), label: "Easthaven to Targos" },
@@ -4135,6 +4141,13 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
           { id: "d".repeat(32), shape: "pin", points: [0.5, 0.2], label: "Easthaven", status: "confirmed", source: "dm", targetKind: "place", target: "Easthaven" },
           { id: "c".repeat(32), shape: "path", points: [0.2, 0.5, 0.5, 0.2, 0.8, 0.5], label: "Road", status: "read", source: "read", targetKind: "road", target: "Bryn Shander to Targos" },
         ]),
+        places: mockPlaces
+          .map((p) => {
+            const points = areaOutlines.get(p.id);
+            return { id: p.id, name: p.name, outlined: points !== undefined, pinned: p.pinned, current: true, ...(points ? { points } : {}) };
+          })
+          .sort((x, y) => Number(y.outlined) - Number(x.outlined) || Number(y.pinned) - Number(x.pinned) || x.name.localeCompare(y.name)),
+        placesMore: /\.more-places$/.test(ref),
         roads: mockRoads.map((r) => {
           const points = roadTraces.get(r.id);
           return { id: r.id, label: r.label, traced: points !== undefined, current: !(ended && r.id === endedRoad), ...(points ? { points, lengthWords: "about 40 miles" } : {}) };
@@ -4171,6 +4184,31 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       return { batch };
     },
     // The DM's traced road (#5530): a ref ending `.no-road` is refused as a road that isn't on the map's list any more.
+    async outlineMapArea(ref, map, place, points) {
+      calls.push(`outlineMapArea:${ref}:${map}:${place}:${JSON.stringify(points)}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      if (/\.no-area$/.test(ref) || !mockPlaces.some((p) => p.id === place)) throw new ApiError("map-no-area");
+      if (points.length < 3) throw new ApiError("map-area-too-few");
+      const was = areaOutlines.get(place);
+      areaOutlines.set(place, points.flat());
+      const batch = ++lastBatch;
+      mapBatches.set(batch, () => (was ? areaOutlines.set(place, was) : areaOutlines.delete(place)));
+      return { batch };
+    },
+    async clearMapArea(ref, map, place) {
+      calls.push(`clearMapArea:${ref}:${map}:${place}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      const was = areaOutlines.get(place);
+      if (!was) throw new ApiError("map-no-area");
+      areaOutlines.delete(place);
+      const batch = ++lastBatch;
+      mapBatches.set(batch, () => areaOutlines.set(place, was));
+      return { batch };
+    },
     async traceMapRoad(ref, map, road, points) {
       calls.push(`traceMapRoad:${ref}:${map}:${road}:${JSON.stringify(points)}`);
       await reachable();
