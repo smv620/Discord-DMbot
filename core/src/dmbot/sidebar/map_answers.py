@@ -60,7 +60,8 @@ class MapMeasuring:
         self._measure = measure
         self._on = on
         self._maps_page = maps_page
-        # ("where is X" from the DM's outlines, #5536: also behind DMBOT_MAP_LAYERS)
+        # ("where is X" from the DM's outlines, #5536: needs DMBOT_MAP_LAYERS as well as `on`,
+        # DMBOT_MAP_MEASURE; every "where is …" then costs one database read before the engine)
         self._where_on = where_on
 
     async def answer(

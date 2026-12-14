@@ -128,7 +128,7 @@ class Where(PinsBase):
     async def test_a_proposed_is_in_does_not(self) -> None:
         # (ruling (b): a waiting "is in" is no statement)
         await self.memory.add_relation(
-            GUILD_A, self.one.id, self.targos, "located_in", self.towns, source="read",
+            GUILD_A, self.one.id, self.targos, "located_in", self.towns, source="extractor",
             confidence=0.5, status="proposed",
         )  # fmt: skip
         self.assertRegex(await self.ask(dm=True), r"Targos is inside Ten-Towns\.$")
@@ -138,6 +138,16 @@ class Where(PinsBase):
         self.assertIsNone(await self.ask(dm=False))  # (a DM-only map: no hint of it)
         await self.maps.set_audience(GUILD_A, self.one.id, self.map_id, "table")
         self.assertRegex(await self.ask(dm=False), r"Targos is inside Ten-Towns\.$")
+        self.assertIsNone(await self.ask("where's the party now?", dm=False))  # (not a place)
+
+    async def test_a_stated_is_in_the_players_know_beats_the_picture_for_them_too(self) -> None:
+        await self.a_player()
+        await self.maps.set_audience(GUILD_A, self.one.id, self.map_id, "table")
+        await self.memory.add_relation(
+            GUILD_A, self.one.id, self.targos, "located_in", self.towns, source="dm",
+            confidence=1.0, status="confirmed",
+        )  # fmt: skip
+        self.assertIsNone(await self.ask(dm=False))
 
     async def test_a_hidden_area_is_as_no_outline_and_a_hidden_place_is_not_shown(self) -> None:
         await self.a_player()

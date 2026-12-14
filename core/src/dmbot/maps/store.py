@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from dmbot.maps.disagree import Direction, Distance
     from dmbot.maps.legs import Route, Total
     from dmbot.maps.measure import MapInfo, Pin, Trace
+    from dmbot.maps.measure_phrase import Asked
     from dmbot.maps.measure_words import NotShown
     from dmbot.maps.said_phrases import Said
     from dmbot.memory._changes import Changes
@@ -1410,7 +1411,13 @@ class MapStore:
         )
 
     async def where(
-        self, guild_id: int, campaign_id: str, asked: Any, *, dm: bool, live_at: int | None = None
+        self,
+        guild_id: int,
+        campaign_id: str,
+        asked: Asked,
+        *,
+        dm: bool,
+        live_at: int | None = None,
     ) -> str | NotShown | None:
         """ "Where is Targos?" from the DM's outlines on a map (#5536 6b, the ruled note), or None
         when the usual answer should go on: the name is not a kept place the asker may know, or the
