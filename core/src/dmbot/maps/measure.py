@@ -10,6 +10,8 @@ Rules kept here:
 - **Measured is never exact** (§9): numbers are rounded and always said "about".
 - **North** is the map's own (read from a compass or set by the DM), else assumed up, and an answer
   resting on that says so.
+- **Inside an outline** (#5536): the DM's own area outlines only, by the even-odd rule; the smallest
+  that holds a pin answers, and a tie (or a crossing outline beside another) answers nothing.
 """
 
 from __future__ import annotations
@@ -156,6 +158,117 @@ def choose(
 
 def pin_of(pins: Sequence[Pin], map_id: str, place_id: str) -> Pin | None:
     return next((p for p in pins if p.map_id == map_id and p.place_id == place_id), None)
+
+
+# ---- inside an outline (#5536 6a; the DM's area outlines of 5c, #5535) ----
+
+
+@dataclass(frozen=True, slots=True)
+class Area:
+    """A place's outline the DM drew on a map (5c): the points as fractions (across, down, in
+    pairs), closed by the last point joining the first. It may cross itself."""
+
+    map_id: str
+    place_id: str
+    points: tuple[float, ...]
+
+
+_ON_EDGE = 1e-9  # (how near a point to an edge counts as on it, in fractions of the picture)
+
+
+def _on_segment(x: float, y: float, x1: float, y1: float, x2: float, y2: float) -> bool:
+    cross = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)
+    if abs(cross) > _ON_EDGE * max(1.0, math.hypot(x2 - x1, y2 - y1)):
+        return False
+    return (
+        min(x1, x2) - _ON_EDGE <= x <= max(x1, x2) + _ON_EDGE
+        and min(y1, y2) - _ON_EDGE <= y <= max(y1, y2) + _ON_EDGE
+    )
+
+
+def inside(x: float, y: float, points: Sequence[float]) -> bool:
+    """Whether the point (fractions) is inside the outline, by the even-odd rule, so an outline
+    that crosses itself still has one answer (#5536, the ruled note). A point on an edge is inside.
+    An outline of fewer than three points, or whose points all lie on one line, holds nothing."""
+    if len(points) < 6 or len(points) % 2 or _flat(points):
+        return False
+    xs, ys = points[0::2], points[1::2]
+    corners = list(zip(xs, ys, strict=True))
+    held = False
+    for (x1, y1), (x2, y2) in zip(corners, corners[1:] + corners[:1], strict=True):
+        if _on_segment(x, y, x1, y1, x2, y2):
+            return True
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            held = not held
+    return held
+
+
+def _flat(points: Sequence[float]) -> bool:
+    """All the points on one line: an outline with no inside (never the signed size, whose lobes
+    cancel on an outline that crosses itself)."""
+    xs, ys = points[0::2], points[1::2]
+    return all(
+        abs((xs[1] - xs[0]) * (y - ys[0]) - (ys[1] - ys[0]) * (x - xs[0])) <= _ON_EDGE
+        and abs((x - xs[0]) * (ys[-1] - ys[0]) - (y - ys[0]) * (xs[-1] - xs[0])) <= _ON_EDGE
+        for x, y in zip(xs, ys, strict=True)
+    )
+
+
+def crosses(points: Sequence[float]) -> bool:
+    """Whether the outline crosses itself (two edges that are not neighbours meet)."""
+    xs, ys = points[0::2], points[1::2]
+    corners = list(zip(xs, ys, strict=True))
+    edges = list(zip(corners, corners[1:] + corners[:1], strict=True))
+    n = len(edges)
+
+    def side(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> float:
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    for i in range(n):
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
+                continue  # (neighbours through the closing edge)
+            (p1, p2), (q1, q2) = edges[i], edges[j]
+            if side(p1, p2, q1) * side(p1, p2, q2) < 0 and side(q1, q2, p1) * side(q1, q2, p2) < 0:
+                return True
+    return False
+
+
+def area_size(points: Sequence[float]) -> float:
+    """The outline's size in fractions of the picture (the shoelace sum, closed; a crossing
+    outline's lobes may cancel). Only for comparing two outlines of one map: the smaller one that
+    holds a pin is the nearer answer ("inside Bryn Shander" before "inside Icewind Dale")."""
+    if len(points) < 6 or len(points) % 2:
+        return 0.0
+    xs, ys = list(points[0::2]), list(points[1::2])
+    twice = sum(
+        x1 * y2 - x2 * y1
+        for x1, y1, x2, y2 in zip(xs, ys, xs[1:] + xs[:1], ys[1:] + ys[:1], strict=True)
+    )
+    return abs(twice) / 2
+
+
+def holder(pin: Pin, areas: Sequence[Area]) -> Area | None:
+    """The smallest of this map's outlines that holds the pin, never the pin's own place's. None
+    when none does, when the two smallest are the same size, or when more than one holds it and one
+    of those crosses itself (its lobes cancel in the size, so which is smaller isn't known): a tie
+    is never settled by a guess."""
+    holding = sorted(
+        (
+            a for a in areas
+            if a.map_id == pin.map_id and a.place_id != pin.place_id
+            and inside(pin.x, pin.y, a.points)
+        ),
+        key=lambda a: (area_size(a.points), a.place_id),
+    )  # fmt: skip
+    if not holding:
+        return None
+    if len(holding) > 1 and (
+        area_size(holding[0].points) == area_size(holding[1].points)
+        or any(crosses(a.points) for a in holding)
+    ):
+        return None
+    return holding[0]
 
 
 def answer(
