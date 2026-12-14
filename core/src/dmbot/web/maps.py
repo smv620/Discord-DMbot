@@ -73,7 +73,62 @@ async def read_features(db: Database, session: Session, ref: str, map_id: str) -
     if got.get("status") != "ok":
         raise RecapError("not_found")
     out: dict[str, Any] = {k: got[k] for k in ("audience", "scale", "grid", "north", "features")}
+    out["roads"] = await _roads(db, session, guild_id, campaign_id, map_id, got["scale"])
     return out
+
+
+async def _roads(
+    db: Database,
+    session: Session,
+    guild_id: int,
+    campaign_id: str,
+    map_id: str,
+    scale: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """The roads the DM may trace on this map (#5530, migration 0689): each `{id, label, traced,
+    current}` and, for a traced road, `lengthWords` ("about 42 miles", worked out here from the
+    DM's line, the picture's size and the map's scale; none with no scale: DMbot never guesses) and
+    `points` (fractions across then down). A road that has ended stays listed while it has a trace,
+    `current` false, so the DM can take it off."""
+    from dmbot.maps import measure
+
+    async with db.user(session.user_id, session=session.id_hash) as conn:
+        await _scoped(conn, guild_id)
+        cur = await conn.execute(
+            "SELECT dmbot_web_map_roads(%s, %s, %s) AS r", (guild_id, campaign_id, map_id)
+        )
+        found = await cur.fetchone()
+    got = found["r"] if found else None
+    if got is None or got.get("status") != "ok":
+        return []
+    width, height = got.get("width"), got.get("height")
+    roads: list[dict[str, Any]] = []
+    for r in got["roads"]:
+        row: dict[str, Any] = {
+            "id": str(r["id"]),
+            "label": str(r["label"]),
+            "traced": bool(r["traced"]),
+            "current": bool(r["current"]),
+        }
+        if row["traced"]:
+            row["points"] = [float(v) for v in r["points"]]
+            said = None
+            if scale and width and height:
+                info = measure.MapInfo(
+                    "", "", "other", int(width), int(height), float(scale["value"]),
+                    str(scale["unit"]), 0.0, False,
+                )  # fmt: skip
+                length = measure.trace_length(info, row["points"])
+                said = measure.rounded(length, info.unit) if length is not None else None
+            if said:
+                row["lengthWords"] = f"about {said}"
+        roads.append(row)
+    return roads
+
+
+# A traced road: 2 to 60 points (`store.TRACE_MAX_POINTS`, the same number as the queue door's text
+# shape in migration 0689).
+TRACE_MAX = 60
 
 
 def _map_id(value: object) -> str:
@@ -181,3 +236,34 @@ async def queue_pin(db: Database, session: Session, ref: str, map_id: str, body:
         "maps-pin",
         f"{_map_id(map_id)} {pin} {_fraction(at[0])} {_fraction(at[1])}",
     )
+
+
+async def queue_trace(db: Database, session: Session, ref: str, map_id: str, body: object) -> str:
+    """The DM traces a road (#5530): `{road, points: [[x, y], ...]}`, 2 to 60 points as fractions of
+    the picture (only a DM; the bot checks the road is a kept one with a place pinned on this
+    map)."""
+    if not isinstance(body, dict):
+        raise RecapError("bad_action")
+    road, points = body.get("road"), body.get("points")
+    if not isinstance(road, str) or not MAP_ID.fullmatch(road):
+        raise RecapError("bad_action")
+    if not isinstance(points, list) or not 2 <= len(points) <= TRACE_MAX:
+        raise RecapError("bad_action")
+    flat: list[str] = []
+    for point in points:
+        if not isinstance(point, list) or len(point) != 2:
+            raise RecapError("bad_action")
+        flat += [_fraction(point[0]), _fraction(point[1])]
+    return await _queue(
+        db, session, ref, "maps-trace", f"{_map_id(map_id)} {road} {' '.join(flat)}"
+    )
+
+
+async def queue_trace_clear(
+    db: Database, session: Session, ref: str, map_id: str, body: object
+) -> str:
+    """The DM takes its trace of a road off the map (#5530; only a DM; the bot checks)."""
+    road = body.get("road") if isinstance(body, dict) else None
+    if not isinstance(road, str) or not MAP_ID.fullmatch(road):
+        raise RecapError("bad_action")
+    return await _queue(db, session, ref, "maps-trace-clear", f"{_map_id(map_id)} {road}")

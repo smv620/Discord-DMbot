@@ -61,5 +61,7 @@ class WhatThePageMaySend(unittest.IsolatedAsyncioTestCase):
         # 0487 named five; 0498 added `maps-add` (a map sent from the page); 0688 the DM's
         # own scale and pin move
         self.assertEqual(
-            set(door.ACTIONS) | {"maps-add", "maps-scale", "maps-pin"}, set(MAPS_PAGE_ACTIONS)
+            set(door.ACTIONS)
+            | {"maps-add", "maps-scale", "maps-pin", "maps-trace", "maps-trace-clear"},
+            set(MAPS_PAGE_ACTIONS),
         )

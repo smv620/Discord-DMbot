@@ -18,12 +18,12 @@ import dataclasses
 import math
 import re
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from dmbot.db import Conn, Database
-from dmbot.memory._changes import MAP_FACTS, MAP_FEATURES, MAPS
+from dmbot.memory._changes import ENTITIES, MAP_FACTS, MAP_FEATURES, MAPS, RELATIONS
 from dmbot.memory.models import Written, new_id
 from dmbot.memory.store import MemoryStore
 from dmbot.pictures.store import MB, Usage, _lock, _usage
@@ -31,7 +31,7 @@ from dmbot.pictures.store import MB, Usage, _lock, _usage
 if TYPE_CHECKING:
     from dmbot.maps.disagree import Direction, Distance
     from dmbot.maps.legs import Route, Total
-    from dmbot.maps.measure import MapInfo, Pin
+    from dmbot.maps.measure import MapInfo, Pin, Trace
     from dmbot.maps.measure_words import NotShown
     from dmbot.maps.said_phrases import Said
     from dmbot.memory._changes import Changes
@@ -61,6 +61,49 @@ NO_SIZE = "DMbot doesn't know this picture's size yet. Try again in a minute."
 SAME_POINT = "Those two points are the same place. Click two different points."
 BAD_DISTANCE = "Type a distance bigger than zero."
 NO_PIN = "That pin isn't on this map any more."
+# The DM's traced road (#5530, MapBot slice 5b): 2 to 60 points, one line per road per map.
+TRACE_MAX_POINTS = 60
+NO_ROAD = "That road isn't on this map's list any more."
+TOO_FEW = "A road needs at least two points."
+
+
+async def _dm_trace(w: Changes, map_id: str, road_id: str) -> dict[str, Any] | None:
+    """The DM's own trace of this road on this map, if there is one."""
+    rows = await w.select(
+        MAP_FEATURES,
+        " AND map_id = %s AND relation_id = %s AND shape = 'path' AND source = 'dm'"
+        " AND status <> 'rejected'",
+        [map_id, road_id],
+    )
+    return rows[0] if rows else None
+
+
+async def _traceable_road(w: Changes, map_id: str, road_id: str) -> str:
+    """The road's words ("A to B", for the trace's label) when it is a kept, current `route_to`
+    with a place pinned on this map; else a refusal. A road with neither end on the map can't
+    be traced on it (Supervisor's ruling on #5530)."""
+    road = await w.get(RELATIONS, road_id)
+    if (
+        road is None
+        or road["predicate"] != "route_to"
+        or road["status"] != "confirmed"
+        or road["to_session_at"] is not None
+    ):
+        raise MapError(NO_ROAD)
+    ends = [str(road["subject_id"]), str(road["object_id"])]
+    pins = await w.select(
+        MAP_FEATURES,
+        " AND map_id = %s AND shape = 'pin' AND status <> 'rejected' AND place_id = ANY(%s)",
+        [map_id, ends],
+    )
+    if not pins:
+        raise MapError(NO_ROAD)
+    names = []
+    for end in ends:
+        entity = await w.get(ENTITIES, end, lock=False)
+        names.append(str(entity["name"]) if entity else "?")
+    names.sort()  # (a road runs both ways: alphabetical, as the website's door words it)
+    return f"{names[0]} to {names[1]}"
 
 
 class MapError(Exception):
@@ -173,6 +216,37 @@ def _seen(viewer: Viewer) -> str:
     if viewer.table:
         return f" AND ((audience = 'table' AND use_ok IS TRUE){own})"
     return f" AND (FALSE{own})"
+
+
+async def traces_between(
+    conn: Conn, guild_id: int, campaign_id: str, a: str, b: str
+) -> list[Trace]:
+    """The roads the DM traced that join these two places (#5530): the DM's own confirmed lines of
+    a kept, current `route_to`, whichever way it runs. Which maps the asker may see is
+    `measure.answer`'s filter, and which roads the asker knows is the caller's."""
+    from dmbot.maps import measure
+
+    cur = await conn.execute(
+        "SELECT f.map_id, f.relation_id, r.subject_id, r.object_id, f.points"
+        " FROM map_features f JOIN memory_relations r ON r.guild_id = f.guild_id"
+        " AND r.campaign_id = f.campaign_id AND r.id = f.relation_id"
+        " WHERE f.guild_id = %s AND f.campaign_id = %s AND f.shape = 'path'"
+        " AND f.source = 'dm' AND f.status = 'confirmed' AND r.predicate = 'route_to'"
+        " AND r.status = 'confirmed' AND r.to_session_at IS NULL"
+        " AND ((r.subject_id = %s AND r.object_id = %s)"
+        " OR (r.subject_id = %s AND r.object_id = %s))",
+        (guild_id, campaign_id, a, b, b, a),
+    )
+    return [
+        measure.Trace(
+            str(r["map_id"]),
+            str(r["relation_id"]),
+            str(r["subject_id"]),
+            str(r["object_id"]),
+            tuple(float(v) for v in r["points"]),
+        )
+        for r in await cur.fetchall()
+    ]
 
 
 async def maps_and_pins(
@@ -782,6 +856,70 @@ class MapStore:
             )
             return Written(_map(current), w.batch)
 
+    async def set_trace(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        map_id: str,
+        road_id: str,
+        points: Sequence[tuple[float, float]],
+    ) -> Written[Map]:
+        """The DM traces a road on a map (#5530): a line of 2 to 60 points as fractions of the
+        picture, kept as the map's own `path` feature for that road (`source = dm`, `status =
+        confirmed`), so measuring can follow the road (`measure.trace_length`) and a later read
+        never touches it (`positions.record_in` only ties pins). One line per road per map: a
+        second trace changes the first row's points rather than adding a row (the database
+        enforces it, migration 0689), and it is one batch, so Undo puts the old line back (or takes
+        the new one off). The road must be a kept, current `route_to` with a place pinned on this
+        map. The caller has checked this is a DM."""
+        if len(points) < 2:
+            raise MapError(TOO_FEW)
+        if len(points) > TRACE_MAX_POINTS or not all(
+            math.isfinite(x) and math.isfinite(y) and 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0
+            for x, y in points
+        ):
+            raise MapError(BAD)
+        flat = [float(v) for point in points for v in point]
+        async with self._memory.map_write(guild_id, campaign_id) as w:
+            await _lock(w.conn, guild_id, campaign_id)
+            current = await w.get(MAPS, map_id)
+            if current is None:
+                raise MapError(GONE)
+            if current["use_ok"] is not True:
+                raise MapError(NOT_YET)
+            label = await _traceable_road(w, map_id, road_id)
+            old = await _dm_trace(w, map_id, road_id)
+            if old is not None:
+                await w.update(MAP_FEATURES, str(old["id"]), {"points": flat})
+            else:
+                await w.insert(
+                    MAP_FEATURES,
+                    {
+                        "id": new_id(), "map_id": map_id, "shape": "path", "points": flat,
+                        "place_id": None, "relation_id": road_id, "fact_id": None,
+                        "label": label[:80], "status": "confirmed", "source": "dm",
+                        "created_at": w.now,
+                    },
+                )  # fmt: skip
+            return Written(_map(current), w.batch)
+
+    async def clear_trace(
+        self, guild_id: int, campaign_id: str, map_id: str, road_id: str
+    ) -> Written[Map]:
+        """Take the DM's trace of a road off a map (#5530), as one batch Undo can put back. A road
+        that has ended still lets its trace go (it is the DM's own work, never deleted silently),
+        so only the map and the trace are checked. The caller has checked this is a DM."""
+        async with self._memory.map_write(guild_id, campaign_id) as w:
+            await _lock(w.conn, guild_id, campaign_id)
+            current = await w.get(MAPS, map_id)
+            if current is None:
+                raise MapError(GONE)
+            old = await _dm_trace(w, map_id, road_id)
+            if old is None:
+                raise MapError(NO_ROAD)
+            await w.delete(MAP_FEATURES, str(old["id"]))
+            return Written(_map(current), w.batch)
+
     async def remove_map(self, guild_id: int, campaign_id: str, map_id: str) -> Written[Map | None]:
         """Take a picture's map status away (a DM can always; its poster can too). The picture
         stays a picture, no longer permanent (Supervisor's ruling on #4344: a pin the DM set before
@@ -1124,6 +1262,7 @@ class MapStore:
                 return None
             if asked.kind == measure_phrase.LONG:
                 return await _trip(scope, a, b, asked, rules)
+            known: set[str] | None = None
             if asked.kind == measure_phrase.FAR:
                 cur = await scope.conn.execute(
                     "SELECT 1 FROM memory_relations WHERE guild_id = %s AND campaign_id = %s"
@@ -1137,7 +1276,6 @@ class MapStore:
                 # (#4260 10d: no road between them, but a chain of roads with a length on some leg:
                 # the legs. A player's only among the roads and places the party knows, so a
                 # route the party doesn't know leaves today's answer as it was: no hint of it)
-                known: set[str] | None = None
                 if not dm:
                     statements = await gate.load(scope)
                     if (statements.player_characters or table.characters) and shown is not None:
@@ -1149,8 +1287,19 @@ class MapStore:
                     if route is not None and any(leg.road.length_words for leg in route[0].legs):
                         return legs_words.route(route[0], route[2], route[1])
             maps, pins = await maps_and_pins(scope.conn, guild_id, campaign_id, [a, b], dm=dm)
+            traces: list[Trace] = []
+            if asked.kind == measure_phrase.FAR and (dm or known is not None):
+                # (#5530: a road the DM traced, only for a road the asker knows; a player's maps
+                # are the table's, filtered again by `measure.answer`)
+                traces = [
+                    t
+                    for t in await traces_between(scope.conn, guild_id, campaign_id, a, b)
+                    if dm or (known is not None and t.road_id in known)
+                ]
         # (the names as the asker said them, so a misheard name is easy to spot)
-        return measure.answer(asked.kind, maps, pins, (a, asked.a), (b, asked.b), dm=dm)
+        return measure.answer(
+            asked.kind, maps, pins, (a, asked.a), (b, asked.b), dm=dm, traces=traces
+        )
 
     async def road_off(self, guild_id: int, campaign_id: str, relation_id: str) -> RoadOff | None:
         """This road's stated length against the kept maps (#4670 4c): the disagreement, or None
