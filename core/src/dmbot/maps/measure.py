@@ -46,6 +46,48 @@ class Pin:
     y: float  # down, 0 to 1
 
 
+@dataclass(frozen=True, slots=True)
+class Trace:
+    """A road the DM traced on a map (#5530): the line, as fractions (across, down, in pairs), and
+    the two places the road joins."""
+
+    map_id: str
+    road_id: str
+    a: str
+    b: str
+    points: tuple[float, ...]
+
+
+def trace_length(m: MapInfo, points: Sequence[float]) -> float | None:
+    """The whole traced line in the map's unit: the sum of its segments in the picture's pixels
+    times the scale; None with no scale or no size, as `distance`. The line is the DM's own, so it
+    is measured as drawn, never clipped to the road's two pins."""
+    if m.per_px is None or not m.width or not m.height or len(points) < 4:
+        return None
+    xs, ys = points[0::2], points[1::2]
+    pixels = sum(
+        math.hypot((x2 - x1) * m.width, (y2 - y1) * m.height)
+        for x1, y1, x2, y2 in zip(xs, ys, xs[1:], ys[1:], strict=False)
+    )
+    return pixels * m.per_px
+
+
+def along_a_road(
+    maps: Sequence[MapInfo], traces: Sequence[Trace], a: str, b: str
+) -> tuple[MapInfo, float] | None:
+    """The map to answer from and the length along the DM's traced road between a and b (§9, third
+    in the order): among the maps with a scale and a trace of a road joining them, the most
+    detailed one (`DETAIL`, as `choose`), newest first. None when there is none."""
+    by_id = {m.id: m for m in maps if m.per_px and m.width and m.height}
+    found = [(by_id[t.map_id], t) for t in traces if t.map_id in by_id and {t.a, t.b} == {a, b}]
+    found.sort(key=lambda mt: (DETAIL.get(mt[0].kind, 5), -mt[0].created_at, mt[0].id))
+    for m, t in found:
+        length = trace_length(m, t.points)
+        if length is not None:
+            return m, length
+    return None
+
+
 def distance(m: MapInfo, a: Pin, b: Pin) -> float | None:
     """The straight line from a to b in the map's unit, or None with no scale or no size."""
     if m.per_px is None or not m.width or not m.height:
@@ -124,6 +166,7 @@ def answer(
     b: tuple[str, str],
     *,
     dm: bool,
+    traces: Sequence[Trace] = (),
 ) -> str:
     """The answer's words, `kind` "far" or "way", for the places a and b as (id, name), in the
     order the question gave them. Always an answer: a number, a direction, or what is missing, with
@@ -132,6 +175,15 @@ def answer(
     (a_id, a_name), (b_id, b_name) = a, b
     seen = {m.id for m in maps}
     pins = [p for p in pins if p.map_id in seen]
+    if kind == "far":
+        # (a road the DM traced beats a straight line, §9: said "along the road", never "straight")
+        along = along_a_road(maps, [t for t in traces if t.map_id in seen], a[0], b[0])
+        if along is not None:
+            on, length = along
+            amount = rounded(length, on.unit)
+            if amount is None:
+                return words.at_most_along(SMALLEST[on.unit], a[1], b[1], on.title)
+            return words.far_along(amount, a[1], b[1], on.title)
     if not any(p.place_id == a_id for p in pins):
         return words.not_on_a_map(a_name, dm=dm)
     if not any(p.place_id == b_id for p in pins):

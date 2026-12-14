@@ -385,3 +385,125 @@ class TheWorkbench(MapsDoor):
         for body in bad_pins:
             with self.assertRaises(RecapError, msg=body):
                 await web_maps.queue_pin(self.web, self.session, self.cref, self.dm_map, body)
+
+    async def road(self) -> str:
+        """A kept road from Targos (pinned on the map) to another kept place."""
+        targos = (await self.sql_rows("SELECT id FROM memory_entities WHERE name = 'Targos'"))[0]
+        await self.add_place("Bryn Shander")
+        bryn = (await self.sql_rows("SELECT id FROM memory_entities WHERE name = 'Bryn Shander'"))[
+            0
+        ]
+        made = await self.memory.add_relation(
+            self.g, self.one.id, targos["id"], "route_to", bryn["id"], source="dm",
+            confidence=1.0, status="confirmed",
+        )  # fmt: skip
+        return made.value[0].id
+
+    async def test_a_road_is_traced_listed_with_its_length_and_taken_off_with_undo(self) -> None:
+        road = await self.road()
+        listed = (await web_maps.read_features(self.web, self.session, self.cref, self.dm_map))[
+            "roads"
+        ]
+        self.assertEqual(
+            listed,
+            [{"id": road, "label": "Bryn Shander to Targos", "traced": False, "current": True}],
+        )
+        done = await self.act("maps-trace", f"{self.dm_map} {road} 0.2 0.5 0.5 0.1 0.8 0.5")
+        self.assertEqual(done.error, "")
+        (row,) = await self.sql_rows(
+            "SELECT points, source, relation_id FROM map_features WHERE shape = 'path'"
+        )
+        self.assertEqual(
+            (row["points"], row["source"], row["relation_id"]),
+            ([0.2, 0.5, 0.5, 0.1, 0.8, 0.5], "dm", road),
+        )
+        (traced,) = (await web_maps.read_features(self.web, self.session, self.cref, self.dm_map))[
+            "roads"
+        ]
+        self.assertEqual((traced["traced"], traced["lengthWords"]), (True, "about 88 miles"))
+        (batch,) = done.batches
+        self.assertEqual((await self.act("maps-undo", str(batch))).error, "")
+        self.assertEqual(await self.sql_rows("SELECT 1 FROM map_features WHERE shape = 'path'"), [])
+        again = await self.act("maps-trace", f"{self.dm_map} {road} 0.2 0.5 0.8 0.5")
+        cleared = await self.act("maps-trace-clear", f"{self.dm_map} {road}")
+        self.assertEqual((again.error, cleared.error), ("", ""))
+        self.assertEqual(await self.sql_rows("SELECT 1 FROM map_features WHERE shape = 'path'"), [])
+
+    async def test_a_road_that_ended_stays_listed_with_its_trace_so_it_can_be_removed(self) -> None:
+        road = await self.road()
+        await self.act("maps-trace", f"{self.dm_map} {road} 0.2 0.5 0.8 0.5")
+        await self.sql("UPDATE memory_relations SET to_session_at = 1 WHERE id = %s", road)
+        (listed,) = (await web_maps.read_features(self.web, self.session, self.cref, self.dm_map))[
+            "roads"
+        ]
+        self.assertEqual((listed["traced"], listed["current"]), (True, False))
+        self.assertEqual((await self.act("maps-trace-clear", f"{self.dm_map} {road}")).error, "")
+
+    async def test_each_trace_refusal_comes_back_as_a_code_the_page_words(self) -> None:
+        road = await self.road()
+        none = await self.act("maps-trace", f"{self.dm_map} {'0' * 32} 0.2 0.5 0.8 0.5")
+        self.assertEqual(none.error, "map_no_road")
+        nothing = await self.act("maps-trace-clear", f"{self.dm_map} {road}")
+        self.assertEqual(nothing.error, "map_no_road")  # (nothing traced to take off)
+        waiting = await self.act("maps-trace", f"{self.bobs} {road} 0.2 0.5 0.8 0.5")
+        self.assertEqual(waiting.error, "map_not_yet")
+
+    async def test_the_door_refuses_a_bad_trace_shape_and_a_player_cannot_queue_one(self) -> None:
+        road = "1" * 32
+        points = " ".join(["0.5 0.5"] * 61)
+        for action, text in (
+            ("maps-trace", f"{self.dm_map} {road} 0.5 0.5"),  # (one point)
+            ("maps-trace", f"{self.dm_map} {road} {points}"),  # (61 points)
+            ("maps-trace", f"{self.dm_map} {road} 0.5 0.5 0.5"),  # (half a point)
+            ("maps-trace", f"{self.dm_map} {road} 0.5 1.5"),
+            ("maps-trace", f"{self.dm_map} nope 0.5 0.5 0.6 0.6"),
+            ("maps-trace-clear", f"{self.dm_map}"),
+            ("maps-trace-clear", f"{self.dm_map} {road} 0.5"),
+        ):
+            self.assertEqual((await self.add_action(action, text))["status"], "bad_text", text)
+        sixty = " ".join(["0.5 0.5"] * 60)
+        self.assertEqual(
+            (await self.add_action("maps-trace", f"{self.dm_map} {road} {sixty}"))["status"], "ok"
+        )  # (the cap itself is allowed, and fits the table's text limit)
+        self.assertIsNone(
+            await self.add_action(
+                "maps-trace", f"{self.dm_map} {road} 0.1 0.1 0.2 0.2", who=self.player
+            )
+        )
+
+    async def test_the_web_module_words_a_trace_exactly(self) -> None:
+        sent: list[tuple[str, str]] = []
+
+        async def record(_db: Any, _s: Any, _ref: str, *, action: str, text: str, **_k: Any) -> str:
+            sent.append((action, text))
+            return "a"
+
+        from unittest.mock import patch
+
+        road = "2" * 32
+        with patch.object(relationships, "_queue", record):
+            await web_maps.queue_trace(
+                self.web, self.session, self.cref, self.dm_map,
+                {"road": road, "points": [[0.1, 0.2], [0.3456789, 1]]},
+            )  # fmt: skip
+            await web_maps.queue_trace_clear(
+                self.web, self.session, self.cref, self.dm_map, {"road": road}
+            )
+        self.assertEqual(
+            sent,
+            [
+                ("maps-trace", f"{self.dm_map} {road} 0.1 0.2 0.3457 1"),
+                ("maps-trace-clear", f"{self.dm_map} {road}"),
+            ],
+        )
+        for body in (
+            None, {}, {"road": road}, {"road": "x", "points": [[0, 0], [1, 1]]},
+            {"road": road, "points": [[0, 0]]},
+            {"road": road, "points": [[0, 0]] * 61},
+            {"road": road, "points": [[0, 0], [1]]},
+            {"road": road, "points": [[0, 0], [1, "1"]]},
+        ):  # fmt: skip
+            with self.assertRaises(RecapError, msg=body):
+                await web_maps.queue_trace(self.web, self.session, self.cref, self.dm_map, body)
+        with self.assertRaises(RecapError):
+            await web_maps.queue_trace_clear(self.web, self.session, self.cref, self.dm_map, {})

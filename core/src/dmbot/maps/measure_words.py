@@ -42,6 +42,18 @@ def at_most(limit: str, a: str, b: str, map_title: str) -> str:
     return f"About {limit} or less from {a} to {b} in a straight line, on {on_map(map_title)}."
 
 
+def far_along(amount: str, a: str, b: str, map_title: str) -> str:
+    """'About 42 miles from Bryn Shander to Targos along the road, on the Icewind Dale map.' (the
+    DM traced the road, #5530; still "about", as every measured answer)."""
+    return f"About {amount} from {a} to {b} along the road, on {on_map(map_title)}."
+
+
+def at_most_along(limit: str, a: str, b: str, map_title: str) -> str:
+    """Shorter than the map can tell, along a traced road: 'About a mile or less from … along the
+    road'."""
+    return f"About {limit} or less from {a} to {b} along the road, on {on_map(map_title)}."
+
+
 def way(place: str, direction: str, from_place: str, map_title: str, *, north_known: bool) -> str:
     """'Bryn Shander is about north-east of Targos on the Icewind Dale map.' With north assumed:
     '… on the Icewind Dale map, if north is at the top.' (One of eight directions is never exact,
