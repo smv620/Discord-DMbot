@@ -2000,6 +2000,7 @@ class DMBot(RecapFeatures, commands.AutoShardedBot):
                     self.sidebar_answers,
                     self._map_measure,
                     on=lambda: self.settings.map_measure_on,
+                    where_on=lambda: self.settings.map_layers_on,  # (#5536)
                     maps_page=lambda: (
                         f"{self.settings.site_url}/account/maps" if self.settings.site_url else ""
                     ),

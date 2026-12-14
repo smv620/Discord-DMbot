@@ -35,6 +35,8 @@ Measure = Callable[[Any, measure_phrase.Asked, bool], Awaitable[str | words.NotS
 
 def _restated(asked: measure_phrase.Asked) -> str:
     """The question as the transcript keeps it."""
+    if asked.kind == measure_phrase.WHERE:
+        return f"where is {asked.a}"
     if asked.kind == measure_phrase.FAR:
         return f"how far from {asked.a} to {asked.b}"
     if asked.kind == measure_phrase.LONG:
@@ -52,16 +54,20 @@ class MapMeasuring:
         *,
         on: Callable[[], bool],
         maps_page: Callable[[], str] = lambda: "",
+        where_on: Callable[[], bool] = lambda: False,
     ) -> None:
         self.inner = inner
         self._measure = measure
         self._on = on
         self._maps_page = maps_page
+        # ("where is X" from the DM's outlines, #5536: needs DMBOT_MAP_LAYERS as well as `on`,
+        # DMBOT_MAP_MEASURE; every "where is …" then costs one database read before the engine)
+        self._where_on = where_on
 
     async def answer(
         self, campaign: Any, question: str, *, asker_id: int, scene: str, table: bool = False
     ) -> Any:
-        asked = measure_phrase.read(question) if self._on() else None
+        asked = measure_phrase.read(question, where=self._where_on()) if self._on() else None
         if asked is not None:
             # The plan's check comes first, as for any answer (an engine without one has none).
             check = getattr(self.inner, "_gate", None)
