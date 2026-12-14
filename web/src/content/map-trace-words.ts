@@ -38,4 +38,11 @@ export const mapTraceWords = {
   notAllowed: "Only a DM can change this.",
   slow: "DMbot is slow to answer. Check the road in a minute before you try again.",
   couldNot: "That didn't work. Nothing changed. Try again, or reload the page.",
+  // Removing a trace (#5533): the DM takes a road's line off the picture, with Undo.
+  removeTrace: "Remove the trace",
+  removing: "Removing the trace…",
+  removed: "🛣️ Trace removed.",
+  putBack: "Trace put back as it was.",
+  ended: " (no longer a road)",
+  endedLine: "This road isn't on your list any more.",
 } as const;

@@ -48,16 +48,22 @@ export default function MapTrace({
   const [busy, setBusy] = useState(false);
   const [badNumber, setBadNumber] = useState(false); // a typed number outside 0 to 100 was refused: say so
   // `road`: a saved road, whose words are made from the next read of the roads (its length is only known then)
-  const [said, setSaid] = useState<{ ok: boolean; text: string; batch: number | null; road?: string } | null>(null);
+  const [said, setSaid] = useState<{ ok: boolean; text: string; batch: number | null; road?: string; back?: string } | null>(null);
   const open = tracing !== null;
   const points = tracing?.points ?? [];
+  // A road that is no longer a road (its trace kept, its line not on the list any more) shows only Remove (#5533).
+  const listed = roads.filter((r) => r.current || r.traced);
+  const picked = roads.find((r) => r.id === tracing?.road);
+  // (fails closed: a picked road that is not on the list any more is shown as ended, with only Remove)
+  const ended = tracing !== null && tracing.road !== "" && picked?.current !== true;
 
   function pick(id: string): void {
     setSaid(null);
     const road = roads.find((r) => r.id === id);
-    // (a road that is already traced starts from its line, so the DM can fix a bend instead of drawing it again)
+    // (a road that is already traced starts from its line, so the DM can fix a bend instead of drawing it again;
+    // a road that ended starts with no points, so its old line is not drawn and a tap adds nothing)
     const line: [number, number][] = [];
-    for (let i = 0; road?.points && i + 1 < road.points.length; i += 2) line.push([road.points[i]!, road.points[i + 1]!]);
+    if (road?.current !== false) for (let i = 0; road?.points && i + 1 < road.points.length; i += 2) line.push([road.points[i]!, road.points[i + 1]!]);
     setTracing({ road: id, points: line });
   }
 
@@ -98,12 +104,28 @@ export default function MapTrace({
     }
   }
 
-  async function undo(batch: number): Promise<void> {
+  async function removeTrace(): Promise<void> {
+    if (!tracing || !api.clearMapTrace) return;
+    setBusy(true);
+    setSaid(null);
+    try {
+      const made = await api.clearMapTrace(campaignRef, map, tracing.road);
+      setSaid({ ok: true, text: w.removed, batch: made.batch, back: w.putBack });
+      setTracing(null);
+      changed();
+    } catch (error) {
+      setSaid({ ok: false, text: (error instanceof ApiError && refusals[error.kind]) || w.couldNot, batch: null });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undo(batch: number, back: string = w.undone): Promise<void> {
     if (!api.changeMaps) return;
     setBusy(true);
     try {
       await api.changeMaps(campaignRef, { action: "undo", batch });
-      setSaid({ ok: true, text: w.undone, batch: null });
+      setSaid({ ok: true, text: back, batch: null });
       changed();
     } catch {
       setSaid({ ok: false, text: w.undoCouldNot, batch: null });
@@ -122,20 +144,21 @@ export default function MapTrace({
       {open && (
         <fieldset class="stack" aria-label={w.heading} aria-busy={busy}>
           <p class="small">{w.how}</p>
-          {roads.length === 0 ? (
+          {listed.length === 0 ? (
             <p class="muted">{w.noRoads}</p>
           ) : (
             <label>
               {w.pickRoad}
               <select value={tracing!.road} onChange={(e) => pick((e.currentTarget as HTMLSelectElement).value)}>
                 <option value="">{w.chooseRoad}</option>
-                {roads.map((r) => (
-                  <option key={r.id} value={r.id}>{`${r.label}${r.traced ? w.tracedMark : ""}${r.lengthWords ? `, ${r.lengthWords}` : ""}`}</option>
+                {listed.map((r) => (
+                  <option key={r.id} value={r.id}>{`${r.label}${r.traced ? w.tracedMark : ""}${r.lengthWords ? `, ${r.lengthWords}` : ""}${r.current ? "" : w.ended}`}</option>
                 ))}
               </select>
             </label>
           )}
-          {tracing!.road !== "" && (
+          {tracing!.road !== "" && ended && <p class="small" role="status">{w.endedLine}</p>}
+          {tracing!.road !== "" && !ended && (
             <div class="stack">
               <h4 class="small">{w.points}</h4>
               {points.length === 0 && <p class="muted" role="status">{w.noPoints}</p>}
@@ -168,8 +191,16 @@ export default function MapTrace({
               <p class="row">
                 <button type="button" class="button" disabled={busy} onClick={() => void save()}>{busy ? w.saving : w.save}</button>
                 <button type="button" class="button secondary" disabled={busy} onClick={() => { setTracing(null); setSaid(null); }}>{w.cancel}</button>
+                {picked?.traced && (
+                  <button type="button" class="button secondary" disabled={busy} onClick={() => void removeTrace()}>{busy ? w.removing : w.removeTrace}</button>
+                )}
               </p>
             </div>
+          )}
+          {tracing!.road !== "" && ended && picked?.traced && (
+            <p class="row">
+              <button type="button" class="button secondary" disabled={busy} onClick={() => void removeTrace()}>{busy ? w.removing : w.removeTrace}</button>
+            </p>
           )}
         </fieldset>
       )}
@@ -179,7 +210,7 @@ export default function MapTrace({
           {said.ok && said.batch !== null && (
             <>
               {" "}{w.wrong}{" "}
-              <button type="button" class="button secondary" disabled={busy} onClick={() => void undo(said.batch!)}>{busy ? w.undoing : w.undo}</button>
+              <button type="button" class="button secondary" disabled={busy} onClick={() => void undo(said.batch!, said.back)}>{busy ? w.undoing : w.undo}</button>
             </>
           )}
         </p>
