@@ -65,6 +65,10 @@ NO_PIN = "That pin isn't on this map any more."
 TRACE_MAX_POINTS = 60
 NO_ROAD = "That road isn't on this map's list any more."
 TOO_FEW = "A road needs at least two points."
+# The DM's outline of an area place (#5535, slice 5c): 3 to 60 points, one per place per map.
+AREA_MAX_POINTS = 60
+NO_AREA = "That place isn't one you can outline on this map."
+AREA_TOO_FEW = "An outline needs at least three points."
 
 
 async def _dm_trace(w: Changes, map_id: str, road_id: str) -> dict[str, Any] | None:
@@ -74,6 +78,17 @@ async def _dm_trace(w: Changes, map_id: str, road_id: str) -> dict[str, Any] | N
         " AND map_id = %s AND relation_id = %s AND shape = 'path' AND source = 'dm'"
         " AND status <> 'rejected'",
         [map_id, road_id],
+    )
+    return rows[0] if rows else None
+
+
+async def _dm_area(w: Changes, map_id: str, place_id: str) -> dict[str, Any] | None:
+    """The DM's own outline of this place on this map, if there is one."""
+    rows = await w.select(
+        MAP_FEATURES,
+        " AND map_id = %s AND place_id = %s AND shape = 'area' AND source = 'dm'"
+        " AND status <> 'rejected'",
+        [map_id, place_id],
     )
     return rows[0] if rows else None
 
@@ -917,6 +932,78 @@ class MapStore:
             old = await _dm_trace(w, map_id, road_id)
             if old is None:
                 raise MapError(NO_ROAD)
+            await w.delete(MAP_FEATURES, str(old["id"]))
+            return Written(_map(current), w.batch)
+
+    async def set_area(
+        self,
+        guild_id: int,
+        campaign_id: str,
+        map_id: str,
+        place_id: str,
+        points: Sequence[tuple[float, float]],
+    ) -> Written[Map]:
+        """The DM draws the outline of an area place on a map (#5535): 3 to 60 points as fractions
+        of the picture, kept as the map's own `area` feature for that place (`source = dm`,
+        `status = confirmed`, never tied to a layer fact: slice 8 is GraphEngineer's). One outline
+        per place per map: a second one changes the first row's points rather than adding a row
+        (the database enforces it, migration 0690), and it is one batch, so Undo puts the old
+        outline back (or takes the new one off). The place must be a kept place whose form is an
+        area (not water or a route). The last point joins the first; the first is not repeated.
+        The caller has checked this is a DM."""
+        if len(points) < 3:
+            raise MapError(AREA_TOO_FEW)
+        if len(points) > AREA_MAX_POINTS or not all(
+            math.isfinite(x) and math.isfinite(y) and 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0
+            for x, y in points
+        ):
+            raise MapError(BAD)
+        flat = [float(v) for point in points for v in point]
+        async with self._memory.map_write(guild_id, campaign_id) as w:
+            await _lock(w.conn, guild_id, campaign_id)
+            current = await w.get(MAPS, map_id)
+            if current is None:
+                raise MapError(GONE)
+            if current["use_ok"] is not True:
+                raise MapError(NOT_YET)
+            place = await w.get(ENTITIES, place_id, lock=False)
+            if (
+                place is None
+                or place["type"] != "place"
+                or place["status"] != "confirmed"
+                or place.get("form") is not None
+            ):
+                raise MapError(NO_AREA)
+            old = await _dm_area(w, map_id, place_id)
+            if old is not None:
+                await w.update(MAP_FEATURES, str(old["id"]), {"points": flat})
+            else:
+                await w.insert(
+                    MAP_FEATURES,
+                    {
+                        "id": new_id(), "map_id": map_id, "shape": "area", "points": flat,
+                        "place_id": place_id, "relation_id": None, "fact_id": None,
+                        "label": str(place["name"])[:80], "status": "confirmed", "source": "dm",
+                        "created_at": w.now,
+                    },
+                )  # fmt: skip
+            return Written(_map(current), w.batch)
+
+    async def clear_area(
+        self, guild_id: int, campaign_id: str, map_id: str, place_id: str
+    ) -> Written[Map]:
+        """Take the DM's outline of a place off a map (#5535), as one batch Undo can put back. A
+        place that has stopped being an area still lets its outline go (it is the DM's own work,
+        never deleted silently), so only the map and the outline are checked. The caller has
+        checked this is a DM."""
+        async with self._memory.map_write(guild_id, campaign_id) as w:
+            await _lock(w.conn, guild_id, campaign_id)
+            current = await w.get(MAPS, map_id)
+            if current is None:
+                raise MapError(GONE)
+            old = await _dm_area(w, map_id, place_id)
+            if old is None:
+                raise MapError(NO_AREA)
             await w.delete(MAP_FEATURES, str(old["id"]))
             return Written(_map(current), w.batch)
 
