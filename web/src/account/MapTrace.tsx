@@ -54,14 +54,16 @@ export default function MapTrace({
   // A road that is no longer a road (its trace kept, its line not on the list any more) shows only Remove (#5533).
   const listed = roads.filter((r) => r.current || r.traced);
   const picked = roads.find((r) => r.id === tracing?.road);
-  const ended = picked !== undefined && !picked.current;
+  // (fails closed: a picked road that is not on the list any more is shown as ended, with only Remove)
+  const ended = tracing !== null && tracing.road !== "" && picked?.current !== true;
 
   function pick(id: string): void {
     setSaid(null);
     const road = roads.find((r) => r.id === id);
-    // (a road that is already traced starts from its line, so the DM can fix a bend instead of drawing it again)
+    // (a road that is already traced starts from its line, so the DM can fix a bend instead of drawing it again;
+    // a road that ended starts with no points, so its old line is not drawn and a tap adds nothing)
     const line: [number, number][] = [];
-    for (let i = 0; road?.points && i + 1 < road.points.length; i += 2) line.push([road.points[i]!, road.points[i + 1]!]);
+    if (road?.current !== false) for (let i = 0; road?.points && i + 1 < road.points.length; i += 2) line.push([road.points[i]!, road.points[i + 1]!]);
     setTracing({ road: id, points: line });
   }
 
@@ -189,10 +191,13 @@ export default function MapTrace({
               <p class="row">
                 <button type="button" class="button" disabled={busy} onClick={() => void save()}>{busy ? w.saving : w.save}</button>
                 <button type="button" class="button secondary" disabled={busy} onClick={() => { setTracing(null); setSaid(null); }}>{w.cancel}</button>
+                {picked?.traced && (
+                  <button type="button" class="button secondary" disabled={busy} onClick={() => void removeTrace()}>{busy ? w.removing : w.removeTrace}</button>
+                )}
               </p>
             </div>
           )}
-          {tracing!.road !== "" && picked?.traced && (
+          {tracing!.road !== "" && ended && picked?.traced && (
             <p class="row">
               <button type="button" class="button secondary" disabled={busy} onClick={() => void removeTrace()}>{busy ? w.removing : w.removeTrace}</button>
             </p>

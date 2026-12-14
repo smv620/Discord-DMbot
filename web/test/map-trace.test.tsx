@@ -136,9 +136,12 @@ describe("Remove a trace", () => {
     await pickRoad();
     fireEvent.click(screen.getByRole("button", { name: w.removeTrace }));
     await screen.findByText(/Trace removed/);
-    expect(api.calls.some((c) => c.startsWith("clearMapTrace:"))).toBe(true);
+    const removed = api.calls.find((c) => c.startsWith("clearMapTrace:"))!;
+    expect(removed).toContain(`:${"1".repeat(32)}`);
+    expect(screen.queryByLabelText(w.pickRoad)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: w.undo }));
     await screen.findByText(w.putBack);
+    expect(api.calls.some((c) => c.startsWith("changeMaps:") && c.includes('"action":"undo"'))).toBe(true);
   });
 
   it("a road that was never traced has no Remove the trace button", async () => {
@@ -148,16 +151,21 @@ describe("Remove a trace", () => {
   });
 
   it("an ended road is marked as ended and offers only Remove, and a tap on the picture adds nothing", async () => {
-    await open("100.cmp1.ended");
+    const { api } = await open("100.cmp1.ended");
     fireEvent.click(screen.getByRole("button", { name: w.button }));
     expect(screen.getByRole("option", { name: new RegExp(w.ended.trim().replace(/[()]/g, "\\$&")) })).toBeTruthy();
     fireEvent.change(screen.getByLabelText(w.pickRoad), { target: { value: "2".repeat(32) } });
     await screen.findByText(w.endedLine);
     expect(screen.queryByRole("button", { name: w.save })).toBeNull();
     expect(screen.queryByRole("button", { name: w.addPoint })).toBeNull();
+    const marks = () => picture().querySelectorAll("span").length;
+    const before = marks();
     tap(20, 10);
-    expect(screen.queryByLabelText(w.across(1))).toBeNull();
-    expect(screen.getByRole("button", { name: w.removeTrace })).toBeTruthy();
+    expect(marks()).toBe(before);
+    expect(api.calls.some((c) => c.startsWith("traceMapRoad:"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: w.removeTrace }));
+    await screen.findByText(/Trace removed/);
+    expect(api.calls.some((c) => c.startsWith("clearMapTrace:") && c.includes("2".repeat(32)))).toBe(true);
   });
 
   it("says so when the road is gone", async () => {

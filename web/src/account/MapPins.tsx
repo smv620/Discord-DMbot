@@ -109,7 +109,7 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
       const hit = busy ? null : spotOf(event);
       // (a road that is no longer a road takes no points: only Remove is offered for it)
       const pickedRoad = roads.find((r) => r.id === tracing.road);
-      if (tracing.road !== "" && pickedRoad?.current !== false && hit && tracing.points.length < TRACE_MAX_POINTS) {
+      if (tracing.road !== "" && pickedRoad?.current === true && hit && tracing.points.length < TRACE_MAX_POINTS) {
         setTracing({ ...tracing, points: [...tracing.points, [Number(hit[0]) / 100, Number(hit[1]) / 100]] });
       }
       return;
