@@ -134,3 +134,56 @@ describe("Draw an area", () => {
     expect(screen.queryByLabelText(w.heading)).toBeNull();
   });
 });
+
+describe("Remove an outline", () => {
+  it("takes the outline off with the area's own words, and Undo puts it back", async () => {
+    const { api } = await open();
+    await pickPlace();
+    tap(20, 10);
+    tap(100, 10);
+    tap(60, 50);
+    fireEvent.click(screen.getByRole("button", { name: w.save }));
+    await screen.findByText(/Area saved/);
+    await pickPlace();
+    fireEvent.click(screen.getByRole("button", { name: w.removeArea }));
+    await screen.findByText(/Area removed/);
+    const removed = api.calls.find((c) => c.startsWith("clearMapArea:"))!;
+    expect(removed).toContain(`:${WOOD}`);
+    expect(screen.queryByLabelText(w.pickPlace)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: w.undo }));
+    await screen.findByText(w.putBack);
+    expect(api.calls.some((c) => c.startsWith("changeMaps:") && c.includes('"action":"undo"'))).toBe(true);
+  });
+
+  it("a place that was never drawn has no Remove the area button", async () => {
+    await open();
+    await pickPlace();
+    expect(screen.queryByRole("button", { name: w.removeArea })).toBeNull();
+  });
+
+  it("a place that is no longer an area is marked and offers only Remove, and a tap on the picture adds nothing", async () => {
+    const { api } = await open("100.cmp1.ended");
+    fireEvent.click(screen.getByRole("button", { name: w.button }));
+    expect(screen.getByRole("option", { name: /no longer an area/ })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(w.pickPlace), { target: { value: "b".repeat(32) } });
+    await screen.findByText(w.endedLine);
+    expect(screen.queryByRole("button", { name: w.save })).toBeNull();
+    expect(screen.queryByRole("button", { name: w.addPoint })).toBeNull();
+    const marks = () => picture().querySelectorAll("span").length;
+    const before = marks();
+    tap(20, 10);
+    expect(marks()).toBe(before);
+    expect(api.calls.some((c) => c.startsWith("outlineMapArea:"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: w.removeArea }));
+    await screen.findByText(/Area removed/);
+    expect(api.calls.some((c) => c.startsWith("clearMapArea:") && c.includes("b".repeat(32)))).toBe(true);
+  });
+
+  it("says so when the place has no area any more", async () => {
+    const { api } = await open("100.cmp1.no-area");
+    await pickPlace();
+    fireEvent.click(screen.getByRole("button", { name: w.removeArea }));
+    await screen.findByText(w.noArea);
+    expect(api.calls.some((c) => c.startsWith("clearMapArea:"))).toBe(true);
+  });
+});

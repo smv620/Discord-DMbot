@@ -119,7 +119,9 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
     if (drawing !== null) {
       // (a tap adds the next point round the edge; with no place picked yet a tap does nothing)
       const hit = busy ? null : spotOf(event);
-      if (drawing.place !== "" && hit && drawing.points.length < AREA_MAX_POINTS) {
+      // (a place that is no longer an area takes no points: only Remove is offered for it)
+      const pickedPlace = places.find((p) => p.id === drawing.place);
+      if (drawing.place !== "" && pickedPlace?.current === true && hit && drawing.points.length < AREA_MAX_POINTS) {
         setDrawing({ ...drawing, points: [...drawing.points, [Number(hit[0]) / 100, Number(hit[1]) / 100]] });
       }
       return;

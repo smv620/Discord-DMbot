@@ -1340,6 +1340,8 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
     { id: "a".repeat(32), name: "Kelvin's Wood", pinned: false },
     { id: "b".repeat(32), name: "Targos", pinned: true },
   ];
+  // The place a `.ended` map reads as no longer an area (#5541).
+  const endedPlace = "b".repeat(32);
   const mockRoads = [
     { id: "1".repeat(32), label: "Bryn Shander to Targos" },
     { id: "2".repeat(32), label: "Easthaven to Targos" },
@@ -4128,6 +4130,9 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (/\.pins-none$/.test(ref)) return { audience: "dm", scale: null, grid: { kind: "none", cellPx: null, cellDistance: null, from: null }, north: { angle: 0, from: "assumed" }, features: [] };
       const ended = /\.ended$/.test(ref);
       if (ended && !roadTraces.has(endedRoad)) roadTraces.set(endedRoad, [0.2, 0.2, 0.6, 0.6]);
+      // The place a `.ended` map reads as no longer an area (#5541), and a `.no-area` map's first place outlined, as the roads are.
+      if (ended && !areaOutlines.has(endedPlace)) areaOutlines.set(endedPlace, [0.2, 0.2, 0.6, 0.2, 0.6, 0.6]);
+      if (/\.no-area$/.test(ref) && !areaOutlines.has(mockPlaces[0]!.id)) areaOutlines.set(mockPlaces[0]!.id, [0.3, 0.3, 0.7, 0.3, 0.5, 0.7]);
       // (a `.no-road` map has its first road traced, so Remove the trace has something to refuse; #5533)
       if (/\.no-road$/.test(ref) && !roadTraces.has(mockRoads[0]!.id)) roadTraces.set(mockRoads[0]!.id, [0.3, 0.3, 0.7, 0.7]);
       return {
@@ -4144,7 +4149,7 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         places: mockPlaces
           .map((p) => {
             const points = areaOutlines.get(p.id);
-            return { id: p.id, name: p.name, outlined: points !== undefined, pinned: p.pinned, current: true, ...(points ? { points } : {}) };
+            return { id: p.id, name: p.name, outlined: points !== undefined, pinned: p.pinned, current: !(ended && p.id === endedPlace), ...(points ? { points } : {}) };
           })
           .sort((x, y) => Number(y.outlined) - Number(x.outlined) || Number(y.pinned) - Number(x.pinned) || x.name.localeCompare(y.name)),
         placesMore: /\.more-places$/.test(ref),
@@ -4202,6 +4207,7 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       await reachable();
       signedIn();
       if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      if (/\.no-area$/.test(ref)) throw new ApiError("map-no-area");
       const was = areaOutlines.get(place);
       if (!was) throw new ApiError("map-no-area");
       areaOutlines.delete(place);

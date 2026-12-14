@@ -42,4 +42,11 @@ export const mapAreaWords = {
   notAllowed: "Only a DM can change this.",
   slow: "DMbot is slow to answer. Look at the map in a minute to see if it saved before you try again.",
   couldNot: "That didn't work. Nothing changed. Try again, or reload the page.",
+  // Removing an outline (#5541): the DM takes a place's drawn area off the picture, with Undo.
+  removeArea: "Remove the area",
+  removing: "Removing the area…",
+  removed: "🗺️ Area removed.",
+  putBack: "Area put back as it was.",
+  ended: " (no longer an area)",
+  endedLine: "This place isn't an area any more.",
 } as const;
