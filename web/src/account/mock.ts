@@ -4183,7 +4183,7 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       mapBatches.set(batch, () => undefined);
       return { batch };
     },
-    // The DM's traced road (#5530): a ref ending `.no-road` is refused as a road that isn't on the map's list any more.
+    // The DM's outline of an area place (#5535): a ref ending `.no-area` is refused as a place that isn't one any more.
     async outlineMapArea(ref, map, place, points) {
       calls.push(`outlineMapArea:${ref}:${map}:${place}:${JSON.stringify(points)}`);
       await reachable();
@@ -4209,6 +4209,7 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       mapBatches.set(batch, () => areaOutlines.set(place, was));
       return { batch };
     },
+    // The DM's traced road (#5530): a ref ending `.no-road` is refused as a road that isn't on the map's list any more.
     async traceMapRoad(ref, map, road, points) {
       calls.push(`traceMapRoad:${ref}:${map}:${road}:${JSON.stringify(points)}`);
       await reachable();

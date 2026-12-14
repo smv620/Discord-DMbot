@@ -125,6 +125,7 @@ export default function MapArea({
       {open && (
         <fieldset class="stack" aria-label={w.heading} aria-busy={busy}>
           <p class="small">{w.how}</p>
+          <p class="small">{w.howTyped}</p>
           {listed.length === 0 ? (
             <p class="muted">{w.noPlaces}</p>
           ) : (
@@ -143,6 +144,7 @@ export default function MapArea({
             <div class="stack">
               <h4 class="small">{w.points}</h4>
               {points.length === 0 && <p class="muted" role="status">{w.noPoints}</p>}
+              {points.length > 0 && <p class="small" role="status">{w.soFar(points.length)}</p>}
               {points.length > 0 && points.length < 3 && <p class="muted" role="status">{w.needThree}</p>}
               {badNumber && <p class="warn" role="status">{w.badPercent}</p>}
               {points.length > 0 && <p class="small muted">{w.restart}</p>}

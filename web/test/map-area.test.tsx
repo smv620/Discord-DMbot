@@ -65,7 +65,7 @@ describe("Draw an area", () => {
     tap(40, 90);
     await screen.findByLabelText(w.across(3));
     fireEvent.click(screen.getByRole("button", { name: w.save }));
-    await screen.findByText(/Outline drawn: Kelvin/);
+    await screen.findByText(/Area saved: Kelvin/);
     expect(api.calls.find((c) => c.startsWith("outlineMapArea:"))).toContain(":[[0.1,0.1],[0.5,0.5],[0.2,0.9]]");
     fireEvent.click(screen.getByRole("button", { name: w.undo }));
     await screen.findByText(w.undone);
@@ -85,8 +85,21 @@ describe("Draw an area", () => {
     fireEvent.click(screen.getByRole("button", { name: w.addPoint }));
     fireEvent.input(screen.getByLabelText(w.across(3)), { target: { value: "80" } });
     fireEvent.click(screen.getByRole("button", { name: w.save }));
-    await screen.findByText(/Outline drawn: Kelvin/);
+    await screen.findByText(/Area saved: Kelvin/);
     expect(api.calls.find((c) => c.startsWith("outlineMapArea:"))).toContain("0.8");
+  });
+
+  it("starts from a place's saved outline when it is picked again, and Undo-able edits replace it", async () => {
+    const { api } = await open();
+    await pickPlace();
+    for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole("button", { name: w.addPoint }));
+    fireEvent.click(screen.getByRole("button", { name: w.save }));
+    await screen.findByText(/Area saved: Kelvin/);
+    fireEvent.click(screen.getByRole("button", { name: w.button }));
+    fireEvent.change(screen.getByLabelText(w.pickPlace), { target: { value: WOOD } });
+    expect(screen.getByLabelText(w.across(3))).toBeTruthy();
+    expect(screen.getByText(w.soFar(3))).toBeTruthy();
+    expect(api.calls.filter((c) => c.startsWith("outlineMapArea:")).length).toBe(1);
   });
 
   it("keeps the points after a refusal and says so", async () => {
