@@ -46,6 +46,7 @@ export default function MapTrace({
   changed: () => void; // the lines were saved or put back: read them again
 }) {
   const [busy, setBusy] = useState(false);
+  const [badNumber, setBadNumber] = useState(false); // a typed number outside 0 to 100 was refused: say so
   // `road`: a saved road, whose words are made from the next read of the roads (its length is only known then)
   const [said, setSaid] = useState<{ ok: boolean; text: string; batch: number | null; road?: string } | null>(null);
   const open = tracing !== null;
@@ -67,6 +68,7 @@ export default function MapTrace({
 
   function edit(index: number, axis: 0 | 1, value: string): void {
     const f = fraction(value);
+    setBadNumber(f === null);
     if (f === null) return;
     change(points.map((p, i) => (i === index ? (axis === 0 ? [f, p[1]] : [p[0], f]) : p) as [number, number]));
   }
@@ -86,7 +88,7 @@ export default function MapTrace({
     setSaid(null);
     try {
       const made = await api.traceMapRoad(campaignRef, map, tracing.road, points);
-      setSaid({ ok: true, text: w.savedPlain, batch: made.batch, road: tracing.road });
+      setSaid({ ok: true, text: w.savedPlain(roads.find((r) => r.id === tracing.road)?.label ?? ""), batch: made.batch, road: tracing.road });
       setTracing(null);
       changed();
     } catch (error) {
@@ -114,7 +116,7 @@ export default function MapTrace({
     <div class="stack">
       <p class="small">
         <button type="button" class="button secondary" aria-expanded={open} onClick={() => { setSaid(null); setTracing(open ? null : { road: "", points: [] }); }}>
-          {w.button}
+          {open ? w.close : w.button}
         </button>
       </p>
       {open && (
@@ -137,6 +139,9 @@ export default function MapTrace({
             <div class="stack">
               <h4 class="small">{w.points}</h4>
               {points.length === 0 && <p class="muted" role="status">{w.noPoints}</p>}
+              {points.length === 1 && <p class="muted" role="status">{w.needTwo}</p>}
+              {badNumber && <p class="warn" role="status">{w.badPercent}</p>}
+              {points.length > 0 && <p class="small muted">{w.restart}</p>}
               <ol class="stack">
                 {points.map((p, i) => (
                   <li key={i} class="row">
@@ -170,7 +175,7 @@ export default function MapTrace({
       )}
       {said && (
         <p class={said.ok ? "small" : "warn"} role={said.ok ? "status" : "alert"}>
-          {said.road !== undefined && roads.find((r) => r.id === said.road)?.traced ? w.saved(roads.find((r) => r.id === said.road)?.lengthWords) : said.text}
+          {said.text}
           {said.ok && said.batch !== null && (
             <>
               {" "}{w.wrong}{" "}

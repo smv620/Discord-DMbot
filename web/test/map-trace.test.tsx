@@ -74,7 +74,7 @@ describe("Trace a road", () => {
     await pickRoad();
     fireEvent.click(screen.getByRole("button", { name: w.addPoint }));
     fireEvent.click(screen.getByRole("button", { name: w.save }));
-    await screen.findByText(w.needTwo);
+    expect((await screen.findAllByText(w.needTwo)).length).toBeGreaterThan(0);
     expect(api.calls.some((c) => c.startsWith("traceMapRoad:"))).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: w.addPoint }));
     fireEvent.input(screen.getByLabelText(w.across(2)), { target: { value: "80" } });
@@ -93,5 +93,33 @@ describe("Trace a road", () => {
     expect(api.calls.some((c) => c.startsWith("traceMapRoad:"))).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: w.cancel }));
     expect(screen.queryByLabelText(w.across(1))).toBeNull();
+  });
+});
+
+describe("Trace a road, the small things", () => {
+  it("keeps the points after a refusal, says a bad number is bad, and ignores a tap before a road is picked", async () => {
+    await open("100.cmp1.no-road");
+    fireEvent.click(screen.getByRole("button", { name: w.button }));
+    tap(20, 10);
+    expect(screen.queryByLabelText(w.across(1))).toBeNull();
+    fireEvent.change(screen.getByLabelText(w.pickRoad), { target: { value: "1".repeat(32) } });
+    fireEvent.click(screen.getByRole("button", { name: w.addPoint }));
+    fireEvent.input(screen.getByLabelText(w.across(1)), { target: { value: "120" } });
+    await screen.findByText(w.badPercent);
+    fireEvent.click(screen.getByRole("button", { name: w.addPoint }));
+    fireEvent.click(screen.getByRole("button", { name: w.save }));
+    await screen.findByText(w.noRoad);
+    expect(screen.getByLabelText(w.across(2))).toBeTruthy();
+  });
+
+  it("moves a point down and removes one", async () => {
+    await open();
+    await pickRoad();
+    tap(20, 10);
+    tap(100, 50);
+    fireEvent.click(screen.getByRole("button", { name: w.later(1) }));
+    expect((screen.getByLabelText(w.across(1)) as HTMLInputElement).value).toBe("50");
+    fireEvent.click(screen.getByRole("button", { name: w.remove(1) }));
+    expect(screen.queryByLabelText(w.across(2))).toBeNull();
   });
 });
