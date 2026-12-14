@@ -107,6 +107,22 @@ class TheRules(unittest.TestCase):
                 )
                 self.assertIn(gp.GENERIC_LORE, body)
 
+    def test_a_description_quote_is_held_whatever_its_recorded_source_says(self) -> None:
+        """Supervisor's rule on #3742 (12-07): a player's backstory is never quoted. It reaches an
+        entry as an upload, but the poster does not read the mark yet, so even a description
+        marked as the DM's own or a table speaker who agrees stays held until it is ruled on."""
+        for mark in (
+            {"description_from": "upload", "description_upload_kind": "own_writing"},
+            {"description_from": "dm"},
+            {"description_from": "session", "description_speakers": [ALICE]},
+            {"description_from": "picture"},
+        ):
+            with self.subTest(mark=mark):
+                body = self.held_body(
+                    sources=["description"], speaker_ids=[ALICE], upload_kinds=[], **mark
+                )
+                self.assertIn(gp.GENERIC_LORE, body)
+
     def test_the_dms_own_typed_words_still_post(self) -> None:
         post = render(stored(verdict(sources=["lore"], speaker_ids=[], quote="held words")))
         assert isinstance(post, gp.Post)
