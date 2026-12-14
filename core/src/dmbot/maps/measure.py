@@ -17,7 +17,7 @@ Rules kept here:
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from dmbot.maps import measure_words as words
@@ -296,6 +296,31 @@ def holder(pin: Pin, areas: Sequence[Area]) -> Area | None:
     ):
         return None
     return holding[0]
+
+
+def where(
+    maps: Sequence[MapInfo],
+    pins: Sequence[Pin],
+    areas: Sequence[Area],
+    a: tuple[str, str],
+    area_names: Mapping[str, str],
+) -> str | None:
+    """'On the … map, Targos is inside Ten-Towns.' (#5536 6b, the ruled note): from the most
+    detailed map with a pin of the place (`DETAIL`, newest first, as `choose`) whose outlines give
+    one holder (`holder`; never a guess); the next map down when that one gives none. `a` is (the
+    place's id, its name as said); `area_names` the names of the outlines' places the asker may
+    know (an outline of any other place is as no outline). None when no map answers."""
+    place_id, said = a
+    known = [ar for ar in areas if ar.place_id in area_names]
+    ordered = sorted(maps, key=lambda m: (DETAIL.get(m.kind, 5), -m.created_at, m.id))
+    for m in ordered:
+        pin = pin_of(pins, m.id, place_id)
+        if pin is None:
+            continue
+        held = holder(pin, [ar for ar in known if ar.map_id == m.id])
+        if held is not None:
+            return words.inside(said, area_names[held.place_id], m.title)
+    return None
 
 
 def answer(

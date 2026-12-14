@@ -233,6 +233,25 @@ def _seen(viewer: Viewer) -> str:
     return f" AND (FALSE{own})"
 
 
+async def areas_on(conn: Conn, guild_id: int, campaign_id: str, map_ids: list[str]) -> list[Any]:
+    """The DM's area outlines on these maps (5c, #5535; read for #5536): confirmed, the DM's own,
+    each tied to its place. Which places the asker may know is the caller's."""
+    from dmbot.maps import measure
+
+    if not map_ids:
+        return []
+    cur = await conn.execute(
+        "SELECT map_id, place_id, points FROM map_features WHERE guild_id = %s"
+        " AND campaign_id = %s AND shape = 'area' AND source = 'dm' AND status = 'confirmed'"
+        " AND place_id IS NOT NULL AND map_id = ANY(%s)",
+        (guild_id, campaign_id, map_ids),
+    )
+    return [
+        measure.Area(str(r["map_id"]), str(r["place_id"]), tuple(float(v) for v in r["points"]))
+        for r in await cur.fetchall()
+    ]
+
+
 async def traces_between(
     conn: Conn, guild_id: int, campaign_id: str, a: str, b: str
 ) -> list[Trace]:
@@ -1302,6 +1321,8 @@ class MapStore:
 
         if asked.kind == measure_phrase.LONG and not dm:
             return None  # (travel time is the DM's: the sidebar says so before asking here)
+        if asked.kind == measure_phrase.WHERE:
+            return await self.where(guild_id, campaign_id, asked, dm=dm, live_at=live_at)
 
         async with self._memory._read(guild_id, campaign_id, snapshot=True) as scope:
             onto = await _load_ontology(scope)
@@ -1387,6 +1408,76 @@ class MapStore:
         return measure.answer(
             asked.kind, maps, pins, (a, asked.a), (b, asked.b), dm=dm, traces=traces
         )
+
+    async def where(
+        self, guild_id: int, campaign_id: str, asked: Any, *, dm: bool, live_at: int | None = None
+    ) -> str | NotShown | None:
+        """ "Where is Targos?" from the DM's outlines on a map (#5536 6b, the ruled note), or None
+        when the usual answer should go on: the name is not a kept place the asker may know, or the
+        place has a stated "is in" the asker may know (the story or the DM beats the picture,
+        ruling (a)), or no map answers (`measure.where`). Who may see what is as for `measure`:
+        `dm`, every map DMbot may use; otherwise only the table's maps, places the players have
+        been shown, and outlines of those only. `NOT_SHOWN`: a kept place the players haven't been
+        shown. Nothing is written."""
+        from dmbot.maps import measure, measure_phrase, positions
+        from dmbot.maps.measure_words import NOT_SHOWN
+        from dmbot.memory import gate
+        from dmbot.memory._changes import ALIASES, ENTITIES
+        from dmbot.memory.models import name_key
+        from dmbot.memory.store import _load_ontology
+
+        async with self._memory._read(guild_id, campaign_id, snapshot=True) as scope:
+            onto = await _load_ontology(scope)
+            entities = await scope.select(ENTITIES, " AND status = 'confirmed'")
+            aliases = await scope.select(
+                ALIASES, " AND status = 'confirmed'" + ("" if dm else " AND NOT secret")
+            )
+
+            def is_place(kind: str) -> bool:
+                return bool(onto.is_a(kind, "place"))
+
+            names = positions.place_names(entities, aliases, is_place)
+            table = await gate.table_viewer(scope, live_at) if not dm else gate.Viewer.the_party()
+            shown = None if dm else set(await gate.entries_for(scope, table))
+
+            def place(found_in: Any, said: str) -> str | None:
+                for key in (name_key(said), name_key(measure_phrase.without_article(said))):
+                    found = found_in.get(key)
+                    if found is not None:
+                        return str(found)
+                return None
+
+            a = place(names, asked.a)
+            if a is not None and shown is not None and a not in shown:
+                a = None
+            if a is None:
+                if not dm:
+                    every = await scope.select(ALIASES, " AND status = 'confirmed'")
+                    if place(positions.place_names(entities, every, is_place), asked.a):
+                        return NOT_SHOWN  # (kept, but not shown to the players: never what)
+                return None
+            # A stated "is in" (ruling (a)): the usual answer gives it, by its own rules.
+            cur = await scope.conn.execute(
+                "SELECT id FROM memory_relations WHERE guild_id = %s AND campaign_id = %s"
+                " AND subject_id = %s AND predicate = 'located_in' AND status = 'confirmed'"
+                " AND to_session_at IS NULL",
+                (guild_id, campaign_id, a),
+            )
+            parents = {str(r["id"]) for r in await cur.fetchall()}
+            if parents and dm:
+                return None
+            if parents:
+                seen = await gate.visible_to(scope, table)
+                if parents & set(seen.connections):
+                    return None
+            maps, pins = await maps_and_pins(scope.conn, guild_id, campaign_id, [a], dm=dm)
+            areas = await areas_on(scope.conn, guild_id, campaign_id, [m.id for m in maps])
+            kept = {
+                str(e["id"]): str(e["name"])
+                for e in entities
+                if is_place(str(e["type"])) and (shown is None or str(e["id"]) in shown)
+            }
+        return measure.where(maps, pins, areas, (a, asked.a), kept)
 
     async def road_off(self, guild_id: int, campaign_id: str, relation_id: str) -> RoadOff | None:
         """This road's stated length against the kept maps (#4670 4c): the disagreement, or None

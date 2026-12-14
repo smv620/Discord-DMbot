@@ -54,6 +54,13 @@ def at_most_along(limit: str, a: str, b: str, map_title: str) -> str:
     return f"About {limit} or less from {a} to {b} along the road, on {on_map(map_title)}."
 
 
+def inside(place: str, area: str, map_title: str) -> str:
+    """'On the Icewind Dale map, Targos is inside Ten-Towns.' (#5536): what the DM's outline on the
+    picture shows, never a fact about the place, so it always starts with the map. (The place as
+    the question gave it; the area by its own name.)"""
+    return f"On {on_map(map_title)}, {place} is inside {area}."
+
+
 def way(place: str, direction: str, from_place: str, map_title: str, *, north_known: bool) -> str:
     """'Bryn Shander is about north-east of Targos on the Icewind Dale map.' With north assumed:
     '… on the Icewind Dale map, if north is at the top.' (One of eight directions is never exact,

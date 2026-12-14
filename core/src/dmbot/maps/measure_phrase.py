@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 
 FAR, WAY, LONG = "far", "way", "long"
+WHERE = "where"  # one place (#5536 6b): answered from the DM's outlines on a map, behind layers
 # How the party travels and how fast (#4260 slice 10a): said after the places, or not at all
 FOOT, MOUNTED, WAGON, BOAT = "foot", "mounted", "wagon", "boat"
 _HOW = {
@@ -48,22 +49,30 @@ _COMPILED = [
     (kind, re.compile(_LEAD + shape.format(a=_NAME.format("a"), b=_NAME.format("b")) + _TAIL, re.I))
     for kind, shape in _SHAPES
 ]
+# "Where is Targos?" (#5536 6b): one name, nothing after it but the usual tail. A name the store
+# doesn't keep as a place ("where is he going") goes the usual way, as for the two-place shapes.
+_WHERE = re.compile(_LEAD + r"(?:where(?:'s| is))\s+(?P<a>[^?,;.!]{2,80}?)" + _TAIL, re.I)
 _ARTICLE = re.compile(r"^(?:the)\s+", re.I)
 
 
 @dataclass(frozen=True, slots=True)
 class Asked:
-    kind: str  # FAR, WAY or LONG
+    kind: str  # FAR, WAY, LONG or WHERE (`b` is "" for WHERE)
     a: str  # as said: "how far is A from B", "which way is A from B"
     b: str
     how: str = ""  # LONG only: FOOT, MOUNTED, WAGON or BOAT as said, "" if not said
     pace: str = ""  # LONG only: "fast", "normal" or "slow" as said, "" if not said
 
 
-def read(question: str) -> Asked | None:
+def read(question: str, *, where: bool = False) -> Asked | None:
     """The question as one of the shapes, or None. Names are trimmed; a leading "the" stays (the
-    store tries the name with and without it)."""
+    store tries the name with and without it). `where` (DMBOT_MAP_LAYERS, #5536): "where is X" is
+    read too."""
     text = " ".join(question.split())
+    if where:
+        found = _WHERE.match(text)
+        if found is not None and found["a"].strip():
+            return Asked(WHERE, found["a"].strip(), "")
     for kind, pattern in _COMPILED:
         found = pattern.match(text)
         if found is None:
