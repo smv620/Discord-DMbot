@@ -9,6 +9,13 @@ The documents themselves are linked, not copied.
 - Sample lore (**the one the lore key follows**, the small test bed, about 2,200 words): <https://docs.google.com/document/d/1zbt7g3r6uFfiSYr3fl_gyaxARhwJPizauI0jmiEa2aw/edit?usp=sharing>
 - A longer lore document, also public (about 13,500 words, with session recaps, DM prep notes and an entities tab). **No key follows it yet**: <https://docs.google.com/document/d/1lHeFJAheOyz-suXZS644R86dLMt_d5VX7ib6Ig4Ox6Y/edit?usp=sharing>
 - Sample session (**the one the session key follows**, read together with the small lore): <https://docs.google.com/document/d/1BtHZ4O75886WHOoTq0FCPst2hdg7YLnsaCiI-kNsv-E/edit?usp=sharing>
+- The four secret backstories (#4523, the two-stage run's stage 1a: each is uploaded as its owner's backstory, in this order, before the sample lore). Each key gives names, kinds, ties and who knows them, never their text ([backstory_keys.md](backstory_keys.md)):
+  1. Cerric Vanya'elen ([backstory_cerric.json](backstory_cerric.json)): <https://docs.google.com/document/d/1uB4aCJOclqG6xvCQE6MtNQeey1Rb-Tv1t0v_3fQEUWs/edit?usp=sharing>
+  2. Okthandom Korran ([backstory_okthandom.json](backstory_okthandom.json)): <https://docs.google.com/document/d/1Orz9NxXG55nnQaB7VVjaf-GGSeET_0cwIHm4lkLutmk/edit?usp=sharing>
+  3. Claude Ambere ([backstory_claude.json](backstory_claude.json)): <https://docs.google.com/document/d/1zuF5_Gja3SjxmKrbdg-BI6xKgGuuyDHbSpauLrcDLLM/edit?usp=sharing>
+  4. Belleros Stormgrace ([backstory_belleros.json](backstory_belleros.json)): <https://docs.google.com/document/d/1gL6Dbz8njhJdUwwTa0OvqLbYMaTvvtLSdA1dohzDbZQ/edit?usp=sharing>
+
+  The sample lore is read after them (stage 1b) and makes some of their rows known to the party: `lore_key.json`'s `reveals`. Every lore row says who knows it (`knowers`: `everyone` for the world, `party` for the party's own story).
 
 ## The test players
 
@@ -199,6 +206,13 @@ Paste its lines on #3545: `kind_right`/`kind_wrong` (map, table, handout or othe
 `met_deed_cases_session.txt` with `met_cases_key.json` and `deed_cases_key.json`, and `who_cases_key.json` (#4997), are invented cases for the pure checks on three AI readers' answers: what the party met unnamed (`memory/met_reading.parse_met`), the deeds the session reader proposes (`memory/deed_reading.parse_deeds`) and the ranked answers to "Who is this?" (`memory/who_reading.parse_answers`). The AI is not run in CI: each key item is sent to the check as the AI might answer it. Each key lists items that must be kept (with the effect and kind, or the pick, the key wants) and `must_not` items that must be refused, each with its reason: a player's guess or line, a line the batch never had, a pronoun, words that read like an instruction, a word or choice off the closed lists, and the same pair twice. `tests/test_met_cases.py`, `tests/test_deed_cases.py` and `tests/test_who_cases.py` score them on every CI run and pin today's counts. Each must-not is refused by the one check it names, never by another by accident. First scores: met 10/11 found with 2 must-nots said, deeds 10/10 with 1, "Who is this?" 10/10 with none. Supervisor's rulings on #4997: a possessive now says its word ("the ogre's club" says "ogre", A), so met finds 11/11; traces and memories ("Frost giant footprints…", "You remember the old hermit") are left to the prompt, and stay known misses (2 for met, 1 for deeds).
 
 ## Changes to the keys
+
+- **2026-12-07, the owner's key check, finding 1 (Supervisor's ruling on #4523):** "Keeper" of the Sparkwalker Spire is a caretaker's title. Cerric is a steward under Syllar, and the spire is Syllar's, so nothing says Cerric leads it.
+  - **Removed:** `c012` (Cerric leads the spire) from Cerric's backstory key and its `reveals` entry, and `l012` / `m012` from the lore and master keys. This reverses the ruling of 2026-11-04.
+  - **Now must-find:** `l013` / `m013` (Cerric works_in the Sparkwalker Spire).
+  - **Totals:** the lore and master keys have one tie fewer, with the same number must-find (l012 out, l013 in).
+  - **Scoring:** a suggested "leads" for this pair now counts as a false row, not a find, so lore scores before and after this change are two series.
+  - **Versions:** lore key 7, master key 7, Cerric's backstory key 2.
 
 - **2026-11-23, wording from dev1's unmatched list (#5055, the standing instruction to take a run's better or equal wording).** dev1 listed, for 15 runs of deploys 40a, 40b and 41a, every stored entry the master key didn't match. Six were the key's own entry stored another way, so each gains that wording as another name:
   - Kelvin's Cairn: "Kelvin Cairn", 15 of 15 runs.
