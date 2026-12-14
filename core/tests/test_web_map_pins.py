@@ -47,7 +47,9 @@ class TheDoor(Pins):
         self.assertEqual((targos["status"], targos["source"]), ("read", "read"))
         cairn = by_label["Kelvin's Cairn"]
         self.assertEqual((cairn["targetKind"], cairn["target"]), (None, None))  # (not matched)
-        self.assertNotIn(place, str(got))  # (no entry id leaves the door)
+        # (no entry id leaves with a pin; only the DM's own place list, which the outline panel
+        # needs to name the place it draws for, carries them, #5535)
+        self.assertNotIn(place, str(got["features"]))
 
     async def test_a_turned_down_pin_is_not_listed(self) -> None:
         await self.pin("Old mark", 0.3, 0.3, status="rejected")
