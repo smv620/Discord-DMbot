@@ -507,3 +507,31 @@ class TheWorkbench(MapsDoor):
                 await web_maps.queue_trace(self.web, self.session, self.cref, self.dm_map, body)
         with self.assertRaises(RecapError):
             await web_maps.queue_trace_clear(self.web, self.session, self.cref, self.dm_map, {})
+
+    async def test_the_roads_door_answers_only_a_dm_of_this_campaign_and_this_map(self) -> None:
+        from dmbot.web.recaps import _scoped
+
+        async def call(session: Any, campaign: str, map_id: str) -> Any:
+            async with self.web.user(session.user_id, session=session.id_hash) as conn:
+                await _scoped(conn, self.g)
+                cur = await conn.execute(
+                    "SELECT dmbot_web_map_roads(%s, %s, %s) AS r", (self.g, campaign, map_id)
+                )
+                found = await cur.fetchone()
+                return found["r"] if found else None
+
+        self.assertEqual((await call(self.session, self.one.id, self.dm_map))["status"], "ok")
+        self.assertEqual(
+            (await call(self.session, self.one.id, "0" * 32))["status"], "not_found"
+        )  # (a map that is not in this campaign)
+        self.assertIsNone(await call(self.session, "not-a-campaign", self.dm_map))
+        self.assertIsNone(await call(self.player, self.one.id, self.dm_map))  # (not a DM)
+
+    def test_the_cap_is_one_number_in_the_page_the_store_and_the_door(self) -> None:
+        import importlib
+
+        from dmbot.maps import store as map_store
+
+        self.assertEqual(web_maps.TRACE_MAX, map_store.TRACE_MAX_POINTS)
+        door = importlib.import_module("dmbot.migrations.0689_web_map_trace")
+        self.assertIn(f"{{1,{map_store.TRACE_MAX_POINTS - 1}}}", door._QUEUE_SWAPS[2][1])

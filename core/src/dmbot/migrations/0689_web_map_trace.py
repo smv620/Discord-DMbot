@@ -137,6 +137,7 @@ SQL = (
                     'current', q.current, 'points', to_jsonb(q.points))
                     ORDER BY q.label, q.id)
                 FROM (
+                    SELECT * FROM (
                     SELECT r.id,
                         LEAST(s.name, t.name) || ' to ' || GREATEST(s.name, t.name) AS label,
                         (r.status = 'confirmed' AND r.to_session_at IS NULL) AS current,
@@ -161,7 +162,9 @@ SQL = (
                             WHERE f.guild_id = g AND f.campaign_id = c AND f.map_id = m
                               AND f.relation_id = r.id AND f.shape = 'path' AND f.source = 'dm'
                               AND f.status <> 'rejected'))
-                    ORDER BY 2, 1
+                    ) z
+                    -- (a traced road is always listed: the cut falls on untraced ones)
+                    ORDER BY (z.points IS NULL), z.label, z.id
                     LIMIT 50) q), '[]'::jsonb));
     END
     $fn$;
