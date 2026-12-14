@@ -535,3 +535,182 @@ class TheWorkbench(MapsDoor):
         self.assertEqual(web_maps.TRACE_MAX, map_store.TRACE_MAX_POINTS)
         door = importlib.import_module("dmbot.migrations.0689_web_map_trace")
         self.assertIn(f"{{1,{map_store.TRACE_MAX_POINTS - 1}}}", door._QUEUE_SWAPS[2][1])
+
+    # --- draw an area (#5535, migration 0690) ---
+
+    async def a_place(self, name: str) -> str:
+        await self.add_place(name)
+        (row,) = await self.sql_rows(
+            "SELECT id FROM memory_entities WHERE name = %s AND type = 'place'", name
+        )
+        return str(row["id"])
+
+    async def places(self) -> Any:
+        return await web_maps._places(self.web, self.session, self.g, self.one.id, self.dm_map)
+
+    async def test_an_area_is_outlined_listed_and_taken_off_with_undo(self) -> None:
+        wood = await self.a_place("Kelvin's Wood")
+        (listed, more) = await self.places()
+        self.assertFalse(more)
+        by_name = {p["name"]: p for p in listed}
+        self.assertEqual(
+            by_name["Kelvin's Wood"],
+            {"id": wood, "name": "Kelvin's Wood", "outlined": False, "pinned": False,
+             "current": True},
+        )  # fmt: skip
+        self.assertTrue(by_name["Targos"]["pinned"])  # (the read put a pin on Targos)
+        text = f"{self.dm_map} {wood} 0.2 0.2 0.6 0.2 0.6 0.6"
+        done = await self.act("maps-area", text)
+        self.assertEqual(done.error, "")
+        (row,) = await self.sql_rows(
+            "SELECT points, source, place_id, fact_id FROM map_features WHERE shape = 'area'"
+        )
+        self.assertEqual(
+            (row["points"], row["source"], row["place_id"], row["fact_id"]),
+            ([0.2, 0.2, 0.6, 0.2, 0.6, 0.6], "dm", wood, None),
+        )
+        (listed, _) = await self.places()
+        self.assertEqual(listed[0]["id"], wood)  # (outlined first)
+        self.assertEqual(listed[0]["points"], [0.2, 0.2, 0.6, 0.2, 0.6, 0.6])
+        (batch,) = done.batches
+        self.assertEqual((await self.act("maps-undo", str(batch))).error, "")
+        self.assertEqual(await self.sql_rows("SELECT 1 FROM map_features WHERE shape = 'area'"), [])
+        await self.act("maps-area", text)
+        cleared = await self.act("maps-area-clear", f"{self.dm_map} {wood}")
+        self.assertEqual(cleared.error, "")
+        self.assertEqual(await self.sql_rows("SELECT 1 FROM map_features WHERE shape = 'area'"), [])
+
+    async def test_the_place_list_is_cut_at_200_with_a_flag_and_keeps_outlined_ones(self) -> None:
+        for n in range(205):
+            await self.add_place(f"Hill {n:03d}")
+        late = await self.a_place("Zzz Wood")  # (last by name: would fall off the cut)
+        await self.act("maps-area", f"{self.dm_map} {late} 0.2 0.2 0.6 0.2 0.6 0.6")
+        (listed, more) = await self.places()
+        self.assertEqual((len(listed), more), (200, True))
+        self.assertEqual(listed[0]["id"], late)  # (outlined first, so never cut)
+        self.assertEqual(listed[1]["name"], "Targos")  # (pinned on this map next)
+
+    async def test_a_place_that_stopped_being_an_area_stays_listed_with_its_outline(self) -> None:
+        lake = await self.a_place("Lac Dinneshere")
+        await self.act("maps-area", f"{self.dm_map} {lake} 0.2 0.2 0.6 0.2 0.6 0.6")
+        await self.memory.set_place_form(self.g, self.one.id, lake, "water", source="dm")
+        (listed, _) = await self.places()
+        got = next(p for p in listed if p["id"] == lake)
+        self.assertEqual((got["outlined"], got["current"]), (True, False))
+        self.assertEqual((await self.act("maps-area-clear", f"{self.dm_map} {lake}")).error, "")
+
+    async def test_each_area_refusal_comes_back_as_a_code_the_page_words(self) -> None:
+        wood = await self.a_place("Kelvin's Wood")
+        none = await self.act("maps-area", f"{self.dm_map} {'0' * 32} 0.2 0.2 0.6 0.2 0.6 0.6")
+        self.assertEqual(none.error, "map_no_area")
+        nothing = await self.act("maps-area-clear", f"{self.dm_map} {wood}")
+        self.assertEqual(nothing.error, "map_no_area")
+        waiting = await self.act("maps-area", f"{self.bobs} {wood} 0.2 0.2 0.6 0.2 0.6 0.6")
+        self.assertEqual(waiting.error, "map_not_yet")
+
+    async def test_the_door_refuses_a_bad_area_shape_and_a_player_cannot_queue_one(self) -> None:
+        place = "1" * 32
+        points = " ".join(["0.5 0.5"] * 61)
+        for action, text in (
+            ("maps-area", f"{self.dm_map} {place} 0.5 0.5 0.6 0.6"),  # (two points)
+            ("maps-area", f"{self.dm_map} {place} {points}"),  # (61 points)
+            ("maps-area", f"{self.dm_map} {place} 0.5 0.5 0.6 0.6 0.7"),  # (half a point)
+            ("maps-area", f"{self.dm_map} {place} 0.5 0.5 0.6 0.6 0.7 1.5"),
+            ("maps-area", f"{self.dm_map} nope 0.5 0.5 0.6 0.6 0.7 0.7"),
+            ("maps-area-clear", f"{self.dm_map}"),
+            ("maps-area-clear", f"{self.dm_map} {place} 0.5"),
+        ):
+            self.assertEqual((await self.add_action(action, text))["status"], "bad_text", text)
+        three = " ".join(["0.5 0.5"] * 3)
+        sixty = " ".join(["0.5 0.5"] * 60)
+        for text in (three, sixty):  # (both ends of the range are allowed)
+            self.assertEqual(
+                (await self.add_action("maps-area", f"{self.dm_map} {place} {text}"))["status"],
+                "ok",
+            )
+        self.assertIsNone(
+            await self.add_action("maps-area", f"{self.dm_map} {place} {three}", who=self.player)
+        )
+
+    async def test_the_web_module_words_an_area_exactly(self) -> None:
+        sent: list[tuple[str, str]] = []
+
+        async def record(_db: Any, _s: Any, _ref: str, *, action: str, text: str, **_k: Any) -> str:
+            sent.append((action, text))
+            return "a"
+
+        from unittest.mock import patch
+
+        place = "2" * 32
+        with patch.object(relationships, "_queue", record):
+            await web_maps.queue_area(
+                self.web, self.session, self.cref, self.dm_map,
+                {"place": place, "points": [[0.1, 0.2], [0.3456789, 1], [0, 0]]},
+            )  # fmt: skip
+            await web_maps.queue_area_clear(
+                self.web, self.session, self.cref, self.dm_map, {"place": place}
+            )
+        self.assertEqual(
+            sent,
+            [
+                ("maps-area", f"{self.dm_map} {place} 0.1 0.2 0.3457 1 0 0"),
+                ("maps-area-clear", f"{self.dm_map} {place}"),
+            ],
+        )
+        for body in (
+            None, {}, {"place": place}, {"place": "x", "points": [[0, 0], [1, 1], [0, 1]]},
+            {"place": place, "points": [[0, 0], [1, 1]]},
+            {"place": place, "points": [[0, 0]] * 61},
+            {"place": place, "points": [[0, 0], [1, 1], [1]]},
+        ):  # fmt: skip
+            with self.assertRaises(RecapError, msg=body):
+                await web_maps.queue_area(self.web, self.session, self.cref, self.dm_map, body)
+        with self.assertRaises(RecapError):
+            await web_maps.queue_area_clear(self.web, self.session, self.cref, self.dm_map, {})
+
+    async def test_the_places_door_answers_only_a_dm_of_this_campaign_and_this_map(self) -> None:
+        from dmbot.web.recaps import _scoped
+
+        async def call(session: Any, campaign: str, map_id: str) -> Any:
+            async with self.web.user(session.user_id, session=session.id_hash) as conn:
+                await _scoped(conn, self.g)
+                cur = await conn.execute(
+                    "SELECT dmbot_web_map_places(%s, %s, %s) AS r", (self.g, campaign, map_id)
+                )
+                found = await cur.fetchone()
+                return found["r"] if found else None
+
+        self.assertEqual((await call(self.session, self.one.id, self.dm_map))["status"], "ok")
+        self.assertEqual((await call(self.session, self.one.id, "0" * 32))["status"], "not_found")
+        self.assertIsNone(await call(self.session, "not-a-campaign", self.dm_map))
+        self.assertIsNone(await call(self.player, self.one.id, self.dm_map))  # (not a DM)
+
+    def test_the_area_cap_is_one_number_in_the_page_the_store_and_the_door(self) -> None:
+        import importlib
+
+        from dmbot.maps import store as map_store
+
+        self.assertEqual(web_maps.AREA_MAX, map_store.AREA_MAX_POINTS)
+        door = importlib.import_module("dmbot.migrations.0690_web_map_area")
+        self.assertIn(f"{{2,{map_store.AREA_MAX_POINTS - 1}}}", door._QUEUE_SWAPS[2][1])
+
+    async def test_the_places_door_never_lists_another_campaigns_place_and_pins_are_exact(
+        self,
+    ) -> None:
+        await self.memory.add_entity(
+            self.g, self.two.id, name="Dougan's Wood", type="place", source="dm"
+        )
+        hill = await self.a_place("Targos Hill")
+        wood = await self.a_place("Kelvin's Wood")
+        for place, status in ((hill, "confirmed"), (wood, "rejected")):
+            await self.sql(
+                "INSERT INTO map_features (guild_id, campaign_id, id, map_id, shape, points,"
+                " place_id, label, status, source, created_at) VALUES (%s, %s, md5(random()::text),"
+                " %s, 'pin', %s, %s, '', %s, 'dm', 1)",
+                self.g, self.one.id, self.dm_map, [0.5, 0.5], place, status,
+            )  # fmt: skip
+        (listed, _) = await self.places()
+        pinned = {p["name"]: p["pinned"] for p in listed}
+        self.assertNotIn("Dougan's Wood", pinned)
+        self.assertTrue(pinned["Targos Hill"])
+        self.assertFalse(pinned["Kelvin's Wood"])  # (a rejected pin does not count)

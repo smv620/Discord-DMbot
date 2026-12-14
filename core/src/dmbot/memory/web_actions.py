@@ -259,13 +259,14 @@ CLUE_ACTIONS = ("clue-add", "clue-word", "clue-off", "clue-undo")
 # is the place's land, climate and ruler.)
 MAPS_PAGE_ACTIONS = (
     "maps-use", "maps-show", "maps-remove", "maps-takeback", "maps-undo", "maps-add",
-    "maps-scale", "maps-pin", "maps-trace", "maps-trace-clear",
+    "maps-scale", "maps-pin", "maps-trace", "maps-trace-clear", "maps-area", "maps-area-clear",
 )  # fmt: skip
 # The DM's own scale and pin placement on the Maps page (#5523): the refusals the page words itself
 MAP_WORKBENCH_ERRORS = {
     "same_point": "map_same_point", "no_size": "map_no_size", "bad_distance": "map_bad_distance",
     "no_pin": "map_no_pin", "not_yet": "map_not_yet",
     "no_road": "map_no_road", "too_few": "map_too_few",  # (#5530)
+    "no_area": "map_no_area", "area_too_few": "map_area_too_few",  # (#5535)
 }  # fmt: skip
 # What a campaign's player (not a DM) may do on the Maps page: send a map, take back their own, and
 # Undo one of those two; the map store checks it is their own map (#4347)
@@ -303,6 +304,22 @@ async def _map_workbench(
                 parts[0],
                 list(zip(numbers[0::2], numbers[1::2], strict=True)),
             )
+        elif a.action == "maps-area":
+            # (`<place id> x1 y1 x2 y2 x3 y3 ...`: the door checked the shape, 3 to 60 points)
+            if len(parts) < 7 or len(parts) % 2 == 0:
+                return _failed(FAILED)
+            numbers = [float(p) for p in parts[1:]]
+            written = await maps.set_area(
+                guild_id,
+                cid,
+                map_id,
+                parts[0],
+                list(zip(numbers[0::2], numbers[1::2], strict=True)),
+            )
+        elif a.action == "maps-area-clear":
+            if len(parts) != 1:
+                return _failed(FAILED)
+            written = await maps.clear_area(guild_id, cid, map_id, parts[0])
         elif a.action == "maps-trace-clear":
             if len(parts) != 1:
                 return _failed(FAILED)
@@ -325,6 +342,8 @@ async def _map_workbench(
             (map_store.NOT_YET, "not_yet"),
             (map_store.NO_ROAD, "no_road"),
             (map_store.TOO_FEW, "too_few"),
+            (map_store.NO_AREA, "no_area"),
+            (map_store.AREA_TOO_FEW, "area_too_few"),
         ):
             if sentence == words:
                 return _failed(MAP_WORKBENCH_ERRORS[code])
@@ -849,6 +868,8 @@ class ActionStore:
                         "maps-pin",
                         "maps-trace",
                         "maps-trace-clear",
+                        "maps-area",
+                        "maps-area-clear",
                     ],
                     batch,
                 ),
@@ -2922,7 +2943,14 @@ async def _maps(
     map_id, _, word = a.text.partition(" ")
     made: int | None  # the change the press made, for the page's Undo (none when nothing changed)
     try:
-        if a.action in ("maps-scale", "maps-pin", "maps-trace", "maps-trace-clear"):
+        if a.action in (
+            "maps-scale",
+            "maps-pin",
+            "maps-trace",
+            "maps-trace-clear",
+            "maps-area",
+            "maps-area-clear",
+        ):
             return await _map_workbench(maps, guild_id, cid, a, map_id, word)
         if a.action == "maps-use":
             made = (

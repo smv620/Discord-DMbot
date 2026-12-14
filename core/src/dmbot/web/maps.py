@@ -74,7 +74,40 @@ async def read_features(db: Database, session: Session, ref: str, map_id: str) -
         raise RecapError("not_found")
     out: dict[str, Any] = {k: got[k] for k in ("audience", "scale", "grid", "north", "features")}
     out["roads"] = await _roads(db, session, guild_id, campaign_id, map_id, got["scale"])
+    out["places"], out["placesMore"] = await _places(db, session, guild_id, campaign_id, map_id)
     return out
+
+
+async def _places(
+    db: Database, session: Session, guild_id: int, campaign_id: str, map_id: str
+) -> tuple[list[dict[str, Any]], bool]:
+    """The area places the DM may outline on this map (#5535, migration 0690): each `{id, name,
+    outlined, pinned, current}` and, for an outlined one, `points` (fractions across then down).
+    Outlined first, then pinned on this map, then by name; at most 200, and `more` is true when the
+    list was cut so the page can say so. A place that stopped being an area stays listed while it
+    has an outline, `current` false, so the DM can take it off."""
+    async with db.user(session.user_id, session=session.id_hash) as conn:
+        await _scoped(conn, guild_id)
+        cur = await conn.execute(
+            "SELECT dmbot_web_map_places(%s, %s, %s) AS r", (guild_id, campaign_id, map_id)
+        )
+        found = await cur.fetchone()
+    got = found["r"] if found else None
+    if got is None or got.get("status") != "ok":
+        return [], False
+    places: list[dict[str, Any]] = []
+    for r in got["places"]:
+        row: dict[str, Any] = {
+            "id": str(r["id"]),
+            "name": str(r["name"]),
+            "outlined": bool(r["outlined"]),
+            "pinned": bool(r["pinned"]),
+            "current": bool(r["current"]),
+        }
+        if row["outlined"]:
+            row["points"] = [float(v) for v in r["points"]]
+        places.append(row)
+    return places, bool(got["more"])
 
 
 async def _roads(
@@ -267,3 +300,38 @@ async def queue_trace_clear(
     if not isinstance(road, str) or not MAP_ID.fullmatch(road):
         raise RecapError("bad_action")
     return await _queue(db, session, ref, "maps-trace-clear", f"{_map_id(map_id)} {road}")
+
+
+# An outline: 3 to 60 points (`store.AREA_MAX_POINTS`, the same number as the queue door's text
+# shape in migration 0690).
+AREA_MAX = 60
+
+
+async def queue_area(db: Database, session: Session, ref: str, map_id: str, body: object) -> str:
+    """The DM draws a place's outline (#5535): `{place, points: [[x, y], ...]}`, 3 to 60 points as
+    fractions of the picture (only a DM; the bot checks the place is a kept area place)."""
+    if not isinstance(body, dict):
+        raise RecapError("bad_action")
+    place, points = body.get("place"), body.get("points")
+    if not isinstance(place, str) or not MAP_ID.fullmatch(place):
+        raise RecapError("bad_action")
+    if not isinstance(points, list) or not 3 <= len(points) <= AREA_MAX:
+        raise RecapError("bad_action")
+    flat: list[str] = []
+    for point in points:
+        if not isinstance(point, list) or len(point) != 2:
+            raise RecapError("bad_action")
+        flat += [_fraction(point[0]), _fraction(point[1])]
+    return await _queue(
+        db, session, ref, "maps-area", f"{_map_id(map_id)} {place} {' '.join(flat)}"
+    )
+
+
+async def queue_area_clear(
+    db: Database, session: Session, ref: str, map_id: str, body: object
+) -> str:
+    """The DM takes its outline of a place off the map (#5535; only a DM; the bot checks)."""
+    place = body.get("place") if isinstance(body, dict) else None
+    if not isinstance(place, str) or not MAP_ID.fullmatch(place):
+        raise RecapError("bad_action")
+    return await _queue(db, session, ref, "maps-area-clear", f"{_map_id(map_id)} {place}")

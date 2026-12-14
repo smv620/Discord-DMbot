@@ -62,6 +62,14 @@ class WhatThePageMaySend(unittest.IsolatedAsyncioTestCase):
         # own scale and pin move
         self.assertEqual(
             set(door.ACTIONS)
-            | {"maps-add", "maps-scale", "maps-pin", "maps-trace", "maps-trace-clear"},
+            | {
+                "maps-add",
+                "maps-scale",
+                "maps-pin",
+                "maps-trace",
+                "maps-trace-clear",
+                "maps-area",
+                "maps-area-clear",
+            },
             set(MAPS_PAGE_ACTIONS),
         )
