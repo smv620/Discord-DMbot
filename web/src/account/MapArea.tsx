@@ -2,7 +2,7 @@
 // "Draw an area" under a map's pins (#5535, MapBot slice 5c-2): the DM picks one of the campaign's area places (a forest, a region),
 // adds points round its edge in order (a tap on the picture adds one; the rows here are the way without a pointer) and saves.
 // DM only, behind MAP_WORKBENCH_LIVE. The picture, its taps and the drawn shape live in MapPins; this is the panel. Taking an outline
-// off, and a place that stopped being an area, are 5c-3.
+// off, and a place that stopped being an area, are in place too (#5541, 5c-3).
 import { useState } from "preact/hooks";
 
 import { mapAreaWords as w } from "../content/map-area-words";
@@ -50,17 +50,21 @@ export default function MapArea({
 }) {
   const [busy, setBusy] = useState(false);
   const [badNumber, setBadNumber] = useState(false);
-  const [said, setSaid] = useState<{ ok: boolean; text: string; batch: number | null } | null>(null);
+  const [said, setSaid] = useState<{ ok: boolean; text: string; batch: number | null; back?: string } | null>(null);
   const open = drawing !== null;
   const points = drawing?.points ?? [];
-  const listed = places.filter((p) => p.current);
+  // A place that is no longer an area keeps its outline on the list, with only Remove offered (#5541); it fails closed.
+  const listed = places.filter((p) => p.current || p.outlined);
+  const picked = places.find((p) => p.id === drawing?.place);
+  const ended = open && drawing.place !== "" && picked?.current !== true;
 
   function pick(id: string): void {
     setSaid(null);
     const place = places.find((p) => p.id === id);
-    // (a place that is already outlined starts from its shape, so the DM can fix an edge instead of drawing it again)
+    // (a place that is already outlined starts from its shape, so the DM can fix an edge instead of drawing it again;
+    // a place that is no longer an area starts with no points, so its old outline is not drawn and a tap adds nothing)
     const line: [number, number][] = [];
-    for (let i = 0; place?.points && i + 1 < place.points.length; i += 2) line.push([place.points[i]!, place.points[i + 1]!]);
+    if (place?.current !== false) for (let i = 0; place?.points && i + 1 < place.points.length; i += 2) line.push([place.points[i]!, place.points[i + 1]!]);
     setDrawing({ place: id, points: line });
   }
 
@@ -101,12 +105,28 @@ export default function MapArea({
     }
   }
 
-  async function undo(batch: number): Promise<void> {
+  async function removeArea(): Promise<void> {
+    if (!drawing || !api.clearMapArea) return;
+    setBusy(true);
+    setSaid(null);
+    try {
+      const made = await api.clearMapArea(campaignRef, map, drawing.place);
+      setSaid({ ok: true, text: w.removed, batch: made.batch, back: w.putBack });
+      setDrawing(null);
+      changed();
+    } catch (error) {
+      setSaid({ ok: false, text: (error instanceof ApiError && refusals[error.kind]) || w.couldNot, batch: null });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undo(batch: number, back: string = w.undone): Promise<void> {
     if (!api.changeMaps) return;
     setBusy(true);
     try {
       await api.changeMaps(campaignRef, { action: "undo", batch });
-      setSaid({ ok: true, text: w.undone, batch: null });
+      setSaid({ ok: true, text: back, batch: null });
       changed();
     } catch {
       setSaid({ ok: false, text: w.undoCouldNot, batch: null });
@@ -131,16 +151,17 @@ export default function MapArea({
           ) : (
             <label>
               {w.pickPlace}
-              <select value={drawing!.place} onChange={(e) => pick((e.currentTarget as HTMLSelectElement).value)}>
+              <select value={drawing!.place} disabled={busy} onChange={(e) => pick((e.currentTarget as HTMLSelectElement).value)}>
                 <option value="">{w.choosePlace}</option>
                 {listed.map((p) => (
-                  <option key={p.id} value={p.id}>{`${p.name}${p.outlined ? w.outlinedMark : ""}${p.pinned ? w.pinnedMark : ""}`}</option>
+                  <option key={p.id} value={p.id}>{`${p.name}${p.outlined ? w.outlinedMark : ""}${p.pinned ? w.pinnedMark : ""}${p.current ? "" : w.ended}`}</option>
                 ))}
               </select>
             </label>
           )}
           {more && <p class="small muted" role="status">{w.more}</p>}
-          {drawing!.place !== "" && (
+          {drawing!.place !== "" && ended && <p class="small" role="status">{w.endedLine}</p>}
+          {drawing!.place !== "" && !ended && (
             <div class="stack">
               <h4 class="small">{w.points}</h4>
               {points.length === 0 && <p class="muted" role="status">{w.noPoints}</p>}
@@ -174,8 +195,16 @@ export default function MapArea({
               <p class="row">
                 <button type="button" class="button" disabled={busy} onClick={() => void save()}>{busy ? w.saving : w.save}</button>
                 <button type="button" class="button secondary" disabled={busy} onClick={() => { setDrawing(null); setSaid(null); }}>{w.cancel}</button>
+                {picked?.outlined && api.clearMapArea && (
+                  <button type="button" class="button secondary" disabled={busy} onClick={() => void removeArea()}>{busy ? w.removing : w.removeArea}</button>
+                )}
               </p>
             </div>
+          )}
+          {drawing!.place !== "" && ended && picked?.outlined && api.clearMapArea && (
+            <p class="row">
+              <button type="button" class="button secondary" disabled={busy} onClick={() => void removeArea()}>{busy ? w.removing : w.removeArea}</button>
+            </p>
           )}
         </fieldset>
       )}
@@ -185,7 +214,7 @@ export default function MapArea({
           {said.ok && said.batch !== null && (
             <>
               {" "}{w.wrong}{" "}
-              <button type="button" class="button secondary" disabled={busy} onClick={() => void undo(said.batch!)}>{busy ? w.undoing : w.undo}</button>
+              <button type="button" class="button secondary" disabled={busy} onClick={() => void undo(said.batch!, said.back)}>{busy ? w.undoing : w.undo}</button>
             </>
           )}
         </p>
