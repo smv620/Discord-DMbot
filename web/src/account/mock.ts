@@ -1332,6 +1332,10 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
   ];
   // What each Maps change did, to put back on Undo (by its batch number).
   const mapBatches = new Map<number, () => void>();
+  // Where DMbot's pins sit after a DM moves one (#5528): the fixture's spots, with any move laid over them; Undo puts the old spot back.
+  const movedPins = new Map<string, [number, number]>();
+  const pinPlaces = <T extends { id: string; points: number[] }>(features: T[]): T[] =>
+    features.map((f) => (movedPins.has(f.id) ? { ...f, points: movedPins.get(f.id)! } : f));
   let mapSeq = 5;
   const linkBatches = new Map<number, { id: string; a: string; b: string; words: string; secret: boolean; direction: "a-b" | "b-a" | "both"; pinned?: boolean }[]>();
   // Who knows a held connection (#3214): the DM's answers, kept by link id for the pretend web.
@@ -4113,12 +4117,12 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         scale: { value: 0.05, unit: "miles", from: "read" },
         grid: { kind: "square", cellPx: 40, cellDistance: 5, from: "dm" },
         north: { angle: 90, from: "read" },
-        features: [
+        features: pinPlaces([
           { id: "f".repeat(32), shape: "pin", points: [0.2, 0.5], label: "Targos", status: "read", source: "read", targetKind: "place", target: "Targos" },
           { id: "e".repeat(32), shape: "pin", points: [0.8, 0.5], label: "Kelvin's Cairn", status: "read", source: "read", targetKind: null, target: null },
           { id: "d".repeat(32), shape: "pin", points: [0.5, 0.2], label: "Easthaven", status: "confirmed", source: "dm", targetKind: "place", target: "Easthaven" },
           { id: "c".repeat(32), shape: "path", points: [0.2, 0.5, 0.5, 0.2, 0.8, 0.5], label: "Road", status: "read", source: "read", targetKind: "road", target: "Bryn Shander to Targos" },
-        ],
+        ]),
       };
     },
     async maps(ref) {
@@ -4148,6 +4152,23 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (!mapList.some((m) => m.id === map)) throw new ApiError("gone");
       const batch = ++lastBatch;
       mapBatches.set(batch, () => undefined);
+      return { batch };
+    },
+    // A DM moves one of DMbot's pins (#5528): a ref ending `.no-pin` is refused as a pin that isn't on the map any more.
+    async moveMapPin(ref, map, move) {
+      calls.push(`moveMapPin:${ref}:${map}:${JSON.stringify(move)}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      if (!mapList.some((m) => m.id === map)) throw new ApiError("gone");
+      if (/\.no-pin$/.test(ref) || !["f", "e", "d"].some((c) => move.pin === c.repeat(32))) throw new ApiError("map-no-pin");
+      const was = movedPins.get(move.pin);
+      const batch = ++lastBatch;
+      movedPins.set(move.pin, move.at);
+      mapBatches.set(batch, () => {
+        if (was) movedPins.set(move.pin, was);
+        else movedPins.delete(move.pin);
+      });
       return { batch };
     },
     async changeMaps(ref, change) {
