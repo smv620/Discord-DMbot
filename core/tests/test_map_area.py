@@ -144,3 +144,16 @@ class TheDMsOutline(Outlined):
         from dmbot.web import maps as web_maps
 
         self.assertEqual(web_maps.AREA_MAX, map_store.AREA_MAX_POINTS)
+
+
+class IsolationAndPins(Outlined):
+    async def test_a_place_of_another_campaign_is_refused(self) -> None:
+        theirs = (
+            await self.memory.add_entity(
+                GUILD_A, self.two.id, name="Dougan's Wood", type="place", source="dm"
+            )
+        ).value.id
+        with self.assertRaises(map_store.MapError) as caught:
+            await self.outline(place=theirs)
+        self.assertEqual(str(caught.exception), map_store.NO_AREA)
+        self.assertEqual(await self.area_rows(), [])

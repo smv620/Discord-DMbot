@@ -693,3 +693,24 @@ class TheWorkbench(MapsDoor):
         self.assertEqual(web_maps.AREA_MAX, map_store.AREA_MAX_POINTS)
         door = importlib.import_module("dmbot.migrations.0690_web_map_area")
         self.assertIn(f"{{2,{map_store.AREA_MAX_POINTS - 1}}}", door._QUEUE_SWAPS[2][1])
+
+    async def test_the_places_door_never_lists_another_campaigns_place_and_pins_are_exact(
+        self,
+    ) -> None:
+        await self.memory.add_entity(
+            self.g, self.two.id, name="Dougan's Wood", type="place", source="dm"
+        )
+        hill = await self.a_place("Targos Hill")
+        wood = await self.a_place("Kelvin's Wood")
+        for place, status in ((hill, "confirmed"), (wood, "rejected")):
+            await self.sql(
+                "INSERT INTO map_features (guild_id, campaign_id, id, map_id, shape, points,"
+                " place_id, label, status, source, created_at) VALUES (%s, %s, md5(random()::text),"
+                " %s, 'pin', %s, %s, '', %s, 'dm', 1)",
+                self.g, self.one.id, self.dm_map, [0.5, 0.5], place, status,
+            )  # fmt: skip
+        (listed, _) = await self.places()
+        pinned = {p["name"]: p["pinned"] for p in listed}
+        self.assertNotIn("Dougan's Wood", pinned)
+        self.assertTrue(pinned["Targos Hill"])
+        self.assertFalse(pinned["Kelvin's Wood"])  # (a rejected pin does not count)
