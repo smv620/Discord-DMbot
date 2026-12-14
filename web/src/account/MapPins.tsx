@@ -8,6 +8,7 @@ import { mapPinsWords as w } from "../content/map-pins-words";
 import { MAP_WORKBENCH_LIVE } from "../content/map-workbench-switch";
 import { mapWorkbenchWords as bw } from "../content/map-workbench-words";
 import { ApiError, type AccountApi, type ApiErrorKind, type MapFeatures, type MapItem } from "./api";
+import MapTrace, { TRACE_MAX_POINTS, type Tracing } from "./MapTrace";
 
 // What each refusal of the scale says; anything else is the general "nothing changed".
 const scaleRefusals: Partial<Record<ApiErrorKind, string>> = {
@@ -47,6 +48,13 @@ function fraction(percent: string): number | null {
   return percent.trim() === "" || !Number.isFinite(n) || n < 0 || n > 100 ? null : Math.round(n * 100) / 10000;
 }
 
+// A line's points for an SVG polyline drawn on a 0 to 100 square (the picture's own stretch).
+function linePoints(flat: number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i + 1 < flat.length; i += 2) out.push(`${flat[i]! * 100},${flat[i + 1]! * 100}`);
+  return out.join(" ");
+}
+
 function sayTarget(f: MapFeatures["features"][number]): string {
   if (f.targetKind === null || f.target === null) return w.unmatched;
   if (f.targetKind === "place") return w.place(f.target);
@@ -65,6 +73,7 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
   const [unit, setUnit] = useState<"feet" | "miles">("miles");
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string; batch: number | null } | null>(null);
+  const [tracing, setTracing] = useState<Tracing | null>(null); // the "Trace a road" panel is open, with the line so far (#5530)
   const [moving, setMoving] = useState<string | null>(null); // the pin whose "Move" panel is open (#5528)
   const [moveSpot, setMoveSpot] = useState<[string, string]>(["", ""]); // where the DM puts it, as percents
   const [moveBusy, setMoveBusy] = useState(false);
@@ -84,8 +93,25 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
 
   const workbench = MAP_WORKBENCH_LIVE && api.setMapScale !== undefined;
   const movable = MAP_WORKBENCH_LIVE && api.moveMapPin !== undefined;
+  const traceable = MAP_WORKBENCH_LIVE && api.traceMapRoad !== undefined;
+  // (only one of "Set the scale", "Move" and "Trace a road" is open at a time)
+  function startTracing(next: Tracing | null): void {
+    if (next) {
+      setSetting(false);
+      setMoving(null);
+    }
+    setTracing(next);
+  }
 
   function click(event: MouseEvent): void {
+    if (tracing !== null) {
+      // (a tap adds the next point of the road; with no road picked yet a tap does nothing)
+      const hit = busy ? null : spotOf(event);
+      if (tracing.road !== "" && hit && tracing.points.length < TRACE_MAX_POINTS) {
+        setTracing({ ...tracing, points: [...tracing.points, [Number(hit[0]) / 100, Number(hit[1]) / 100]] });
+      }
+      return;
+    }
     if (moving !== null) {
       const hit = moveBusy ? null : spotOf(event);
       if (hit) setMoveSpot(hit);
@@ -131,6 +157,7 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
   // Opens the Move panel for one pin; only one of "Set the scale" and "Move" is open at a time (#5528).
   function openMove(id: string): void {
     setSetting(false);
+    setTracing(null);
     setMoving(id);
     setMoveSpot(["", ""]);
     setMoveSaid(null);
@@ -186,6 +213,7 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
   if (!data) return <p class="muted" role="status">{w.loading}</p>;
 
   const pins = data.features.filter((f) => f.shape === "pin");
+  const roads = data.roads ?? [];
   const scale = data.scale === null ? w.noScale : w.scale(data.scale.unit, w.from[data.scale.from] ?? "");
   const grid =
     data.grid.kind === "none" ? null : data.grid.from ? w.grid(data.grid.kind, w.from[data.grid.from] ?? "") : `Grid: ${data.grid.kind}.`;
@@ -196,7 +224,7 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
       <h3 id={`pins-${map.id}`}>{w.heading}</h3>
       <p class="small">{w.privacy}</p>
       {picture && (
-        <div style={`position: relative; max-width: 100%${setting || moving !== null ? "; cursor: crosshair" : ""}`} onClick={click}>
+        <div style={`position: relative; max-width: 100%${setting || moving !== null || tracing !== null ? "; cursor: crosshair" : ""}`} onClick={click}>
           <img src={map.openUrl} alt={map.title} style="max-width: 100%; display: block" onError={() => setPicture(false)} />
           {setting &&
             ([0, 2] as const).map((at) => {
@@ -225,6 +253,26 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
                 </span>
               );
             })()}
+          {(roads.some((r) => r.traced) || (tracing !== null && tracing.points.length > 0)) && (
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none">
+              {roads.map((r) => r.traced && r.points && r.id !== tracing?.road && (
+                <polyline key={r.id} points={linePoints(r.points)} fill="none" stroke="currentColor" stroke-width="0.6" vector-effect="non-scaling-stroke" />
+              ))}
+              {tracing !== null && tracing.points.length > 0 && (
+                <polyline points={linePoints(tracing.points.flat())} fill="none" stroke="currentColor" stroke-width="0.6" stroke-dasharray="2 1" vector-effect="non-scaling-stroke" />
+              )}
+            </svg>
+          )}
+          {tracing !== null &&
+            tracing.points.map((p, i) => (
+              <span
+                key={`trace-${i}`}
+                aria-hidden="true"
+                style={`position: absolute; left: ${p[0] * 100}%; top: ${p[1] * 100}%; transform: translate(-50%, -50%); padding: 0 0.3em; font-size: 0.8em; font-weight: bold; background: Canvas; color: CanvasText; border: 1px solid currentColor; border-radius: 0.3em`}
+              >
+                {i + 1}
+              </span>
+            ))}
           {pins.map((f) => (
             <span
               key={f.id}
@@ -236,10 +284,13 @@ export default function MapPins({ api, campaignRef, map }: { api: AccountApi; ca
         </div>
       )}
       <p class="small">{scale}</p>
+      {traceable && (
+        <MapTrace api={api} campaignRef={campaignRef} map={map.id} roads={roads} tracing={tracing} setTracing={startTracing} changed={refresh} />
+      )}
       {workbench && (
         <div class="stack">
           <p class="small">
-            <button type="button" class="button secondary" aria-expanded={setting} onClick={() => { setMoving(null); setSetting(!setting); }}>{bw.button}</button>
+            <button type="button" class="button secondary" aria-expanded={setting} onClick={() => { setMoving(null); setTracing(null); setSetting(!setting); }}>{bw.button}</button>
           </p>
           {setting && (
             <fieldset class="stack" aria-label={bw.heading} aria-busy={busy}>

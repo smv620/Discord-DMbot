@@ -1332,6 +1332,12 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
   ];
   // What each Maps change did, to put back on Undo (by its batch number).
   const mapBatches = new Map<number, () => void>();
+  // The DM's traced roads (#5530), by road id: the line as fractions across then down.
+  const roadTraces = new Map<string, number[]>();
+  const mockRoads = [
+    { id: "1".repeat(32), label: "Bryn Shander to Targos" },
+    { id: "2".repeat(32), label: "Easthaven to Targos" },
+  ];
   // Where DMbot's pins sit after a DM moves one (#5528): the fixture's spots, with any move laid over them; Undo puts the old spot back.
   const movedPins = new Map<string, [number, number]>();
   const pinPlaces = <T extends { id: string; points: number[] }>(features: T[]): T[] =>
@@ -4123,6 +4129,10 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
           { id: "d".repeat(32), shape: "pin", points: [0.5, 0.2], label: "Easthaven", status: "confirmed", source: "dm", targetKind: "place", target: "Easthaven" },
           { id: "c".repeat(32), shape: "path", points: [0.2, 0.5, 0.5, 0.2, 0.8, 0.5], label: "Road", status: "read", source: "read", targetKind: "road", target: "Bryn Shander to Targos" },
         ]),
+        roads: mockRoads.map((r) => {
+          const points = roadTraces.get(r.id);
+          return { id: r.id, label: r.label, traced: points !== undefined, current: true, ...(points ? { points, lengthWords: "about 40 miles" } : {}) };
+        }),
       };
     },
     async maps(ref) {
@@ -4152,6 +4162,32 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (!mapList.some((m) => m.id === map)) throw new ApiError("gone");
       const batch = ++lastBatch;
       mapBatches.set(batch, () => undefined);
+      return { batch };
+    },
+    // The DM's traced road (#5530): a ref ending `.no-road` is refused as a road that isn't on the map's list any more.
+    async traceMapRoad(ref, map, road, points) {
+      calls.push(`traceMapRoad:${ref}:${map}:${road}:${JSON.stringify(points)}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      if (/\.no-road$/.test(ref) || !mockRoads.some((r) => r.id === road)) throw new ApiError("map-no-road");
+      if (points.length < 2) throw new ApiError("map-too-few");
+      const was = roadTraces.get(road);
+      roadTraces.set(road, points.flat());
+      const batch = ++lastBatch;
+      mapBatches.set(batch, () => (was ? roadTraces.set(road, was) : roadTraces.delete(road)));
+      return { batch };
+    },
+    async clearMapTrace(ref, map, road) {
+      calls.push(`clearMapTrace:${ref}:${map}:${road}`);
+      await reachable();
+      signedIn();
+      if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      const was = roadTraces.get(road);
+      if (!was) throw new ApiError("map-no-road");
+      roadTraces.delete(road);
+      const batch = ++lastBatch;
+      mapBatches.set(batch, () => roadTraces.set(road, was));
       return { batch };
     },
     // A DM moves one of DMbot's pins (#5528): a ref ending `.no-pin` is refused as a pin that isn't on the map any more.
