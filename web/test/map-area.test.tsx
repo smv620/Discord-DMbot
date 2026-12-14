@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NAMES_METHODS, type MapItem } from "../src/account/api";
 import { mockApi } from "../src/account/mock";
+import MapArea from "../src/account/MapArea";
 import MapPins from "../src/account/MapPins";
 import { mapAreaWords as w } from "../src/content/map-area-words";
 import { mapTraceWords as tw } from "../src/content/map-trace-words";
@@ -151,7 +152,7 @@ describe("Remove an outline", () => {
     expect(removed).toContain(`:${WOOD}`);
     expect(screen.queryByLabelText(w.pickPlace)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: w.undo }));
-    await screen.findByText(w.putBack);
+    await screen.findByText(/Area put back/);
     expect(api.calls.some((c) => c.startsWith("changeMaps:") && c.includes('"action":"undo"'))).toBe(true);
   });
 
@@ -177,6 +178,19 @@ describe("Remove an outline", () => {
     fireEvent.click(screen.getByRole("button", { name: w.removeArea }));
     await screen.findByText(/Area removed/);
     expect(api.calls.some((c) => c.startsWith("clearMapArea:") && c.includes("b".repeat(32)))).toBe(true);
+  });
+
+  it("leaves out a place that is neither an area nor outlined", async () => {
+    await open("100.cmp1.ended");
+    fireEvent.click(screen.getByRole("button", { name: w.button }));
+    expect(screen.queryByRole("option", { name: /Old Mill/ })).toBeNull();
+  });
+
+  it("a picked place that is missing from the list shows as ended, with no Save and no Remove", async () => {
+    render(<MapArea api={mockApi("table")} campaignRef="100.cmp1" map="m1" places={[]} more={false} drawing={{ place: WOOD, points: [] }} setDrawing={() => undefined} changed={() => undefined} />);
+    await screen.findByText(w.endedLine);
+    expect(screen.queryByRole("button", { name: w.save })).toBeNull();
+    expect(screen.queryByRole("button", { name: w.removeArea })).toBeNull();
   });
 
   it("says so when the place has no area any more", async () => {

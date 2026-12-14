@@ -4151,6 +4151,8 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
             const points = areaOutlines.get(p.id);
             return { id: p.id, name: p.name, outlined: points !== undefined, pinned: p.pinned, current: !(ended && p.id === endedPlace), ...(points ? { points } : {}) };
           })
+          // (a `.ended` map also has a place that is neither an area nor outlined: the list leaves it out; #5541)
+          .concat(ended ? [{ id: "c".repeat(32), name: "Old Mill", outlined: false, pinned: false, current: false }] : [])
           .sort((x, y) => Number(y.outlined) - Number(x.outlined) || Number(y.pinned) - Number(x.pinned) || x.name.localeCompare(y.name)),
         placesMore: /\.more-places$/.test(ref),
         roads: mockRoads.map((r) => {

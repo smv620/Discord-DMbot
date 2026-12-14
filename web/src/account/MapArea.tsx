@@ -2,7 +2,7 @@
 // "Draw an area" under a map's pins (#5535, MapBot slice 5c-2): the DM picks one of the campaign's area places (a forest, a region),
 // adds points round its edge in order (a tap on the picture adds one; the rows here are the way without a pointer) and saves.
 // DM only, behind MAP_WORKBENCH_LIVE. The picture, its taps and the drawn shape live in MapPins; this is the panel. Taking an outline
-// off, and a place that stopped being an area, are 5c-3.
+// off, and a place that stopped being an area, are in place too (#5541, 5c-3).
 import { useState } from "preact/hooks";
 
 import { mapAreaWords as w } from "../content/map-area-words";
@@ -151,7 +151,7 @@ export default function MapArea({
           ) : (
             <label>
               {w.pickPlace}
-              <select value={drawing!.place} onChange={(e) => pick((e.currentTarget as HTMLSelectElement).value)}>
+              <select value={drawing!.place} disabled={busy} onChange={(e) => pick((e.currentTarget as HTMLSelectElement).value)}>
                 <option value="">{w.choosePlace}</option>
                 {listed.map((p) => (
                   <option key={p.id} value={p.id}>{`${p.name}${p.outlined ? w.outlinedMark : ""}${p.pinned ? w.pinnedMark : ""}${p.current ? "" : w.ended}`}</option>
@@ -195,13 +195,13 @@ export default function MapArea({
               <p class="row">
                 <button type="button" class="button" disabled={busy} onClick={() => void save()}>{busy ? w.saving : w.save}</button>
                 <button type="button" class="button secondary" disabled={busy} onClick={() => { setDrawing(null); setSaid(null); }}>{w.cancel}</button>
-                {picked?.outlined && (
+                {picked?.outlined && api.clearMapArea && (
                   <button type="button" class="button secondary" disabled={busy} onClick={() => void removeArea()}>{busy ? w.removing : w.removeArea}</button>
                 )}
               </p>
             </div>
           )}
-          {drawing!.place !== "" && ended && picked?.outlined && (
+          {drawing!.place !== "" && ended && picked?.outlined && api.clearMapArea && (
             <p class="row">
               <button type="button" class="button secondary" disabled={busy} onClick={() => void removeArea()}>{busy ? w.removing : w.removeArea}</button>
             </p>
