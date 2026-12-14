@@ -2912,6 +2912,19 @@ export interface MapFeatures {
   features: MapFeature[];
   /** The roads the DM may trace on this map (#5530); missing from an API older than that. */
   roads?: MapRoad[];
+  /** The area places the DM may outline on this map (#5535), outlined first, then pinned here, then by name; missing from an API older than that. */
+  places?: MapPlace[];
+  /** True when the place list was cut (at 200): the page says so. */
+  placesMore?: boolean;
+}
+/** One area place of the campaign (a forest, a region): whether the DM has outlined it on this map, whether a pin of it is here, whether it is still an area place, and (outlined) the outline as fractions across then down in pairs. */
+export interface MapPlace {
+  id: string;
+  name: string;
+  outlined: boolean;
+  pinned: boolean;
+  current: boolean;
+  points?: number[];
 }
 /** One road of the campaign with a place on this map: whether the DM has traced it, whether it is still a kept road, and (traced) the line as fractions across then down in pairs, with its length in words when the map has a scale. */
 export interface MapRoad {
@@ -3562,6 +3575,8 @@ export type ApiErrorKind =
   | "clock-mark" // 📌 Mark today refused; core's sentence says why (#5420)
   | "map-no-road" // a road that isn't on this map's list any more (#5530)
   | "map-too-few" // a trace of fewer than two points (#5530)
+  | "map-no-area" // a place that isn't one you can outline on this map (#5535)
+  | "map-area-too-few" // an outline of fewer than three points (#5535)
   | "map-same-point" // the scale's two points are one place (#5523)
   | "map-no-size" // DMbot doesn't know the picture's size yet (#5523)
   | "map-bad-distance" // a scale distance that isn't more than zero (#5523)
@@ -4281,6 +4296,10 @@ export interface AccountApi {
   traceMapRoad?(ref: string, map: string, road: string, points: [number, number][]): Promise<MapsResult>;
   /** The DM takes its trace of a road off the map (#5530); gives back the change for Undo. */
   clearMapTrace?(ref: string, map: string, road: string): Promise<MapsResult>;
+  /** The DM draws a place's outline (#5535): 3 to 60 points as fractions of the picture; queued, waited for, gives back the change for Undo. Refusals: "map-no-area", "map-area-too-few", "map-not-yet", "gone", "not-allowed", "still-waiting". */
+  outlineMapArea?(ref: string, map: string, place: string, points: [number, number][]): Promise<MapsResult>;
+  /** The DM takes its outline of a place off the map (#5535); one change, so Undo puts it back. */
+  clearMapArea?(ref: string, map: string, place: string): Promise<MapsResult>;
   /** Moves one of DMbot's pins to a new spot the DM tapped or typed (#5528): queued for the bot and waited for; gives back the change for Undo (`changeMaps` undo). Refusals are ApiErrors of kind "map-no-pin", "map-not-yet", "gone", "not-allowed" or "still-waiting". */
   moveMapPin?(ref: string, map: string, move: MapPinMove): Promise<MapsResult>;
   /** A picture sent to be a map, with progress reported as it goes; gives back the new map and the batch for Undo. */
@@ -4573,6 +4592,8 @@ export const errorKinds: Record<string, ApiErrorKind> = {
   companion: "companion", // a refused companion keep (#5348)
   map_no_road: "map-no-road", // (#5530)
   map_too_few: "map-too-few",
+  map_no_area: "map-no-area", // (#5535)
+  map_area_too_few: "map-area-too-few",
   map_same_point: "map-same-point", // (#5523)
   map_no_size: "map-no-size",
   map_bad_distance: "map-bad-distance",
@@ -4780,7 +4801,7 @@ export interface ApiHelpers {
 /** The calls of each area, by name: what `httpApi` stands in for until the area's file is loaded. */
 export const ACCOUNT_METHODS = ["emailSignInRequest", "emailSignInUse", "offerHandover", "deleteCampaign", "restoreStage", "restorePart", "restoreGo", "restoreStatus", "restoreCancel", "campaignBackup", "takeBackHandover", "handoverLook", "handoverAccept", "handoverDecline", "removeDiscordAccount", "getMoveCode", "myEmail", "changeEmail", "confirmEmail", "cancelEmailChange", "sendSupport", "mySupport", "supportThread", "signOutEverywhere", "startTryIt", "checkoutUrl", "billingPortalUrl", "renewPlan", "extraHoursUrl", "downloadExport", "characters", "linkServer", "acceptOffer", "declineOffer", "withdrawOffer", "stopRecording", "myLines", "deleteMyLines", "myLinesStatus", "requestDelete", "confirmDelete"] as const satisfies readonly (keyof AccountApi)[];
 export const RECAPS_METHODS = ["recapAudioUrl", "recaps", "pastSessions", "sessionReport", "makeSessionReport", "answerReport", "setBeatPresent", "makeRecap", "addRecap", "recapList", "recap", "saveRecap", "approveRecap", "approveUnchecked", "recapAudioLinks", "recapChoices", "setRecapChoice", "askRecapAudioAgain", "plotCheck", "answerPlotIssue", "plotChatSend", "plotChat", "decidePlotProposal", "recapAudioRemake", "sendFix", "fixResult", "sendVoice", "voiceResult", "rewriteWith", "importPreview", "importMembers", "importConsent", "importCheck", "importStart", "importProgress", "importClock", "shareRecap", "publicRecap", "decideRecap"] as const satisfies readonly (keyof AccountApi)[];
-export const NAMES_METHODS = ["saidSend", "saidRead", "saidUse", "saidUndo", "placeWorld", "placeWorldTable", "namesFixed", "undoNameFix", "moreNames", "campaignNames", "suggestSaidAs", "hearSaidAs", "respellFromVoice", "saveSaidAs", "nameChecks", "answerNameCheck", "nameAnswerResult", "npcPage", "saveNpcNote", "myNpcNotes", "deleteMyNpcNotes", "allNames", "nameMatches", "answerMatch", "metList", "answerMet", "privateScenes", "notPrivateScene", "smartNames", "changeName", "nameThem", "toldPanel", "placeSpellings", "answerPlaceSpelling", "webGraph", "webSize", "webVersion", "webOverview", "webFind", "webNodeSummary", "nodeTraits", "roadCondition", "keepRoadCondition", "showRoadCondition", "undoRouteLength", "webViewers", "confirmKinds", "confirmUndo", "confirmAnswer", "webWaiting", "answerWaiting", "myQuestions", "questionsTotal", "campaignNameChecks", "webReadings", "answerReading", "webPeek", "webReveal", "changeWebLink", "worldNotes", "changeWorldNotes", "storyThreads", "changeStoryThreads", "threadCard", "changeThreadParts", "characterLanguages", "changeCharacterLanguages", "maps", "changeMaps", "addMap", "mapFeatures", "setMapScale", "traceMapRoad", "clearMapTrace", "moveMapPin", "nameSources", "uploadNotice", "undoUpload", "traitOffers", "answerTrait", "handOverQuestions", "answerHandOver", "graphCleanup", "cleanupPlaces", "clarifyName", "setPcIcon", "campaignKindOffers", "liftKindOffer", "secretQuestions", "answerSecret", "joinQuestions", "answerJoin", "partyRecord", "partyLeave", "partyBack", "partyUndo", "catchUpChoices", "catchUp", "threadProgress", "changeThreadProgress", "threadClues", "changeThreadClues", "partyCharacters", "knowLine", "ruleLookup", "threadGuesses", "ruleUpdatePick", "ruleUpdateUndo", "ruleUpdateUndoLast", "lookAlikes", "mergeLookAlikes", "lookAlikesApart", "undoLookAlikes", "heardQuestions", "heardPick", "heardKeep", "heardType", "packUpdateUndoLast", "packUpdatePick", "packUpdateUndo", "joinChoices", "askJoinChoices", "joinChoose", "plotThreads", "changePlotThreadState", "addPlotThreadInvolved", "addPlotThread", "setPlotThreadDue", "addPlotThreadParty", "linkPlotThreadEvent", "plotThreadLedTo", "leaveQuestions", "answerLeave", "revealQuestions", "answerReveal", "changeRouteLength", "changeVisitWhen", "clockMarks", "calendarCard", "setClockMark", "clearClockMark", "deedQuestions", "answerDeed", "continuityHits", "askContinuity", "answerContinuity"] as const satisfies readonly (keyof AccountApi)[];
+export const NAMES_METHODS = ["saidSend", "saidRead", "saidUse", "saidUndo", "placeWorld", "placeWorldTable", "namesFixed", "undoNameFix", "moreNames", "campaignNames", "suggestSaidAs", "hearSaidAs", "respellFromVoice", "saveSaidAs", "nameChecks", "answerNameCheck", "nameAnswerResult", "npcPage", "saveNpcNote", "myNpcNotes", "deleteMyNpcNotes", "allNames", "nameMatches", "answerMatch", "metList", "answerMet", "privateScenes", "notPrivateScene", "smartNames", "changeName", "nameThem", "toldPanel", "placeSpellings", "answerPlaceSpelling", "webGraph", "webSize", "webVersion", "webOverview", "webFind", "webNodeSummary", "nodeTraits", "roadCondition", "keepRoadCondition", "showRoadCondition", "undoRouteLength", "webViewers", "confirmKinds", "confirmUndo", "confirmAnswer", "webWaiting", "answerWaiting", "myQuestions", "questionsTotal", "campaignNameChecks", "webReadings", "answerReading", "webPeek", "webReveal", "changeWebLink", "worldNotes", "changeWorldNotes", "storyThreads", "changeStoryThreads", "threadCard", "changeThreadParts", "characterLanguages", "changeCharacterLanguages", "maps", "changeMaps", "addMap", "mapFeatures", "setMapScale", "traceMapRoad", "clearMapTrace", "outlineMapArea", "clearMapArea", "moveMapPin", "nameSources", "uploadNotice", "undoUpload", "traitOffers", "answerTrait", "handOverQuestions", "answerHandOver", "graphCleanup", "cleanupPlaces", "clarifyName", "setPcIcon", "campaignKindOffers", "liftKindOffer", "secretQuestions", "answerSecret", "joinQuestions", "answerJoin", "partyRecord", "partyLeave", "partyBack", "partyUndo", "catchUpChoices", "catchUp", "threadProgress", "changeThreadProgress", "threadClues", "changeThreadClues", "partyCharacters", "knowLine", "ruleLookup", "threadGuesses", "ruleUpdatePick", "ruleUpdateUndo", "ruleUpdateUndoLast", "lookAlikes", "mergeLookAlikes", "lookAlikesApart", "undoLookAlikes", "heardQuestions", "heardPick", "heardKeep", "heardType", "packUpdateUndoLast", "packUpdatePick", "packUpdateUndo", "joinChoices", "askJoinChoices", "joinChoose", "plotThreads", "changePlotThreadState", "addPlotThreadInvolved", "addPlotThread", "setPlotThreadDue", "addPlotThreadParty", "linkPlotThreadEvent", "plotThreadLedTo", "leaveQuestions", "answerLeave", "revealQuestions", "answerReveal", "changeRouteLength", "changeVisitWhen", "clockMarks", "calendarCard", "setClockMark", "clearClockMark", "deedQuestions", "answerDeed", "continuityHits", "askContinuity", "answerContinuity"] as const satisfies readonly (keyof AccountApi)[];
 export const CAMPAIGN_METHODS = ["transcriptCampaigns", "transcriptSessions", "transcript", "transcriptFile", "transcriptScript", "scriptOffer", "makeScript", "transcriptStretch", "transcriptPutBack", "transcriptLeaveOut", "sessionNotesList", "sessionNotes", "pictures", "pictureAction", "pictureActionLook", "setCampaignSetting", "campaignOptionalRules", "campaignGameMasters", "campaignSheets", "chooseSheet", "sheetAnswer", "fixTranscriptLine", "fixAnswer", "campaignGameMasterCandidates", "channelScope", "channelScopeCandidates", "campaignSettingAnswer", "calendar", "calendarPreview", "saveCalendar", "calendarAnswer", "timeline", "sharedRules", "houseRuleCampaigns", "houseRules", "ruleSharing", "chooseRuleSharing", "ruleSharingAnswer", "houseRulesFile", "improvement", "setImprovement", "homebrewCampaigns", "homebrew", "homebrewFile", "campaignPage", "visitCampaign", "loreAdd", "loreRead", "waitCounts", "lorePdf", "lorePdfSend", "lorePdfCount", "lorePdfGo", "lorePdfDrop", "aiFeed", "recapStyle", "changeRecapStyle", "recapStyleAction", "campaignSpeakers", "removeSpeaker", "speakerRemoval", "saveRecapMusts", "recapMustsDefaults", "houseFile", "houseFileAdd", "ruleDecisions", "houseRuleEditable", "changeHouseRule", "houseRuleChangeAnswer", "ruleUpdate", "ruleTaken", "packUpdates"] as const satisfies readonly (keyof AccountApi)[];
 
 /** A stand-in for each call of an area: the first use loads the area's file (once), and every call goes to it. */
