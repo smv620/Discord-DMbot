@@ -1338,6 +1338,8 @@ export function mockApi(scenario: Scenario): AccountApi & { calls: string[] } {
     { id: "1".repeat(32), label: "Bryn Shander to Targos" },
     { id: "2".repeat(32), label: "Easthaven to Targos" },
   ];
+  // The road a `.ended` map reads as no longer a road (#5533): traced, but not on the list any more.
+  const endedRoad = "2".repeat(32);
   // Where DMbot's pins sit after a DM moves one (#5528): the fixture's spots, with any move laid over them; Undo puts the old spot back.
   const movedPins = new Map<string, [number, number]>();
   const pinPlaces = <T extends { id: string; points: number[] }>(features: T[]): T[] =>
@@ -4118,6 +4120,10 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       if (webView(ref) !== "dm") throw new ApiError("not-allowed");
       if (/\.pins-fail$/.test(ref)) throw new ApiError("server");
       if (/\.pins-none$/.test(ref)) return { audience: "dm", scale: null, grid: { kind: "none", cellPx: null, cellDistance: null, from: null }, north: { angle: 0, from: "assumed" }, features: [] };
+      const ended = /\.ended$/.test(ref);
+      if (ended && !roadTraces.has(endedRoad)) roadTraces.set(endedRoad, [0.2, 0.2, 0.6, 0.6]);
+      // (a `.no-road` map has its first road traced, so Remove the trace has something to refuse; #5533)
+      if (/\.no-road$/.test(ref) && !roadTraces.has(mockRoads[0]!.id)) roadTraces.set(mockRoads[0]!.id, [0.3, 0.3, 0.7, 0.7]);
       return {
         audience: "dm",
         scale: { value: 0.05, unit: "miles", from: "read" },
@@ -4131,7 +4137,7 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
         ]),
         roads: mockRoads.map((r) => {
           const points = roadTraces.get(r.id);
-          return { id: r.id, label: r.label, traced: points !== undefined, current: true, ...(points ? { points, lengthWords: "about 40 miles" } : {}) };
+          return { id: r.id, label: r.label, traced: points !== undefined, current: !(ended && r.id === endedRoad), ...(points ? { points, lengthWords: "about 40 miles" } : {}) };
         }),
       };
     },
@@ -4183,6 +4189,7 @@ const settingAnswers = new Map<string, { ref: string; setting: QueuedSetting; va
       await reachable();
       signedIn();
       if (webView(ref) !== "dm") throw new ApiError("not-allowed");
+      if (/\.no-road$/.test(ref)) throw new ApiError("map-no-road");
       const was = roadTraces.get(road);
       if (!was) throw new ApiError("map-no-road");
       roadTraces.delete(road);

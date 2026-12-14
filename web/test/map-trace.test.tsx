@@ -123,3 +123,48 @@ describe("Trace a road, the small things", () => {
     expect(screen.queryByLabelText(w.across(2))).toBeNull();
   });
 });
+
+describe("Remove a trace", () => {
+  it("takes the line off with the trace's own words, and Undo puts it back", async () => {
+    const { api } = await open();
+    await pickRoad();
+    tap(20, 10);
+    tap(100, 50);
+    await screen.findByLabelText(w.across(2));
+    fireEvent.click(screen.getByRole("button", { name: w.save }));
+    await screen.findByText(/Road traced/);
+    await pickRoad();
+    fireEvent.click(screen.getByRole("button", { name: w.removeTrace }));
+    await screen.findByText(/Trace removed/);
+    expect(api.calls.some((c) => c.startsWith("clearMapTrace:"))).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: w.undo }));
+    await screen.findByText(w.putBack);
+  });
+
+  it("a road that was never traced has no Remove the trace button", async () => {
+    await open();
+    await pickRoad();
+    expect(screen.queryByRole("button", { name: w.removeTrace })).toBeNull();
+  });
+
+  it("an ended road is marked as ended and offers only Remove, and a tap on the picture adds nothing", async () => {
+    await open("100.cmp1.ended");
+    fireEvent.click(screen.getByRole("button", { name: w.button }));
+    expect(screen.getByRole("option", { name: new RegExp(w.ended.trim().replace(/[()]/g, "\\$&")) })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(w.pickRoad), { target: { value: "2".repeat(32) } });
+    await screen.findByText(w.endedLine);
+    expect(screen.queryByRole("button", { name: w.save })).toBeNull();
+    expect(screen.queryByRole("button", { name: w.addPoint })).toBeNull();
+    tap(20, 10);
+    expect(screen.queryByLabelText(w.across(1))).toBeNull();
+    expect(screen.getByRole("button", { name: w.removeTrace })).toBeTruthy();
+  });
+
+  it("says so when the road is gone", async () => {
+    const { api } = await open("100.cmp1.no-road");
+    await pickRoad();
+    fireEvent.click(screen.getByRole("button", { name: w.removeTrace }));
+    await screen.findByText(w.noRoad);
+    expect(api.calls.some((c) => c.startsWith("clearMapTrace:"))).toBe(true);
+  });
+});
