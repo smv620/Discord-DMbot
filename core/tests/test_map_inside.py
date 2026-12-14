@@ -37,6 +37,17 @@ class Inside(unittest.TestCase):
         self.assertTrue(m.inside(0.8, 0.5, SQUARE))
         self.assertTrue(m.inside(0.2, 0.2, SQUARE))
 
+    def test_a_ray_through_corners_and_a_point_on_a_slanted_edge(self) -> None:
+        diamond = (0.5, 0.1, 0.9, 0.5, 0.5, 0.9, 0.1, 0.5)
+        self.assertTrue(m.inside(0.3, 0.5, diamond))  # (the ray passes through a corner)
+        self.assertFalse(m.inside(0.05, 0.5, diamond))  # (through two corners)
+        self.assertTrue(m.inside(0.5, 0.1, diamond))  # (a corner itself)
+        self.assertTrue(m.inside(0.3, 0.3, diamond))  # (on a slanted edge)
+
+    def test_a_corner_drawn_twice_still_holds(self) -> None:
+        twice = (0.2, 0.2, 0.2, 0.2, 0.8, 0.2, 0.5, 0.8, 0.2, 0.2)
+        self.assertTrue(m.inside(0.5, 0.4, twice))
+
     def test_an_outline_with_no_area_holds_nothing(self) -> None:
         self.assertFalse(m.inside(0.5, 0.5, (0.2, 0.2, 0.8, 0.8, 0.5, 0.5)))  # (a line)
         self.assertFalse(m.inside(0.5, 0.5, (0.2, 0.2, 0.8, 0.8)))  # (two points)
@@ -48,6 +59,12 @@ class Crossing(unittest.TestCase):
         self.assertTrue(m.crosses(BOW_TIE))
         self.assertFalse(m.crosses(SQUARE))
         self.assertFalse(m.crosses(C_SHAPE))
+
+    def test_a_figure_eight_through_its_own_corner_crosses(self) -> None:
+        eight = (0.2, 0.2, 0.5, 0.5, 0.8, 0.8, 0.8, 0.2, 0.5, 0.5, 0.2, 0.8)
+        self.assertTrue(m.crosses(eight))
+        touching = (0.2, 0.2, 0.8, 0.8, 0.8, 0.2, 0.5, 0.5, 0.2, 0.8)
+        self.assertTrue(m.crosses(touching))
 
     def test_a_bow_tie_holds_points_though_its_lobes_cancel_in_size(self) -> None:
         self.assertLess(m.area_size(BOW_TIE), 1e-9)
@@ -77,15 +94,29 @@ class TheHolder(unittest.TestCase):
         got = m.holder(self.PIN, [dale, towns, far])
         self.assertEqual(got, towns)
 
-    def test_its_own_outline_or_another_maps_never_counts(self) -> None:
-        own = self.area("targos", SQUARE)
-        other_map = self.area("towns", SQUARE, map_id="map2")
-        self.assertIsNone(m.holder(self.PIN, [own, other_map]))
+    def test_its_own_outline_never_counts(self) -> None:
+        self.assertIsNone(m.holder(self.PIN, [self.area("targos", SQUARE)]))
+
+    def test_another_maps_outline_never_counts(self) -> None:
+        self.assertIsNone(m.holder(self.PIN, [self.area("towns", SQUARE, map_id="map2")]))
 
     def test_two_outlines_of_one_size_are_a_tie_and_answer_nothing(self) -> None:
         a = self.area("north", SQUARE)
         b = self.area("south", (0.2, 0.2, 0.8, 0.2, 0.8, 0.8, 0.2, 0.8))
         self.assertIsNone(m.holder(self.PIN, [a, b]))
+
+    def test_equal_sizes_in_other_places_or_shapes_are_a_tie(self) -> None:
+        moved = self.area("moved", (0.1, 0.1, 0.7, 0.1, 0.7, 0.7, 0.1, 0.7))
+        long = self.area("long", (0.3, 0.05, 0.7, 0.05, 0.7, 0.95, 0.3, 0.95))
+        square = self.area("square", SQUARE)
+        self.assertIsNone(m.holder(self.PIN, [square, moved]))
+        self.assertIsNone(m.holder(self.PIN, [square, long]))
+
+    def test_a_figure_eight_beside_another_gives_no_answer(self) -> None:
+        eight = self.area("eight", (0.2, 0.2, 0.5, 0.5, 0.8, 0.8, 0.8, 0.2, 0.5, 0.5, 0.2, 0.8))
+        whole = self.area("whole", (0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0))
+        pin = m.Pin("map1", "targos", 0.7, 0.5)
+        self.assertIsNone(m.holder(pin, [eight, whole]))
 
     def test_a_crossing_outline_with_another_gives_no_answer(self) -> None:
         bow = self.area("bow", BOW_TIE)
