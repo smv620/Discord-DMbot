@@ -23,6 +23,7 @@ ALLOWED = {
     "migrations/0546_document_maps.py",  # (`from_notice`: the upload a map came from, #4259)
     "migrations/0530_map_features.py",  # (its pins' foreign key, and two columns, #4670)
     "migrations/0531_map_pins_web.py",  # (a DM-only web door, read only, #4672)
+    "migrations/0689_web_map_trace.py",  # (a DM-only road list door, read only, #5530)
     "migrations/0676_map_layers_batch.py",  # (a column only: a layer read's batch, #4698)
     "migrations/0679_web_world_notes_map.py",  # (a DM-only door, read only: a line's map, #4698)
     "memory/web_actions.py",  # (the page's Undo of a map's read: `layers_batch` only, #4698)
